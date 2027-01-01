@@ -20,7 +20,11 @@ BEGIN
             ('ix_property_offer_active_cover', 'public.property_offer',
              'CREATE INDEX ix_property_offer_active_cover ON public.property_offer USING btree (property_id) INCLUDE (id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount) WHERE ((status)::text = ANY ((ARRAY[''AVAILABLE''::character varying, ''NEGOTIATING''::character varying])::text[]))',
              'CREATE INDEX ix_property_offer_active_cover ON public.property_offer (property_id) INCLUDE (id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount) WHERE status IN (''AVAILABLE'',''NEGOTIATING'')',
-             '매물 목록의 진행 중 거래 조건을 표를 읽지 않고 찾는 색인이다')
+             '매물 목록의 진행 중 거래 조건을 표를 읽지 않고 찾는 색인이다'),
+            ('ix_visit_coordination_visit_cover', 'public.visit_coordination',
+             'CREATE INDEX ix_visit_coordination_visit_cover ON public.visit_coordination USING btree (id) INCLUDE (office_id, status, customer_id)',
+             'CREATE INDEX ix_visit_coordination_visit_cover ON public.visit_coordination (id) INCLUDE (office_id, status, customer_id)',
+             '방문 목록이 조율의 상태와 고객을 표를 읽지 않고 찾는 색인이다')
         ) AS v(name, relation, definition, statement, note)
     LOOP
         IF to_regclass('public.' || want.name) IS NULL THEN

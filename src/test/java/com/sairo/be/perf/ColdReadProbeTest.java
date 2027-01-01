@@ -56,11 +56,10 @@ class ColdReadProbeTest {
               "ix_property_offer_active_cover",
               "property_offer (property_id) INCLUDE (id, deal_type, status, sale_price,"
                   + " deposit_amount, monthly_rent_amount, premium_amount)"
-                  + " WHERE status IN ('AVAILABLE','NEGOTIATING')"));
-  private static final Map<String, String> EXTRA =
-      Map.of(
-          "probe_visit_customer",
-          "visit_coordination (id) INCLUDE (office_id, status, customer_id)");
+                  + " WHERE status IN ('AVAILABLE','NEGOTIATING')",
+              "ix_visit_coordination_visit_cover",
+              "visit_coordination (id) INCLUDE (office_id, status, customer_id)"));
+  private static final Map<String, String> EXTRA = Map.of();
 
   @Autowired MockMvc mockMvc;
   @Autowired JdbcTemplate jdbc;
@@ -96,10 +95,8 @@ class ColdReadProbeTest {
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
     buildIndexes();
-    requests();
-    sharedTasks();
-    precomputed();
     writes();
+    requests();
   }
 
   private Cookie owner(long officeId, long member) {
@@ -159,8 +156,7 @@ class ColdReadProbeTest {
   }
 
   private void requests() throws Exception {
-    List<String> variants =
-        new ArrayList<>(List.of("serial", "serial+index", "beside", "beside+index", "all"));
+    List<String> variants = new ArrayList<>(List.of("beside+index"));
     String today = LocalDate.now(SEOUL).toString();
     for (String target : List.of("home", "calendar", "property-last")) {
       for (int i = 0; i < 300; i++) {
@@ -415,10 +411,14 @@ class ColdReadProbeTest {
             "UPDATE property_offer SET sale_price = coalesce(sale_price, 0) + 1 WHERE id = ?",
             "property_owner_occupant",
             "UPDATE property_owner_occupant SET end_date = coalesce(end_date, current_date + 365)"
-                + " + 1 WHERE id = ?");
+                + " + 1 WHERE id = ?",
+            "visit_coordination",
+            "UPDATE visit_coordination SET updated_at = now(), status = CASE status"
+                + " WHEN 'TIME_COLLECTING' THEN 'COORDINATABLE' ELSE 'TIME_COLLECTING' END"
+                + " WHERE id = ?");
     StringBuilder rows = new StringBuilder("table,indexes,block,rows,avg_ms,p95_ms,wal_bytes\n");
-    for (int block = 1; block <= 6; block++) {
-      boolean on = block % 2 == 1;
+    for (int block = 1; block <= 8; block++) {
+      boolean on = List.of(2, 3, 6, 7).contains(block);
       for (String index : SHIPPED.keySet()) {
         jdbc.update(
             "UPDATE pg_catalog.pg_index SET indisvalid = ?, indisready = ?"
@@ -435,7 +435,11 @@ class ColdReadProbeTest {
             jdbc.queryForList(
                 "SELECT id FROM (SELECT id FROM "
                     + update.getKey()
-                    + " WHERE id % 6 = ? LIMIT 60000) s ORDER BY hashint8(id)"
+                    + " WHERE id % 8 = ?"
+                    + (update.getKey().equals("visit_coordination")
+                        ? " AND status IN ('TIME_COLLECTING','COORDINATABLE')"
+                        : "")
+                    + " LIMIT 60000) s ORDER BY hashint8(id)"
                     + " LIMIT 400",
                 Long.class,
                 block - 1);
@@ -461,6 +465,10 @@ class ColdReadProbeTest {
         PerfReport.write("probe-writes.csv", rows.toString());
       }
     }
+    for (String index : SHIPPED.keySet()) {
+      unlimited("REINDEX INDEX CONCURRENTLY " + index);
+    }
+    unlimited("VACUUM (ANALYZE) " + String.join(", ", TABLES));
   }
 
   private long wal() {

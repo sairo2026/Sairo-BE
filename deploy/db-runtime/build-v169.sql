@@ -15,7 +15,8 @@ BEGIN
         SELECT FROM (VALUES
             ('ix_visit_schedule_item_office_start_active', 'public.visit_schedule_item', 'CREATE INDEX ix_visit_schedule_item_office_start_active ON public.visit_schedule_item USING btree (office_id, scheduled_start_at) WHERE ((result)::text <> ''CANCELLED''::text)'),
             ('ix_property_owner_occupant_current_cover', 'public.property_owner_occupant', 'CREATE INDEX ix_property_owner_occupant_current_cover ON public.property_owner_occupant USING btree (property_id, role, start_date) INCLUDE (id, office_id, customer_id, end_date)'),
-            ('ix_property_offer_active_cover', 'public.property_offer', 'CREATE INDEX ix_property_offer_active_cover ON public.property_offer USING btree (property_id) INCLUDE (id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount) WHERE ((status)::text = ANY ((ARRAY[''AVAILABLE''::character varying, ''NEGOTIATING''::character varying])::text[]))')
+            ('ix_property_offer_active_cover', 'public.property_offer', 'CREATE INDEX ix_property_offer_active_cover ON public.property_offer USING btree (property_id) INCLUDE (id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount) WHERE ((status)::text = ANY ((ARRAY[''AVAILABLE''::character varying, ''NEGOTIATING''::character varying])::text[]))'),
+            ('ix_visit_coordination_visit_cover', 'public.visit_coordination', 'CREATE INDEX ix_visit_coordination_visit_cover ON public.visit_coordination USING btree (id) INCLUDE (office_id, status, customer_id)')
         ) AS want(name, relation, definition)
         JOIN pg_index i ON i.indexrelid = to_regclass('public.' || want.name)
         WHERE i.indrelid <> want.relation::regclass
@@ -27,7 +28,7 @@ END $$;
 SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
 WHERE c.relnamespace = 'public'::regnamespace AND NOT i.indisvalid
-  AND c.relname IN ('ix_visit_schedule_item_office_start_active', 'ix_property_owner_occupant_current_cover', 'ix_property_offer_active_cover')
+  AND c.relname IN ('ix_visit_schedule_item_office_start_active', 'ix_property_owner_occupant_current_cover', 'ix_property_offer_active_cover', 'ix_visit_coordination_visit_cover')
 \gexec
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_visit_schedule_item_office_start_active ON public.visit_schedule_item (office_id, scheduled_start_at) WHERE result <> 'CANCELLED';
@@ -36,12 +37,14 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_property_owner_occupant_current_cover
 COMMENT ON INDEX public.ix_property_owner_occupant_current_cover IS '매물 목록의 현재 소유자와 점유자를 표를 읽지 않고 찾는 색인이다';
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_property_offer_active_cover ON public.property_offer (property_id) INCLUDE (id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount) WHERE status IN ('AVAILABLE','NEGOTIATING');
 COMMENT ON INDEX public.ix_property_offer_active_cover IS '매물 목록의 진행 중 거래 조건을 표를 읽지 않고 찾는 색인이다';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_visit_coordination_visit_cover ON public.visit_coordination (id) INCLUDE (office_id, status, customer_id);
+COMMENT ON INDEX public.ix_visit_coordination_visit_cover IS '방문 목록이 조율의 상태와 고객을 표를 읽지 않고 찾는 색인이다';
 
 DO $$
 BEGIN
     IF (SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
         WHERE c.relnamespace = 'public'::regnamespace AND i.indisvalid AND i.indisready
-          AND c.relname IN ('ix_visit_schedule_item_office_start_active', 'ix_property_owner_occupant_current_cover', 'ix_property_offer_active_cover')) <> 3 THEN
+          AND c.relname IN ('ix_visit_schedule_item_office_start_active', 'ix_property_owner_occupant_current_cover', 'ix_property_offer_active_cover', 'ix_visit_coordination_visit_cover')) <> 4 THEN
         RAISE EXCEPTION 'V169 did not finish with valid indexes';
     END IF;
 END $$;

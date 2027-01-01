@@ -25,7 +25,9 @@ class HomeSummaryServiceTest {
     var repository = mock(HomeSummaryRepository.class);
     var service =
         new HomeSummaryService(
-            repository, new SideReads(mock(PlatformTransactionManager.class)), Clock.systemUTC());
+            repository,
+            new SideReads(mock(PlatformTransactionManager.class), () -> 10),
+            Clock.systemUTC());
     var principal = new StaffPrincipal(1L, 2L, 3L, "대표", StaffRole.OWNER);
     var date = LocalDate.of(2026, 12, 18);
     var from = TimeRules.startOfDisplayDay(date);

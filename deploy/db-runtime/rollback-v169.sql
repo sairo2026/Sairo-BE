@@ -11,3 +11,4 @@ END $$;
 DROP INDEX CONCURRENTLY IF EXISTS public.ix_visit_schedule_item_office_start_active;
 DROP INDEX CONCURRENTLY IF EXISTS public.ix_property_owner_occupant_current_cover;
 DROP INDEX CONCURRENTLY IF EXISTS public.ix_property_offer_active_cover;
+DROP INDEX CONCURRENTLY IF EXISTS public.ix_visit_coordination_visit_cover;
