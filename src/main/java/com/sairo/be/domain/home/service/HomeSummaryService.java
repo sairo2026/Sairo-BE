@@ -9,6 +9,7 @@ import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.StatusCount;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.TodayVisit;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.VisitRequestSummary;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
+import com.sairo.be.domain.home.repository.HomeSummaryRepository.DayCount;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -18,10 +19,11 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -160,21 +162,24 @@ public class HomeSummaryService {
       Long officeId, Long scope, boolean deputy, YearMonth month, Long sharedViewer) {
     LocalDate first = month.atDay(1);
     LocalDate last = month.atEndOfMonth();
-    Map<LocalDate, Long> visits =
-        repository.calendarVisitDays(
+    TreeMap<LocalDate, long[]> days = new TreeMap<>();
+    for (DayCount day :
+        repository.calendarDays(
             officeId,
             scope,
             TimeRules.startOfDisplayDay(first),
-            TimeRules.endOfDisplayDayExclusive(last));
-    Map<LocalDate, Long> tasks =
-        repository.calendarTaskDays(officeId, scope, first, last, deputy, sharedViewer);
-    var dates = new TreeSet<>(visits.keySet());
-    dates.addAll(tasks.keySet());
-    return dates.stream()
-        .map(
-            date ->
-                new CalendarDay(date, visits.getOrDefault(date, 0L), tasks.getOrDefault(date, 0L)))
-        .toList();
+            TimeRules.endOfDisplayDayExclusive(last),
+            first,
+            last,
+            deputy,
+            sharedViewer)) {
+      long[] counts = days.computeIfAbsent(day.date(), key -> new long[2]);
+      counts[0] += day.visitCount();
+      counts[1] += day.taskCount();
+    }
+    List<CalendarDay> result = new ArrayList<>();
+    days.forEach((date, values) -> result.add(new CalendarDay(date, values[0], values[1])));
+    return result;
   }
 
   private static String visitLocation(String address, String propertyName) {
