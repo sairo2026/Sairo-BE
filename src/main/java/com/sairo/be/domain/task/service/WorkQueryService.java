@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -43,7 +44,7 @@ public class WorkQueryService {
     this.displayNames = displayNames;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public LookupResult lookup(StaffPrincipal principal, String rawType, String rawIds) {
     String type = WorkInput.type(rawType);
     List<Long> ids = parseIds(rawIds);
