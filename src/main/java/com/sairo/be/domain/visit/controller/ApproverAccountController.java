@@ -205,7 +205,9 @@ public class ApproverAccountController {
 
   @Operation(
       summary = "조건 일괄 적용",
-      description = "출입승인마다 독립 트랜잭션으로 새 조건 버전을 만든다. 일부가 적용되지 않아도 200이다.")
+      description =
+          "출입승인마다 독립 트랜잭션으로 새 조건 버전을 만든다. 일부가 적용되지 않아도 200이다. 이어서 보낼 때 retryOfBatchId에 처음 받은"
+              + " batchId를 넣으면 이미 적용한 출입승인은 다시 저장하지 않는다.")
   @PostMapping("/api/approver-portal/condition-bulk")
   @RequiresAccess(AccessPermission.APPROVER_SESSION)
   public ResponseEntity<ApproverConditionBulkApplyResponse> bulkApply(

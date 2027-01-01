@@ -23,6 +23,7 @@ import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.repository.ApproverConditionRowRepository;
 import com.sairo.be.domain.visit.repository.ApproverProfileRepository;
+import com.sairo.be.domain.visit.repository.ApproverProfileRepository.AppliedItem;
 import com.sairo.be.domain.visit.repository.ConfirmedVisitRepository;
 import com.sairo.be.domain.visit.repository.ConsentGuestNoticeAckRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
@@ -406,6 +407,21 @@ public class ApproverConditionService {
             null);
     return new BulkItemOutcome(
         "APPLIED", registered.conditionId(), registered.versionNo(), null, affected);
+  }
+
+  @Transactional(readOnly = true)
+  public Optional<BulkItemOutcome> applied(AppliedItem item, ConditionSpec spec) {
+    return conditionRepository
+        .findById(item.conditionId())
+        .filter(condition -> sameContent(condition, spec))
+        .map(
+            condition ->
+                new BulkItemOutcome(
+                    "APPLIED",
+                    condition.getId(),
+                    condition.getVersionNo(),
+                    null,
+                    item.affectedItemCount()));
   }
 
   private boolean acknowledged(

@@ -10,6 +10,7 @@ import com.sairo.be.domain.visit.dto.response.ApproverAccountResponses.BulkPrevi
 import com.sairo.be.domain.visit.dto.response.ApproverConditionImpactPreviewResponse.AffectedItem;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.repository.ApproverProfileRepository;
+import com.sairo.be.domain.visit.repository.ApproverProfileRepository.AppliedItem;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.service.ApproverConditionParser.Mode;
 import com.sairo.be.domain.visit.service.ApproverConditionParser.Parsed;
@@ -23,8 +24,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
@@ -43,12 +46,14 @@ public class ApproverConditionBulkService {
 
   public static final int MAX_APPROVALS = 20;
   private static final Set<String> PREVIEW_KEYS = Set.of("approvalIds", "condition");
+  private static final String RETRY_OF = "retryOfBatchId";
   private static final Set<String> APPLY_KEYS =
       Set.of(
           "approvalIds",
           "condition",
           "impactAcknowledgedApprovalIds",
           "acknowledgedNoticeVersion",
+          RETRY_OF,
           GuestLinkConsentInput.FIELD);
 
   private static final String TEMPORARY_CONFLICT = "TEMPORARY_CONFLICT";
@@ -145,6 +150,8 @@ public class ApproverConditionBulkService {
     }
     GuestLinkConsentService.Verified consent = guestConsent.verify(Purpose.APPROVER, claim);
     accountService.activeProfile(profileId);
+    Map<Long, BulkItemOutcome> earlier =
+        earlier(profileId, CustomerInput.optionalLong(body, RETRY_OF), parsed);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     String ipHmac = accountService.ipHmac(clientIp);
     long startedAt = System.nanoTime();
@@ -155,15 +162,17 @@ public class ApproverConditionBulkService {
     List<BulkApplyItem> items = new ArrayList<>();
     for (Long approvalId : approvalIds) {
       BulkItemOutcome outcome =
-          System.nanoTime() - startedAt >= timeLimit.toNanos()
-              ? failed(TEMPORARY_CONFLICT)
-              : applyItem(
-                  profileId,
-                  approvalId,
-                  parsed,
-                  acknowledged.contains(approvalId),
-                  notice,
-                  consent);
+          earlier.containsKey(approvalId) && profileRepository.isLinked(profileId, approvalId)
+              ? earlier.get(approvalId)
+              : System.nanoTime() - startedAt >= timeLimit.toNanos()
+                  ? failed(TEMPORARY_CONFLICT)
+                  : applyItem(
+                      profileId,
+                      approvalId,
+                      parsed,
+                      acknowledged.contains(approvalId),
+                      notice,
+                      consent);
       switch (outcome.result()) {
         case "APPLIED" -> applied++;
         case "NEEDS_IMPACT_ACK" -> needsAck++;
@@ -196,6 +205,30 @@ public class ApproverConditionBulkService {
     profileRepository.recordEvent(profileId, null, batchId, BULK_APPLIED, null, ipHmac, now);
     return new ApproverConditionBulkApplyResponse(
         batchId, approvalIds.size(), applied, needsAck, failed, items);
+  }
+
+  private Map<Long, BulkItemOutcome> earlier(Long profileId, Long batchId, Parsed parsed) {
+    if (batchId == null) {
+      return Map.of();
+    }
+    if (!profileRepository.ownsBatch(profileId, batchId)) {
+      throw CustomerInput.invalid(
+          RETRY_OF, FieldErrorCode.INVALID_VALUE, "다시 보낼 일괄 적용을 찾을 수 없습니다.");
+    }
+    Map<Long, BulkItemOutcome> earlier = new HashMap<>();
+    for (AppliedItem item : profileRepository.appliedItems(batchId)) {
+      earlier.put(
+          item.approvalId(),
+          conditionService
+              .applied(item, parsed.spec())
+              .orElseThrow(
+                  () ->
+                      CustomerInput.invalid(
+                          RETRY_OF,
+                          FieldErrorCode.INVALID_VALUE,
+                          "처음 보낸 조건과 내용이 달라 이어서 적용할 수 없습니다.")));
+    }
+    return earlier;
   }
 
   private BulkItemOutcome applyItem(

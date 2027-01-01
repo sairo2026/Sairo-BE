@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -485,16 +486,72 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
         .andExpect(jsonPath("$.items[1].versionNo").value(2));
   }
 
+  @Test
+  void 일괄_저장을_이어서_보내면_그사이_따로_고친_조건을_덮어쓰지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long second = otherPropertyApproval(f, null);
+    Cookie cookie = claim(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                portalApproval(second) + "/link-decision", "{\"decision\":\"ACCEPT\"}", cookie))
+        .andExpect(status().isOk());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+    probe
+        .holding(
+            () -> probe.lockRow("property_access_approval", second),
+            () -> applyBulk(cookie, bulkCondition(), f.approvalId(), second))
+        .andExpect(jsonPath("$.appliedCount").value(1))
+        .andExpect(jsonPath("$.failedCount").value(1));
+    long batch =
+        jdbcTemplate.queryForObject(
+            "SELECT max(id) FROM approver_condition_bulk_batch", Long.class);
+    long applied = activeConditionId(f.approvalId());
+    applyBulk(cookie, bulkCondition(earlyWindows()), f.approvalId())
+        .andExpect(jsonPath("$.items[0].versionNo").value(3));
+    long edited = activeConditionId(f.approvalId());
+
+    assertFieldError(
+        continueBulk(cookie, batch, bulkCondition(earlyWindows()), f.approvalId(), second),
+        "retryOfBatchId",
+        "INVALID_VALUE");
+    assertFieldError(
+        continueBulk(cookie, batch + 1_000, bulkCondition(), f.approvalId(), second),
+        "retryOfBatchId",
+        "INVALID_VALUE");
+    continueBulk(cookie, batch, bulkCondition(), f.approvalId(), second)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.appliedCount").value(2))
+        .andExpect(jsonPath("$.items[0].conditionId").value(applied))
+        .andExpect(jsonPath("$.items[0].versionNo").value(2))
+        .andExpect(jsonPath("$.items[1].versionNo").value(1));
+
+    assertThat(activeConditionId(f.approvalId())).isEqualTo(edited);
+    assertThat(conditionCount(f.approvalId())).isEqualTo(3);
+  }
+
+  private ResultActions continueBulk(
+      Cookie cookie, long batchId, String condition, long... approvals) throws Exception {
+    return sendBulk(cookie, "\"retryOfBatchId\":" + batchId + ",", condition, approvals);
+  }
+
   private long conditionCount(long approvalId) {
     return count("SELECT count(*) FROM visit_approver_condition WHERE approval_id = ?", approvalId);
   }
 
   private ResultActions applyBulk(Cookie cookie, String condition, long... approvals)
       throws Exception {
+    return sendBulk(cookie, "", condition, approvals);
+  }
+
+  private ResultActions sendBulk(Cookie cookie, String extra, String condition, long... approvals)
+      throws Exception {
     return mockMvc.perform(
         jsonPostAs(
             PORTAL + "/condition-bulk",
-            "{\"approvalIds\":"
+            "{"
+                + extra
+                + "\"approvalIds\":"
                 + LongStream.of(approvals)
                     .mapToObj(String::valueOf)
                     .collect(Collectors.joining(",", "[", "]"))

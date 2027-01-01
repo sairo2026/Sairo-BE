@@ -356,6 +356,34 @@ public class ApproverProfileRepository {
         .single();
   }
 
+  public record AppliedItem(Long approvalId, Long conditionId, int affectedItemCount) {}
+
+  public boolean ownsBatch(Long profileId, Long batchId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT FROM approver_condition_bulk_batch WHERE id = :batch AND"
+                + " profile_id = :profile)")
+        .param("batch", batchId)
+        .param("profile", profileId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public List<AppliedItem> appliedItems(Long batchId) {
+    return jdbcClient
+        .sql(
+            "SELECT approval_id, condition_id, affected_item_count FROM"
+                + " approver_condition_bulk_item WHERE batch_id = :batch AND result = 'APPLIED'")
+        .param("batch", batchId)
+        .query(
+            (rs, i) ->
+                new AppliedItem(
+                    rs.getLong("approval_id"),
+                    rs.getLong("condition_id"),
+                    rs.getInt("affected_item_count")))
+        .list();
+  }
+
   public void insertBatchItem(
       Long batchId,
       Long approvalId,
