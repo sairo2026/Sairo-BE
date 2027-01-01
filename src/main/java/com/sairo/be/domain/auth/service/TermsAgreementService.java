@@ -65,7 +65,9 @@ public class TermsAgreementService {
     return termsCatalogService.findInForce(displayContext);
   }
 
-  public List<TermsVersionView> validateSignupAgreements(
+  public record SignupTerms(List<TermsVersionView> accepted, String privacyVersion) {}
+
+  public SignupTerms validateSignupAgreements(
       List<AgreedTermRequest> submitted, boolean hasVerifiedEmail) {
     List<TermsVersionView> inForce = termsCatalogService.findInForce(TermsDisplayContext.SIGNUP);
     Map<String, TermsVersionView> byCode = new LinkedHashMap<>();
@@ -105,12 +107,12 @@ public class TermsAgreementService {
     if (marketingSubmitted && !hasVerifiedEmail) {
       throw new BusinessException(ErrorCode.MARKETING_EMAIL_REQUIRED);
     }
-    return accepted;
+    return new SignupTerms(accepted, privacyVersion(byCode.get(PRIVACY_TERMS_CODE)));
   }
 
-  public String publishedPrivacyVersion() {
-    return termsCatalogService
-        .findInForceByCode(PRIVACY_TERMS_CODE)
+  private String privacyVersion(TermsVersionView listed) {
+    return Optional.ofNullable(listed)
+        .or(() -> termsCatalogService.findInForceByCode(PRIVACY_TERMS_CODE))
         .map(TermsVersionView::version)
         .orElse(null);
   }

@@ -131,6 +131,7 @@ class SignedInVerificationDisclosureIntegrationTest extends AccountDisclosureTes
       assertThat(usedAnswer.getStatus()).isEqualTo(202);
       assertThat(unusedAnswer.getStatus()).isEqualTo(202);
       assertThat(comparable(unusedAnswer)).isEqualTo(comparable(usedAnswer));
+      bothSending.run();
     } finally {
       release.countDown();
       requests.shutdown();
