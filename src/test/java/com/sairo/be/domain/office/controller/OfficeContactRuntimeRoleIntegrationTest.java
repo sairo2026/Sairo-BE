@@ -12,9 +12,10 @@ import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.domain.office.service.OfficeRegistrationNotices;
 import com.sairo.be.global.port.OfficeDirectory;
+import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.RuntimeRoles;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -37,19 +38,20 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
+  @Autowired private IndependentTransactions independent;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private OfficeDirectory officeDirectory;
   @Autowired private OfficeRegistrationNotices registrationNotices;
   @Autowired private TransactionTemplate transaction;
 
-  private RuntimeRoles roles;
+  private DeployedRoles roles;
   private TestData.Staff owner;
   private Cookie ownerCookie;
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new RuntimeRoles(postgres, dataSource);
+    roles = new DeployedRoles(postgres, dataSource, independent);
     roles.apply();
     owner =
         new TestData(appUserRepository, officeRepository, officeMembershipRepository)
@@ -67,17 +69,20 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 검증_SQL은_열과_제약과_권한이_하나라도_다르면_거절한다() throws Exception {
     List<String> all = List.of("SELECT", "INSERT", "UPDATE", "DELETE");
-    List<String> changes = new ArrayList<>(RuntimeRoles.privilegeDrift("public.office", all, all));
+    List<String> changes = new ArrayList<>(DeployedRoles.privilegeDrift("public.office", all, all));
     String alter = "ALTER TABLE public.office ALTER business_contact_phone ";
-    changes.remove("GRANT UPDATE (id) ON public.office TO " + RuntimeRoles.MEMBER);
-    changes.remove("GRANT UPDATE (id) ON public.office TO " + RuntimeRoles.OPERATOR);
+    changes.remove("GRANT UPDATE (id) ON public.office TO " + DeployedRoles.MEMBER);
+    changes.remove("GRANT UPDATE (id) ON public.office TO " + DeployedRoles.OPERATOR);
     changes.addAll(
         List.of(
-            "GRANT UPDATE (business_contact_phone) ON public.office TO " + RuntimeRoles.OPERATOR,
+            "GRANT UPDATE (business_contact_phone) ON public.office TO " + DeployedRoles.OPERATOR,
             alter + "TYPE varchar(20)",
             alter + "SET DEFAULT ''",
             "ALTER TABLE public.office ADD CHECK (business_contact_phone <> '') NOT VALID",
             "ALTER TABLE public.office DROP business_contact_phone",
+            "CREATE INDEX extra ON public.office (business_contact_phone)",
+            "CREATE INDEX extra ON public.office (lower(business_contact_phone))",
+            "CREATE INDEX extra ON public.office (id) WHERE business_contact_phone IS NULL",
             "ALTER TABLE public.notification DROP CONSTRAINT notification_notification_type_check"));
     roles.assertVerifyRejects(MIGRATION, changes);
   }
@@ -88,7 +93,7 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
     roles.rehearseRollback(MIGRATION);
 
     roles.as(
-        RuntimeRoles.MEMBER,
+        DeployedRoles.MEMBER,
         () ->
             mockMvc
                 .perform(
@@ -99,26 +104,26 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
                         .header("If-Match", "1"))
                 .andExpect(status().isOk()));
     roles.as(
-        RuntimeRoles.OPERATOR,
+        DeployedRoles.OPERATOR,
         () ->
             assertThat(officeDirectory.find(owner.office().getId()).orElseThrow().contactPhone())
                 .isEqualTo("02-700-0001"));
 
     assertThatThrownBy(() -> roles.rehearseRollback(MIGRATION))
         .hasMessageContaining("preserve the schema");
-    roles.admin("REVOKE UPDATE ON public.office FROM " + RuntimeRoles.MEMBER);
+    roles.admin("REVOKE UPDATE ON public.office FROM " + DeployedRoles.MEMBER);
     assertThat(roles.verified(MIGRATION)).isFalse();
   }
 
   @Test
   void 운영_서버가_남긴_심사_결과를_신청자가_회원_서버의_계정_알림에서_본다() throws Exception {
     roles.as(
-        RuntimeRoles.OPERATOR,
+        DeployedRoles.OPERATOR,
         () ->
             transaction.executeWithoutResult(
                 status -> registrationNotices.rejected(owner.user().getId(), 1L)));
     roles.as(
-        RuntimeRoles.MEMBER,
+        DeployedRoles.MEMBER,
         () ->
             mockMvc
                 .perform(get("/api/me/notifications").cookie(ownerCookie))

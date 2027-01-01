@@ -21,6 +21,13 @@ AND NOT EXISTS (
     WHERE c.conrelid = to_regclass('public.office') AND a.attname = 'business_contact_phone'
 )
 AND NOT EXISTS (
+    SELECT FROM pg_index i
+    JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
+      AND d.refclassid = 'pg_class'::regclass AND d.refobjid = i.indrelid
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = d.refobjsubid
+    WHERE i.indrelid = to_regclass('public.office') AND a.attname = 'business_contact_phone'
+)
+AND NOT EXISTS (
     SELECT FROM (VALUES ('sairo_member_runtime'), ('sairo_operator_runtime')) AS runtime(role_name)
     CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) AS privilege
     WHERE has_table_privilege(runtime.role_name, to_regclass('public.office'), privilege)
