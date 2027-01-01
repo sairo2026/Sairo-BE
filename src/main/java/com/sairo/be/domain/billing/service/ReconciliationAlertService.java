@@ -489,7 +489,7 @@ public class ReconciliationAlertService {
                     Type.CHARGE_ORDER_ON_HOLD,
                     Severity.CRITICAL,
                     "invoice:" + invoiceId,
-                    "승인 여부가 확정되지 않아 새 결제를 보류함. 주문 조회로 승인이 없다고 확인되거나 대사 항목을 해소해야 다시 결제할 수 있음. "
+                    "승인 여부가 확정되지 않아 새 결제를 보류함. 주문 조회로 승인이 없거나 전액 취소됐다고 확인되거나 대사 항목을 해소해야 다시 결제할 수 있음. "
                         + orders.stream().map(this::describe).collect(Collectors.joining(", ")))));
   }
 
