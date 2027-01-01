@@ -135,7 +135,9 @@ class FailureCategoriesTest {
     "ABORTED, false",
     "CHARGE_NOT_FOUND, false",
     "EXCEED_UNKNOWN_CASE, false",
-    "RELEASED_BY_OPERATOR, true",
+    "RELEASED_BY_OPERATOR, false",
+    "NOT_SENT_BY_FINAL_CHECK, false",
+    "CLOSED_BY_ORDER_INQUIRY, false",
     "NOT_FOUND, false",
     "UNKNOWN, false",
     "INVALID_REQUEST, false",
@@ -158,6 +160,17 @@ class FailureCategoriesTest {
   })
   void 카드사가_분명히_거절한_코드만_확정_거절로_본다(String code, boolean expected) {
     assertThat(FailureCategories.isConfirmedDecline(code)).isEqualTo(expected);
+  }
+
+  @Test
+  void 내부_종료_코드는_미결제로_닫힌_것이지만_결제사의_확정_거절은_아니다() {
+    assertThat(FailureCategories.closedUnpaidCodes())
+        .contains(
+            FailureCategories.NOT_SENT,
+            FailureCategories.RELEASED_BY_OPERATOR,
+            FailureCategories.CLOSED_BY_INQUIRY,
+            "REJECT_CARD_COMPANY")
+        .doesNotContain("NOT_FOUND", "CANCELED", "UNKNOWN");
   }
 
   @Test

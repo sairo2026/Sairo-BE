@@ -697,6 +697,28 @@ public class LaunchPaidPromotionService {
     if (!open(officeId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Optional<PaidConsent> existing = latestConsent(contract.contractId());
+    boolean existingCurrent =
+        existing.filter(c -> current(subscription, c, contract.confirmedAt())).isPresent()
+            && (!renewalConsentWindow
+                || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()));
+    boolean renewalV2 = renewalConsentWindow && statementV2;
+    boolean firstPurchaseV2 = !reconsent && statementV2;
+    boolean v2Checks = renewalV2 || firstPurchaseV2;
+    if (existingCurrent
+        && existing.get().termsVersion().equals(request.termsVersion())
+        && existing.get().statementHash().equals(request.statementHash())
+        && request.monthlyAmountWon() == contract.monthlyAmountWon()
+        && request.firstPaymentAmountWon() == contract.firstPaymentAmountWon()
+        && (!v2Checks || acknowledged(request.refundTermsAcknowledged()))
+        && customers
+            .findByOfficeId(officeId)
+            .filter(BillingCustomer::hasBillingKey)
+            .filter(this::chargeable)
+            .filter(card -> readForThisCard(request, card))
+            .isPresent()) {
+      return status(owner, null);
+    }
     TermsVersionView inForce =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
@@ -713,12 +735,9 @@ public class LaunchPaidPromotionService {
     if (!chargeable(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
-    boolean renewalV2 = renewalConsentWindow && statementV2;
-    boolean firstPurchaseV2 = !reconsent && statementV2;
     if (firstPurchaseV2 && !firstPurchaseFreeMonthsSupported(contract)) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
-    boolean v2Checks = renewalV2 || firstPurchaseV2;
     if (v2Checks && !acknowledged(request.refundTermsAcknowledged())) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
@@ -753,12 +772,11 @@ public class LaunchPaidPromotionService {
         || !readForThisCard(request, customer)) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
-    Optional<PaidConsent> existing = latestConsent(contract.contractId());
-    if (existing.isPresent()
-        && current(subscription, existing.get(), contract.confirmedAt())
-        && existing.get().termsVersion().equals(request.termsVersion())
-        && (!renewalConsentWindow
-            || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()))) {
+    if (existingCurrent
+        && (existing.get().termsVersion().equals(request.termsVersion())
+            || (!renewalConsentWindow
+                && BillingQueryRepository.hasUnsettledLaunchRenewalConsent(
+                    jdbc, contract.contractId())))) {
       return status(owner, null);
     }
     VerifiedEmailRequirement.require(jdbc, owner.userId());
@@ -921,15 +939,19 @@ public class LaunchPaidPromotionService {
     } else {
       statement = consentStatement(contract, termsVersion, reconsent);
     }
+    PaidConsent kept = consentCurrent && (reconsent || cardReady) ? consent.orElseThrow() : null;
+    String shownVersion = consentStatementVersion(reconsent, renewalStatement);
     ConsentView consentView =
         new ConsentView(
-            termsVersion,
-            consentStatementVersion(reconsent, renewalStatement),
-            statement,
-            statement == null ? null : FlatRateContractService.sha256(statement),
+            kept == null ? termsVersion : kept.termsVersion(),
+            kept == null ? shownVersion : kept.statementVersion(),
+            kept == null ? statement : kept.statement(),
+            kept != null
+                ? kept.statementHash()
+                : statement == null ? null : FlatRateContractService.sha256(statement),
             consentCurrent,
             consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
-            checkItems,
+            kept == null || kept.statementVersion().equals(shownVersion) ? checkItems : null,
             readyCard
                 .map(BillingCustomer::getBillingKeyRegisteredAt)
                 .map(registered -> toDisplayOffset(registered))
@@ -1332,7 +1354,8 @@ public class LaunchPaidPromotionService {
   private Optional<PaidConsent> latestConsent(UUID contractId) {
     return jdbc.sql(
             """
-            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version
+            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version,
+                   pc.statement_version, pc.statement_text, pc.statement_hash
               FROM billing_flat_rate_paid_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
              WHERE pc.contract_id = :contract
@@ -1344,7 +1367,10 @@ public class LaunchPaidPromotionService {
                 new PaidConsent(
                     rs.getLong("purchase_consent_id"),
                     rs.getTimestamp("recorded_at").toInstant(),
-                    rs.getString("terms_version")))
+                    rs.getString("terms_version"),
+                    rs.getString("statement_version"),
+                    rs.getString("statement_text"),
+                    rs.getString("statement_hash")))
         .optional();
   }
 
@@ -1578,7 +1604,10 @@ public class LaunchPaidPromotionService {
             Map.entry("구독 종료 예정일", displayDay(contract.freePeriodEndsAt())),
             Map.entry(
                 "결제 기준일",
-                String.format(Locale.KOREA, "%d일(그 날짜가 없는 달은 그달 말일)", deadline.getDayOfMonth()))));
+                String.format(
+                    Locale.KOREA,
+                    "%d일(그 날짜가 없는 달은 그달 말일)",
+                    toDisplay(contract.paidPeriodStartsAt()).getDayOfMonth()))));
   }
 
   private static String renewalConsentStatementWithTail(
@@ -1699,7 +1728,13 @@ public class LaunchPaidPromotionService {
       String termsUrl,
       String planName) {}
 
-  private record PaidConsent(long purchaseConsentId, Instant recordedAt, String termsVersion) {}
+  private record PaidConsent(
+      long purchaseConsentId,
+      Instant recordedAt,
+      String termsVersion,
+      String statementVersion,
+      String statement,
+      String statementHash) {}
 
   record StoredContract(
       UUID contractId,

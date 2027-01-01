@@ -3,6 +3,7 @@ package com.sairo.be.global.port.toss;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyIssueException;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
@@ -566,6 +567,31 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 전송_직전_확인이_거절하면_승인_요청을_보내지_않는다() {
+    ChargeCommand command = new ChargeCommand("bk", "ck", "order-000001", 100, "상품", "idem-3");
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-000001\",\"totalAmount\":100}");
+    IllegalStateException refused = new IllegalStateException("기한이 지남");
+
+    assertThatThrownBy(
+            () ->
+                gateway.charge(
+                    command,
+                    () -> {
+                      throw refused;
+                    }))
+        .isSameAs(refused);
+    assertThat(captured).isEmpty();
+
+    java.util.List<Integer> sentWhenChecked = new java.util.ArrayList<>();
+    assertThat(gateway.charge(command, () -> sentWhenChecked.add(captured.size())).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(sentWhenChecked).containsExactly(0);
+    assertThat(captured).hasSize(1);
+  }
+
+  @Test
   void 연결할_수_없으면_예외를_던져_호출자가_확인_중으로_처리하게_한다() {
     TossPaymentGateway unreachable = gatewayFor("http://127.0.0.1:1/");
 
@@ -621,6 +647,19 @@ class TossPaymentGatewayTest {
     assertThat(last().path()).isEqualTo("/v1/payments/pk_1/cancel");
     assertThat(last().idempotencyKey()).isEqualTo("idem-5");
     assertThat(last().body()).contains("\"cancelReason\":\"고객 요청\"").contains("10000");
+  }
+
+  @Test
+  void 일부만_취소된_주문의_조회는_확정하지_않고_일부_취소임을_알린다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":39900,\"balanceAmount\":29900}");
+
+    PaymentResult found = gateway.inquire("order-1", 39_900);
+
+    assertThat(found.status()).isEqualTo(PaymentStatus.VERIFYING);
+    assertThat(found.failureCode()).isEqualTo(PaymentGateway.PARTIAL_CANCELED);
   }
 
   @Test

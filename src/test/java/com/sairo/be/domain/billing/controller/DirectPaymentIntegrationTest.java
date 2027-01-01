@@ -12,16 +12,21 @@ import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 @IntegrationTest
 class DirectPaymentIntegrationTest extends PaymentTestBase {
 
   private static final String FIRST = "/api/subscriptions/first-payment";
   private static final String RETRY = "/api/subscriptions/retry-payment";
+  private static final String CURRENT = "/api/subscriptions/current";
   private static final Pattern UUID_V4 =
       Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
 
@@ -112,6 +117,67 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     assertThat(subscription.get("cycle_anchor_at")).isEqualTo(invoice.get("billing_period_start"));
     assertThat(subscription.get("pre_payment_since")).isNull();
     assertThat((Long) subscription.get("version")).isGreaterThan(1L);
+  }
+
+  @Test
+  void 체험_뒤_첫_청구가_실패해_끝난_구독은_청구_기간이_지나면_결제하지_않는다() throws Exception {
+    Instant trialEnd = daysFromNow(-29);
+    Ready ready = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-28)), true, true);
+    jdbcTemplate.update(
+        "UPDATE subscription SET trial_started_at = ?, trial_ends_at = ? WHERE id = ?",
+        Timestamp.from(trialEnd.minusSeconds(86_400)),
+        Timestamp.from(trialEnd),
+        ready.subscriptionId());
+    long expired =
+        fixtures
+            .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+            .status("FAILED")
+            .period(trialEnd, daysFromNow(-1))
+            .insert();
+
+    mockMvc
+        .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.retryPeriod").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.retryBlockedReason").value("BILLING_DAY_CHANGED"));
+    assertError(
+        mockMvc.perform(postRequest(RETRY, "").apply(cookieOf(ready.owner()))),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, expired))
+        .isEqualTo("FAILED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM subscription WHERE id = ?",
+                String.class,
+                ready.subscriptionId()))
+        .isEqualTo("ENDED");
+    assertThat(count("billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"39900, true", "50, false"})
+  void 결제대행사가_받지_않는_금액의_미납_청구서는_다시_결제할_수_있다고_보여_주지_않는다(long amount, boolean payable)
+      throws Exception {
+    Instant due = daysFromNow(-2);
+    Ready ready =
+        ready(
+            seed -> seed.status("PAST_DUE_GRACE").period(daysFromNow(-32), due).pastDueSince(due),
+            true,
+            true);
+    fixtures
+        .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+        .status("FAILED")
+        .amount(amount)
+        .period(due, daysFromNow(28))
+        .insert();
+
+    mockMvc
+        .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
+        .andExpect(jsonPath("$.canRetryPayment").value(payable));
   }
 
   @Test
@@ -418,25 +484,61 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 미납_유예_상태의_재결제는_원청구_기간을_유지하고_구독중으로_돌린다() throws Exception {
+  void 청구서_없이_미납되면_다시_결제할_수_없다고_알리고_청구서도_결제도_만들지_않는다() throws Exception {
     Ready ready =
         ready(
             seed ->
                 seed.status("PAST_DUE_GRACE")
-                    .period(daysFromNow(-31), daysFromNow(-1))
-                    .pastDueSince(daysFromNow(-1)),
+                    .period(daysFromNow(-41), daysFromNow(-11))
+                    .pastDueSince(daysFromNow(-11)),
+            true,
+            true);
+    mockMvc
+        .perform(getRequest("/api/subscriptions/current").apply(cookieOf(ready.owner())))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.retryPeriod").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.retryBlockedReason").value("BILLING_DAY_CHANGED"));
+
+    assertError(
+        mockMvc.perform(postRequest(RETRY, "").apply(cookieOf(ready.owner()))),
+        ErrorCode.PAYMENT_METHOD_REQUIRED);
+
+    assertThat(count("billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  private Instant anchor(Ready ready) {
+    return jdbcTemplate
+        .queryForObject(
+            "SELECT cycle_anchor_at FROM subscription WHERE id = ?",
+            Timestamp.class,
+            ready.subscriptionId())
+        .toInstant();
+  }
+
+  @Test
+  void 미납_유예_상태의_재결제는_원청구_기간을_유지하고_구독중으로_돌린다() throws Exception {
+    Instant unpaidFrom = daysFromNow(-1);
+    Ready ready =
+        ready(
+            seed ->
+                seed.status("PAST_DUE_GRACE")
+                    .period(daysFromNow(-31), unpaidFrom)
+                    .pastDueSince(unpaidFrom),
             true,
             true);
     long invoiceId =
         fixtures
             .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
             .status("FAILED")
-            .period(daysFromNow(-1), daysFromNow(29))
+            .period(unpaidFrom, daysFromNow(29))
             .insert();
     Map<String, Object> before =
         jdbcTemplate.queryForMap(
             "SELECT billing_period_start, billing_period_end FROM billing_invoice WHERE id = ?",
             invoiceId);
+    Instant anchorBefore = anchor(ready);
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))
         .andExpect(status().isOk())
@@ -445,6 +547,7 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.invoiceId").value(invoiceId))
         .andExpect(jsonPath("$.pastDueSince").value(nullValue()))
         .andExpect(jsonPath("$.outstandingAmount").value(0));
+    assertThat(anchor(ready)).isEqualTo(anchorBefore);
     Map<String, Object> subscription =
         jdbcTemplate.queryForMap(
             "SELECT current_period_start, current_period_end FROM subscription WHERE id = ?",

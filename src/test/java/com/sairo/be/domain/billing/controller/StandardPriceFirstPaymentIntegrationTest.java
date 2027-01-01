@@ -4,9 +4,13 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -25,6 +29,7 @@ import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingReconciliationService;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
+import com.sairo.be.domain.billing.service.FailureCategories;
 import com.sairo.be.domain.billing.service.FlatRateContractService;
 import com.sairo.be.domain.billing.service.FlatRateContractService.ConfirmRequest;
 import com.sairo.be.domain.billing.service.FlatRateContractService.Contract;
@@ -66,12 +71,14 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.TextCipher;
@@ -82,29 +89,40 @@ import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -117,6 +135,7 @@ import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -216,8 +235,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private LaunchPromotionEnrollmentService enrollments;
   @Autowired private OpsLaunchPromotionTargetService targets;
   @Autowired private JdbcClient jdbcClient;
-  @Autowired private StubPaymentGateway paymentGateway;
+  @MockitoSpyBean private StubPaymentGateway paymentGateway;
   @Autowired private PaymentSendLock paymentSendLock;
+  @MockitoSpyBean private AdvisoryLock advisoryLock;
   @Autowired private BillingReconciliationService reconciliation;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
   @Autowired private SystemJobRunService jobRuns;
@@ -234,6 +254,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
+  private final List<CompletableFuture<Void>> holders = new CopyOnWriteArrayList<>();
   private final Object[] originalGuard = new Object[4];
   private Object originalConversionEnabled;
   private long operatorId;
@@ -286,7 +307,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     open(office);
     StaffPrincipal principal = office.principal();
     Cookie session =
-        sessions.cookie(sessions.createMemberSession(principal, clock.instant(), clock.instant()));
+        sessions.cookie(sessions.createMemberSession(principal, clock.instant(), Instant.now()));
 
     mockMvc
         .perform(get(CONTRACT).cookie(session))
@@ -686,16 +707,402 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
   }
 
+  private enum Change {
+    NONE,
+    CLOSE,
+    CLASSIFY
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "false,NONE,false",
+    "false,CLOSE,false",
+    "false,CLOSE,true",
+    "false,CLASSIFY,false",
+    "true,NONE,false",
+    "true,CLOSE,false",
+    "true,CLOSE,true",
+    "true,CLASSIFY,false"
+  })
+  void aFirstPaymentIsSentOnlyWhenItIsStillAllowedAfterTheFinalCheckWaited(
+      boolean promotion, Change change, boolean allowedByEnvironment) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    if (allowedByEnvironment) {
+      ReflectionTestUtils.setField(guard, "testOfficeIds", Set.of(office.id()));
+    }
+    StaffPrincipal principal = office.principal();
+    long amount = promotion ? 19_500 : 39_000;
+    AtomicBoolean waited = whileTheFinalCheckWaits(office, change);
+
+    boolean refused = change == Change.CLOSE || (!promotion && change == Change.CLASSIFY);
+    if (refused) {
+      if (!promotion && (allowedByEnvironment || change == Change.CLASSIFY)) {
+        assertRefused(
+            () -> pay(principal, amount),
+            ErrorCode.FEATURE_NOT_OPEN,
+            change == Change.CLOSE ? Reason.OFFICE_NOT_OPENED : Reason.INTERNAL_TEST_OFFICE);
+      } else {
+        assertBusiness(() -> pay(principal, amount), ErrorCode.FEATURE_NOT_OPEN);
+      }
+      assertThat(waited).isTrue();
+      assertThat(paymentGateway.charges()).isEmpty();
+      assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+      assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
+          .isEqualTo(1);
+      assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+      assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+      undo(office, change);
+    }
+    pay(principal, amount);
+
+    assertThat(waited).isTrue();
+    assertThat(paymentGateway.charges()).singleElement().returns(amount, c -> c.amount());
+    assertThat(attemptResults())
+        .isEqualTo(
+            refused
+                ? List.of("FAILED:" + FailureCategories.NOT_SENT, "SUCCESS")
+                : List.of("SUCCESS"));
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    holdersFinished();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "false,NONE",
+    "false,CLOSE",
+    "false,CLASSIFY",
+    "true,NONE",
+    "true,CLOSE",
+    "true,CLASSIFY"
+  })
+  void anAutomaticChargeIsSentOnlyWhenItIsStillAllowedAfterTheFinalCheckWaited(
+      boolean retry, Change change) {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    if (retry) {
+      paymentGateway.respondWith(PaymentStatus.FAILED);
+      billingJob.runRenewals(clock.instant());
+      paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+      clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    }
+    int sent = paymentGateway.charges().size();
+    String status = subscriptionStatus(office);
+    String retryAt = latestRetryAt();
+    String notices = noticesTo(office);
+    AtomicBoolean waited = whileTheFinalCheckWaits(office, change);
+
+    runAutomatically(retry);
+
+    assertThat(waited).isTrue();
+    if (change != Change.NONE) {
+      assertThat(paymentGateway.charges()).hasSize(sent);
+      assertThat(attemptResults()).contains("FAILED:" + FailureCategories.NOT_SENT);
+      assertThat(subscriptionStatus(office)).isEqualTo(status);
+      assertThat(latestRetryAt()).isEqualTo(retryAt);
+      assertThat(noticesTo(office)).isEqualTo(notices);
+      assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+      billingJob.runDelinquency(clock.instant());
+      assertThat(subscriptionStatus(office)).isEqualTo(status);
+      undo(office, change);
+      runAutomatically(retry);
+    }
+    runAutomatically(retry);
+    assertThat(paymentGateway.charges()).hasSize(sent + 1);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    holdersFinished();
+  }
+
+  private void runAutomatically(boolean retry) {
+    if (retry) {
+      billingJob.runRetries(clock.instant());
+    } else {
+      billingJob.runRenewals(clock.instant());
+    }
+  }
+
+  private String latestRetryAt() {
+    return jdbcTemplate.queryForObject(
+        "SELECT (SELECT next_retry_at::text FROM billing_invoice WHERE status = 'FAILED'"
+            + " ORDER BY id DESC LIMIT 1)",
+        String.class);
+  }
+
+  @Test
+  void aPastDueOwnerPaysByHandThroughTheSameFinalCheck() {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    int sent = paymentGateway.charges().size();
+    AtomicBoolean waited = whileTheFinalCheckWaits(office, Change.NONE);
+
+    directPayment.retryPayment(office.principal());
+
+    assertThat(waited).isTrue();
+    assertThat(paymentGateway.charges()).hasSize(sent + 1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    holdersFinished();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCloseDuringTheWaitForTheCardTakesEffectOnlyAfterTheSend(boolean promotion) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    String cardLock = "billing:customer:" + office.id();
+    AtomicReference<CompletableFuture<Void>> closing = new AtomicReference<>();
+    AtomicBoolean waited = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attemptIsPrepared() && waited.compareAndSet(false, true)) {
+                heldByAnother(
+                    cardLock,
+                    () -> {},
+                    () -> {
+                      closing.set(inAnotherThread(() -> close(office)));
+                      awaitWaiterOrResult(openingLock(office), closing.get());
+                      assertThat(closing.get()).isNotDone();
+                    });
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction(cardLock);
+
+    pay(office.principal(), promotion ? 19_500 : 39_000);
+
+    assertThat(waited).isTrue();
+    holdersFinished();
+    closing.get().join();
+    assertThat(guard.officeAllowed(office.id())).isFalse();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(attemptResults()).containsExactly("SUCCESS");
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFirstPaymentCheckedAfterMidnightIsPaidAgainAsOfTheNewDay(boolean promotion) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    StaffPrincipal principal = office.principal();
+    long amount = promotion ? 19_500 : 39_000;
+    Instant midnight = promotion ? CUTOFF : CUTOFF.plus(Duration.ofDays(1));
+    clock.runFrom(midnight.minusSeconds(30));
+    AtomicBoolean changed =
+        beforeTheFinalCheck(() -> clock.runFrom(midnight.plus(Duration.ofMillis(1))));
+
+    assertBusiness(() -> pay(principal, amount), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(changed).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    pay(principal, amount);
+    assertPaidOnceAsOf(office, midnight, 1);
+    assertThat(paymentGateway.charges()).singleElement().returns(amount, c -> c.amount());
+  }
+
+  @Test
+  void aPromotionPastItsFirstPaymentDeadlineAtTheFinalCheckIsRefusedLikeAnyLaterRequest() {
+    Office office = promotionConsentedBeforeMidnight();
+    AtomicBoolean changed =
+        beforeTheFinalCheck(
+            () -> {
+              firstPaymentDeadline(Instant.now().minusSeconds(1));
+            });
+
+    assertBusiness(() -> payPromotion(office.principal()), ErrorCode.FEATURE_NOT_OPEN);
+
+    assertThat(changed).isTrue();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    assertBusiness(() -> payPromotion(office.principal()), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFirstPaymentThatReachesMidnightRightBeforeTheRequestIsNotSent(boolean promotion) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    StaffPrincipal principal = office.principal();
+    long amount = promotion ? 19_500 : 39_000;
+    Instant midnight = promotion ? CUTOFF : CUTOFF.plus(Duration.ofDays(1));
+    clock.runFrom(midnight.minusSeconds(10));
+    rightBeforeTheRequest(() -> clock.runFrom(midnight.plus(Duration.ofMillis(1))));
+
+    assertBusiness(() -> pay(principal, amount), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+    pay(principal, amount);
+    assertPaidOnceAsOf(office, midnight, 1);
+    assertThat(paymentGateway.charges()).singleElement().returns(amount, c -> c.amount());
+  }
+
+  @Test
+  void aPromotionThatReachesItsDeadlineRightBeforeTheRequestIsNotSent() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    Instant deadline = Instant.now().plus(Duration.ofHours(1)).truncatedTo(ChronoUnit.SECONDS);
+    firstPaymentDeadline(deadline);
+    clock.runFrom(deadline.minusSeconds(10));
+    rightBeforeTheRequest(() -> clock.runFrom(deadline));
+
+    assertBusiness(() -> payPromotion(principal), ErrorCode.FEATURE_NOT_OPEN);
+
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    assertBusiness(() -> payPromotion(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(attemptResults())
+        .containsExactly(
+            "FAILED:" + FailureCategories.NOT_SENT, "FAILED:" + FailureCategories.NOT_SENT);
+    verify(paymentGateway).charge(any(), any());
+    assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+  }
+
+  @Test
+  void anUnsentInvoiceOlderThanAMinuteAtTheFinalCheckIsIssuedAgain() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    Instant issued = clock.instant();
+    beforeTheFinalCheck(() -> clock.runFrom(issued.plusSeconds(40)));
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    clock.runFrom(issued.plusSeconds(50));
+    AtomicBoolean waited = beforeTheFinalCheck(() -> clock.runFrom(issued.plusSeconds(70)));
+
+    assertBusiness(() -> pay(principal), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(waited).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, issued.plusSeconds(70), 2);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  private void rightBeforeTheRequest(Runnable change) {
+    doAnswer(
+            call -> {
+              change.run();
+              return call.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(paymentGateway)
+        .charge(any(), any());
+  }
+
+  private void firstPaymentDeadline(Instant deadline) {
+    firstPaymentDeadline("billing_launch_paid_promotion_policy_revision", "", deadline);
+    firstPaymentDeadline("billing_flat_rate_contract", "promotion_", deadline);
+  }
+
+  private void firstPaymentDeadline(String table, String prefix, Instant deadline) {
+    withoutTrigger(
+        table,
+        "USER",
+        () ->
+            jdbcTemplate.update(
+                "UPDATE " + table + " SET " + prefix + "first_payment_deadline_at = ?",
+                Timestamp.from(deadline)));
+  }
+
+  private boolean attemptIsPrepared() {
+    return count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'PROCESSING'") == 1;
+  }
+
+  private AtomicBoolean beforeTheFinalCheck(Runnable change) {
+    AtomicBoolean changed = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attemptIsPrepared() && changed.compareAndSet(false, true)) {
+                inAnotherThread(change).join();
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction(startsWith("billing:subscription:"));
+    return changed;
+  }
+
+  private AtomicBoolean whileTheFinalCheckWaits(Office office, Change change) {
+    String lock =
+        change == Change.CLASSIFY
+            ? "billing:internal-test-office:" + office.id()
+            : openingLock(office);
+    AtomicBoolean waited = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attemptIsPrepared() && waited.compareAndSet(false, true)) {
+                heldByAnother(
+                    lock,
+                    () -> {
+                      if (change == Change.CLOSE) {
+                        close(office);
+                      } else if (change == Change.CLASSIFY) {
+                        classify(office, "CLASSIFY");
+                      }
+                    },
+                    () -> {});
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockSharedForTransaction(lock);
+    return waited;
+  }
+
+  private void undo(Office office, Change change) {
+    if (change == Change.CLOSE) {
+      open(office);
+    } else {
+      classify(office, "RELEASE");
+    }
+  }
+
+  private void holdersFinished() {
+    assertThat(holders).isNotEmpty();
+    holders.forEach(CompletableFuture::join);
+  }
+
+  private void heldByAnother(String lock, Runnable change, Runnable whileWaiting)
+      throws InterruptedException {
+    CountDownLatch held = new CountDownLatch(1);
+    holders.add(
+        inAnotherThread(
+            () ->
+                transactionTemplate.executeWithoutResult(
+                    tx -> {
+                      hold(lock);
+                      change.run();
+                      held.countDown();
+                      awaitWaiterOrResult(lock, new CompletableFuture<>());
+                      whileWaiting.run();
+                    })));
+    assertThat(held.await(20, TimeUnit.SECONDS)).isTrue();
+  }
+
+  private static CompletableFuture<Void> inAnotherThread(Runnable work) {
+    return CompletableFuture.runAsync(work, task -> new Thread(task).start());
+  }
+
   private void assertInvoicedWithoutAnyCharge(Office office) {
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
         .isEqualTo(1);
+    assertNeverCharged(office);
+  }
+
+  private void assertNeverCharged(Office office) {
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
   }
 
-  @Test
-  void aCardRegisteredDuringTheFirstChargeIsNeverChargedWithTheEarlierConsent() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCardRegisteredDuringTheFirstChargeIsNeverChargedWithTheEarlierConsent(boolean invoiced)
+      throws Exception {
     publishPrices();
     pauseGeneralWindow();
     Office office = office();
@@ -704,10 +1111,23 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     confirmedWithCard(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
 
-    assertBusiness(
-        () -> whileReplacingTheCard(office, () -> paid(principal)),
-        ErrorCode.PAYMENT_METHOD_REQUIRED);
-    assertInvoicedWithoutAnyCharge(office);
+    if (invoiced) {
+      assertBusiness(
+          () ->
+              whileHolding(
+                  openingLock(office),
+                  () -> hold(openingLock(office)),
+                  () -> paid(principal),
+                  () -> replaceCard(office)),
+          ErrorCode.PAYMENT_METHOD_REQUIRED);
+      assertInvoicedWithoutAnyCharge(office);
+    } else {
+      assertBusiness(
+          () -> whileReplacingTheCard(office, () -> paid(principal)),
+          ErrorCode.PAYMENT_METHOD_REQUIRED);
+      assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+      assertNeverCharged(office);
+    }
 
     assertOverview(overview(principal), true, Reason.CONSENT_REQUIRED);
     conversions.consent(principal, consent(conversions.status(principal)), null);
@@ -921,6 +1341,56 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertNothingMoreIsCharged(office);
   }
 
+  private void assertBothReadsBlockThePromotionPayment(StaffPrincipal principal, String invoice) {
+    assertThat(subscriptionCurrent.current(principal).latestInvoice().status()).isEqualTo(invoice);
+    assertThat(promotions.status(principal, null).state())
+        .isEqualTo(LaunchPaidPromotionService.State.PAYMENT_VERIFYING);
+    assertBusiness(() -> payPromotion(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void anUnclearPromotionFailureBlocksBothReadsEvenWhenTheOrderIsMissing() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode("SOME_NEW_CODE");
+    payPromotion(principal);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertBothReadsBlockThePromotionPayment(principal, "VERIFYING");
+
+    clock.runFrom(CUTOFF.plusSeconds(600));
+    orderMissing();
+    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
+    assertBothReadsBlockThePromotionPayment(principal, "VERIFYING");
+  }
+
+  @Test
+  void aPromotionPaymentBeingSentBlocksBothReads() throws Exception {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(30));
+    paymentGateway.delayCharges(5_000);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> paying = pool.submit(() -> payPromotion(principal));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (paymentGateway.charges().isEmpty() && !paying.isDone()) {
+        assertThat(System.nanoTime()).isLessThan(deadline);
+        Thread.sleep(20);
+      }
+      assertBothReadsBlockThePromotionPayment(principal, "PROCESSING");
+      assertThat(paying.isDone()).isFalse();
+      paying.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+      paymentGateway.delayCharges(0);
+    }
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
   @Test
   void aPromotionPaymentAnsweredAfterMidnightIsAppliedOnceWithItsBenefit() throws Exception {
     Office office = promotionConsentedBeforeMidnight();
@@ -1079,6 +1549,156 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void periodsStoredBeforeTheApprovalPeriodMigrationsNeverChange() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    for (String paidAt :
+        List.of(
+            "2026-12-30T11:00:00+09:00",
+            "2026-12-30T23:59:30+09:00",
+            "2026-12-31T20:00:00+09:00")) {
+      Office office = office();
+      open(office);
+      clock.runFrom(Instant.parse(paidAt));
+      promotions.contract(
+          office.principal(),
+          promotionContract(promotions.status(office.principal(), PlanCode.PERSONAL).offer()),
+          null);
+      registerCard(office);
+      promotions.consent(
+          office.principal(), promotionConsent(promotions.status(office.principal(), null)), null);
+      payPromotion(office.principal());
+    }
+    List<Office> regular = new ArrayList<>();
+    for (String paidAt : List.of("2027-01-01T00:10:00+09:00", "2027-01-01T10:00:00+09:00")) {
+      Office office = office();
+      open(office);
+      clock.runFrom(Instant.parse(paidAt));
+      confirmedWithCard(office);
+      conversions.consent(
+          office.principal(), consent(conversions.status(office.principal())), null);
+      pay(office.principal());
+      regular.add(office);
+    }
+    transactionTemplate.executeWithoutResult(
+        status ->
+            jdbcTemplate.execute(
+                """
+                DROP TRIGGER billing_guard_first_paid_service_period ON billing_invoice;
+                DROP FUNCTION billing_guard_first_paid_service_period();
+                ALTER TABLE billing_invoice DROP COLUMN service_period_end;
+                """));
+    List<String> before = storedRows();
+    try {
+      assertThat(before).hasSize(5 * 6 + 3);
+    } finally {
+      transactionTemplate.executeWithoutResult(
+          status -> {
+            migrate("V147__allow_verified_first_approval_period.sql");
+            migrate("V149__record_first_paid_service_period.sql");
+          });
+    }
+
+    assertThat(storedRows()).isEqualTo(before);
+    List<Map<String, Object>> periods = storedPeriods();
+    assertThat(periods)
+        .hasSize(5)
+        .allSatisfy(
+            stored -> {
+              assertThat(stored.get("service_period_end")).isNull();
+              assertThat(stored.get("current_period_start"))
+                  .isEqualTo(stored.get("billing_period_start"));
+              assertThat(stored.get("cycle_anchor_at"))
+                  .isEqualTo(stored.get("billing_period_start"));
+            });
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_invoice SET service_period_end ="
+                        + " ((paid_at AT TIME ZONE 'Asia/Seoul') + interval '1 month')"
+                        + " AT TIME ZONE 'Asia/Seoul'"))
+        .hasMessageContaining("invalid first paid service period");
+
+    List<Long> invoices =
+        jdbcTemplate.queryForList("SELECT id FROM billing_invoice ORDER BY id", Long.class);
+    paymentGateway
+        .charges()
+        .forEach(
+            charge ->
+                paymentGateway.resolve(
+                    charge.orderId(), PaymentStatus.SUCCEEDED, clock.instant().plusSeconds(5)));
+    for (Duration later : List.of(Duration.ofMinutes(1), Duration.ofHours(1), Duration.ofDays(1))) {
+      clock.runFrom(clock.instant().plus(later));
+      runScheduledJobs();
+      invoices.forEach(id -> assertThat(chargeService.reconcile(id)).isEmpty());
+      assertThat(storedPeriods()).isEqualTo(periods);
+    }
+    assertThat(paymentGateway.charges()).hasSize(5);
+    regular.forEach(office -> assertRenewalStoppedAlert(office, false));
+
+    clock.runFrom(currentPeriodEnd(regular.getLast()).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(7);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_invoice renewed
+                  JOIN billing_invoice first ON first.subscription_id = renewed.subscription_id
+                   AND first.id < renewed.id
+                  JOIN subscription s ON s.id = renewed.subscription_id
+                 WHERE renewed.status = 'PAID' AND renewed.service_period_end IS NULL
+                   AND renewed.billing_period_start = first.billing_period_end
+                   AND renewed.billing_period_end = ((first.billing_period_start
+                       AT TIME ZONE 'Asia/Seoul') + interval '2 months') AT TIME ZONE 'Asia/Seoul'
+                   AND s.current_period_end = renewed.billing_period_end
+                   AND s.cycle_anchor_at = first.billing_period_start
+                """))
+        .isEqualTo(2);
+  }
+
+  private void migrate(String file) {
+    try {
+      jdbcTemplate.execute(
+          Files.readString(Path.of("src/main/resources/db/migration").resolve(file)));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private List<String> storedRows() {
+    return jdbcTemplate.queryForList(
+        """
+        SELECT 'invoice ' || (to_jsonb(x) - 'service_period_end')::text FROM billing_invoice x
+        UNION ALL SELECT 'attempt ' || to_jsonb(x)::text FROM billing_charge_attempt x
+        UNION ALL SELECT 'subscription ' || to_jsonb(x)::text FROM subscription x
+        UNION ALL SELECT 'contract ' || to_jsonb(x)::text FROM billing_flat_rate_contract x
+        UNION ALL SELECT 'paid consent ' || to_jsonb(x)::text
+          FROM billing_flat_rate_paid_consent x
+        UNION ALL SELECT 'purchase consent ' || to_jsonb(x)::text
+          FROM subscription_purchase_consent x
+        UNION ALL SELECT 'benefit ' || to_jsonb(x)::text
+          FROM billing_launch_paid_promotion_benefit x
+        ORDER BY 1
+        """,
+        String.class);
+  }
+
+  private List<Map<String, Object>> storedPeriods() {
+    return jdbcTemplate.queryForList(
+        """
+        SELECT i.id, i.billing_period_start, i.billing_period_end, i.service_period_end, i.paid_at,
+               i.status, i.amount, s.status AS subscription_status, s.current_period_start,
+               s.current_period_end, s.cycle_anchor_at, b.paid_period_starts_at,
+               b.paid_period_ends_at, b.free_period_ends_at
+          FROM billing_invoice i
+          JOIN subscription s ON s.id = i.subscription_id
+          LEFT JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = i.id
+         ORDER BY i.id
+        """);
+  }
+
+  @Test
   void regularFirstChargeWithAnImpossibleApprovalWaitsForTheSameOrder() {
     Office office = readyToPay();
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
@@ -1227,11 +1847,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         "CARD_PROCESSING_ERROR",
         "NOT_FOUND",
         "FDS_ERROR",
-        "EXCEED_UNKNOWN_CASE",
-        "ABORTED",
-        "EXPIRED"
+        "EXCEED_UNKNOWN_CASE"
       })
-  void anUnclearFailureIsNeverSentAgainUntilTheOperatorReleasesIt(String code) {
+  void anUnclearFailureIsNeverSentAgainUntilTheOrderIsConfirmedMissing(String code) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     payWithUnclearFailure(principal, code);
@@ -1245,18 +1863,52 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
 
     clock.runFrom(clock.instant().plus(Duration.ofHours(30)));
-    orderMissing();
-    assertStillHeld(principal, 1);
-    clock.runFrom(clock.instant().plus(Duration.ofDays(2)));
+    paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.VERIFYING);
     chargeService.recoverStaleProcessing(clock.instant());
-    orderMissing();
+    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
     assertStillHeld(principal, 1);
 
-    releaseByOperator();
+    orderMissing();
+    closeOrder(false);
     Instant paidFrom = clock.instant().minusSeconds(1);
     pay(principal);
     assertPaidOnceAsOf(office, paidFrom, 1);
     assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ABORTED", "EXPIRED"})
+  void anOrderThatEndedWithoutAnApprovalIsPaidAgainAfterTheSendingTime(String code) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    payWithUnclearFailure(principal, code);
+    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
+    assertStillHeld(principal, 1);
+
+    clock.runFrom(clock.instant().plus(Duration.ofMinutes(10)));
+    closeOrder(false);
+    pay(principal);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(attemptResults())
+        .containsExactly("FAILED:" + FailureCategories.CLOSED_BY_INQUIRY, "SUCCESS");
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private List<String> attemptResults() {
+    return jdbcTemplate.queryForList(
+        "SELECT concat_ws(':', result, failure_reason) FROM billing_charge_attempt"
+            + " ORDER BY attempt_no, id",
+        String.class);
+  }
+
+  private void closeOrder(boolean released) {
+    if (released) {
+      releaseByOperator();
+    } else {
+      billingJob.runReconciliation();
+    }
+    assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+    assertHoldAlertOpen(onlyInvoice(), false);
   }
 
   private void payWithUnclearFailure(StaffPrincipal principal, String code) {
@@ -1290,8 +1942,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(2).allMatch(charge -> charge.amount() == 39_000);
   }
 
-  @Test
-  void anOrderMissingAtTheGatewayGetsANewInvoiceOnlyAfterTheOperatorReleasesIt() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anOrderMissingAtTheGatewayGetsANewInvoiceOnlyAfterItIsClosed(boolean released) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
@@ -1310,8 +1963,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertStillHeld(principal, 1);
     assertHoldAlertOpen(invoiceId, true);
 
-    releaseByOperator();
-    assertHoldAlertOpen(invoiceId, false);
+    closeOrder(released);
     conversions.consent(principal, consent(conversions.status(principal)), null);
     Instant paidFrom = clock.instant().minusSeconds(1);
     pay(principal);
@@ -1330,10 +1982,12 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
     pay(principal);
     orderMissing();
+    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
     assertReleaseRefused("TOO_SOON");
     clock.runFrom(clock.instant().plus(Duration.ofMinutes(61)));
     paymentGateway.resolve(paymentGateway.charges().getFirst().orderId(), PaymentStatus.VERIFYING);
     assertReleaseRefused("LOOKUP_UNDETERMINED");
+    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
     assertStillHeld(principal, 1);
 
     orderMissing();
@@ -1350,6 +2004,82 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges().getLast().orderId())
         .isNotEqualTo(paymentGateway.charges().getFirst().orderId());
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void anApprovalSeenByTheOperatorLookupIsKeptEvenWhenTheOrderIsMissingAfterwards() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    assertReleaseRefused("APPROVAL_FOUND", 2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND pg_order_id = ? AND resolved_at IS NULL",
+                orderId))
+        .isEqualTo(1);
+
+    paymentGateway.forgetOrder(orderId);
+
+    assertReleaseRefused("LOOKUP_UNDETERMINED", 2);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aReleaseWaitsAnHourFromTheLatestMomentTheOrderCouldHaveBeenSent() {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    Instant attemptedAt =
+        jdbcTemplate
+            .queryForObject("SELECT attempted_at FROM billing_charge_attempt", Timestamp.class)
+            .toInstant();
+    clock.pin(attemptedAt.plus(Duration.ofHours(1)).plusSeconds(30).minusMillis(1));
+    orderMissing();
+    assertReleaseRefused("TOO_SOON");
+
+    clock.pin(attemptedAt.plus(Duration.ofHours(1)).plusSeconds(30));
+    releaseByOperator();
+  }
+
+  @Test
+  void aReleasedOrderCancelledInFullStaysReleasedAfterAFailedDailyLookup() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    String orderId = closedOrder(principal, true);
+    Instant day = clock.instant();
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    paymentGateway.resolve(orderId, PaymentStatus.VERIFYING);
+    clock.runFrom(day.plus(Duration.ofDays(1)));
+    assertThat(reconciliation.run(TimeRules.displayDate(day))).isTrue();
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    clock.runFrom(day.plus(Duration.ofDays(2)));
+    assertThat(reconciliation.run(TimeRules.displayDate(day.plus(Duration.ofDays(1))))).isTrue();
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND pg_order_id = ?",
+                orderId))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_reconciliation_entry WHERE pg_order_id = ?"
+                    + " ORDER BY id DESC LIMIT 1",
+                String.class,
+                orderId))
+        .isEqualTo("MATCHED");
+    pay(principal);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(2);
   }
 
   @Test
@@ -1388,11 +2118,12 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void anApprovalDaysAfterTheReleaseIsRecordedAndBlocksTheNextOrder(boolean listedOnly) {
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  void anApprovalDaysAfterTheOrderWasClosedIsRecordedAndBlocksTheNextOrder(
+      boolean released, boolean listedOnly) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
-    String orderId = releasedOrder(principal);
+    String orderId = closedOrder(principal, released);
     approveDaysLater(orderId, listedOnly);
 
     assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
@@ -1403,11 +2134,12 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void aSecondApprovalOfAReleasedOrderIsAlertedEvenAfterTheNextOrderWasPaid(boolean listedOnly) {
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  void aSecondApprovalOfAClosedOrderIsAlertedEvenAfterTheNextOrderWasPaid(
+      boolean released, boolean listedOnly) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
-    String orderId = releasedOrder(principal);
+    String orderId = closedOrder(principal, released);
     pay(principal);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
     approveDaysLater(orderId, listedOnly);
@@ -1417,12 +2149,12 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(2);
   }
 
-  private String releasedOrder(StaffPrincipal principal) {
+  private String closedOrder(StaffPrincipal principal, boolean released) {
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
     pay(principal);
     clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
     orderMissing();
-    releaseByOperator();
+    closeOrder(released);
     return paymentGateway.charges().getFirst().orderId();
   }
 
@@ -1437,13 +2169,19 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(reconciliation.run(TimeRules.displayDate(approvedAt))).isTrue();
   }
 
+  private enum Closed {
+    BY_OPERATOR,
+    BY_INQUIRY,
+    BY_THE_EARLIER_SERVER
+  }
+
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void theFrequentCheckRecordsALateApprovalAndALaterMissingOrderNeverClearsIt(boolean released) {
+  @EnumSource(Closed.class)
+  void theFrequentCheckRecordsALateApprovalAndALaterMissingOrderNeverClearsIt(Closed how) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
-    if (released) {
-      releasedOrder(principal);
+    if (how != Closed.BY_THE_EARLIER_SERVER) {
+      closedOrder(principal, how == Closed.BY_OPERATOR);
     } else {
       paymentGateway.respondWith(PaymentStatus.VERIFYING);
       pay(principal);
@@ -1469,7 +2207,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.forgetOrder(orderId);
     billingJob.runReconciliation();
     assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
-    if (released) {
+    if (how != Closed.BY_THE_EARLIER_SERVER) {
       assertReleaseRefused("LOOKUP_UNDETERMINED");
     }
     assertThat(paymentGateway.charges()).hasSize(1);
@@ -1477,7 +2215,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void withoutOperatorReleasesNoPathSendsAnotherOrder(boolean canceled) {
+  void withoutOperatorReleasesNoPathSendsAnotherOrderUntilTheInquiryShowsNoApproval(
+      boolean canceled) {
     ReflectionTestUtils.setField(opsBilling, "heldOrderReleaseEnabled", false);
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
@@ -1486,11 +2225,6 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
     long invoiceId = onlyInvoice();
     String orderId = paymentGateway.charges().getFirst().orderId();
-    if (canceled) {
-      paymentGateway.recordCanceledApproval(orderId, 39_000);
-    } else {
-      paymentGateway.forgetOrder(orderId);
-    }
 
     for (Duration later : List.of(Duration.ofHours(2), Duration.ofDays(1), Duration.ofDays(32))) {
       clock.runFrom(clock.instant().plus(later));
@@ -1511,11 +2245,16 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       assertReleaseRefused("RELEASE_DISABLED");
     }
 
-    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
-    billingJob.runReconciliation();
-    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
-    assertThat(count(UNRESOLVED_ENTRIES)).isZero();
-    assertThat(paymentGateway.charges()).hasSize(1);
+    if (canceled) {
+      paymentGateway.recordCanceledApproval(orderId, 39_000);
+    } else {
+      paymentGateway.forgetOrder(orderId);
+    }
+    closeOrder(false);
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(2);
   }
 
   @ParameterizedTest
@@ -1652,7 +2391,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     approvedAfter(office, stopped ? Duration.ofDays(20) : Duration.ofHours(1));
     Cookie session =
         sessions.cookie(
-            sessions.createMemberSession(office.principal(), clock.instant(), clock.instant()));
+            sessions.createMemberSession(office.principal(), clock.instant(), Instant.now()));
     setSessionAttribute(
         session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE, clock.instant().plusSeconds(300));
 
@@ -1739,10 +2478,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       assertThat(stoppedMails(mails)).hasSize(1);
       mails.clear();
     }
-    jdbcTemplate.update(
-        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
-        Timestamp.from(clock.instant()),
-        office.subscriptionId());
+    end(office);
 
     alerts.scan(clock.instant());
     alerts.scan(clock.instant());
@@ -2088,7 +2824,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertStillHeld(principal, 1);
     String orderId = paymentGateway.charges().getFirst().orderId();
     paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
-    assertReleaseRefused("APPROVAL_FOUND");
+    assertReleaseRefused("APPROVAL_FOUND", 2);
 
     assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
@@ -2096,8 +2832,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(1);
   }
 
-  @Test
-  void anOrderClosedByTheEarlierServerWithoutADecisionIsHeldListedAndReleased() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anOrderClosedByTheEarlierServerWithoutADecisionIsHeldListedAndClosed(boolean released) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
@@ -2116,7 +2853,13 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertHoldAlertOpen(onlyInvoice(), true);
     chargeService.recoverStaleProcessing(clock.instant());
     chargeService.recoverStaleProcessing(clock.instant());
-    releaseByOperator();
+    closeOrder(released);
+    assertThat(attemptResults())
+        .containsExactly(
+            "FAILED:"
+                + (released
+                    ? FailureCategories.RELEASED_BY_OPERATOR
+                    : FailureCategories.CLOSED_BY_INQUIRY));
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT resolution_evidence FROM billing_reconciliation_entry", String.class))
@@ -2126,8 +2869,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
   }
 
-  @Test
-  void aCanceledOrderReachesTheOperatorsAndIsNeverReleasedByItself() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCanceledOrderIsNotReportedAsAnApprovalAfterItIsClosed(boolean released) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
@@ -2137,17 +2881,13 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
     paymentGateway.recordCanceledApproval(orderId, 39_000);
     long invoiceId = onlyInvoice();
-    assertThat(chargeService.reconcile(invoiceId)).isEmpty();
     assertStillHeld(principal, 1);
     assertHoldAlertOpen(invoiceId, true);
-    clock.runFrom(clock.instant().plus(Duration.ofDays(32)));
-    assertThat(chargeService.reconcile(invoiceId)).isEmpty();
-    assertStillHeld(principal, 1);
 
-    releaseByOperator();
-    Instant releasedAt = clock.instant();
-    clock.runFrom(releasedAt.plus(Duration.ofDays(1)));
-    assertThat(reconciliation.run(TimeRules.displayDate(releasedAt))).isTrue();
+    closeOrder(released);
+    Instant closedAt = clock.instant();
+    clock.runFrom(closedAt.plus(Duration.ofDays(1)));
+    assertThat(reconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
     assertThat(count(UNRESOLVED_ENTRIES)).isZero();
     Instant paidFrom = clock.instant().minusSeconds(1);
     pay(principal);
@@ -2165,6 +2905,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     try (PaymentSendLock.Held held =
         paymentSendLock.hold(PaymentSendLock.billingInvoice(onlyInvoice()))) {
       assertReleaseRefused("SENDING");
+      assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
       assertStillHeld(principal, 1);
       held.requireStillHeld();
     }
@@ -2196,7 +2937,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void anUnclearRenewalIsRetriedWithANewOrderOnlyAfterTheOperatorReleasesIt(boolean canceled) {
+  void anUnclearRenewalIsRetriedWithANewOrderOnlyAfterTheInquiryShowsNoApproval(boolean canceled) {
     Office office = readyToPay();
     pay(office.principal());
     clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
@@ -2210,11 +2951,6 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
             "SELECT id FROM billing_invoice WHERE status = 'VERIFYING'", Long.class);
 
     clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
-    if (canceled) {
-      paymentGateway.recordCanceledApproval(orderId, 39_000);
-    } else {
-      paymentGateway.forgetOrder(orderId);
-    }
     assertThat(chargeService.reconcile(invoiceId)).isEmpty();
     billingJob.runRetries(clock.instant());
     clock.runFrom(clock.instant().plus(Duration.ofDays(1)));
@@ -2224,7 +2960,13 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
     assertHoldAlertOpen(invoiceId, true);
 
-    releaseByOperator();
+    if (canceled) {
+      paymentGateway.recordCanceledApproval(orderId, 39_000);
+    } else {
+      paymentGateway.forgetOrder(orderId);
+    }
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    assertThat(count(UNRESOLVED_ENTRIES)).isZero();
     assertHoldAlertOpen(invoiceId, false);
     assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
     billingJob.runRetries(clock.instant());
@@ -2244,7 +2986,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   private void releaseByOperator() {
     List<Long> open = jdbcTemplate.queryForList(UNRESOLVED_ENTRY_IDS, Long.class);
-    assertThat(open).hasSize(1);
+    assertThat(open).isNotEmpty();
     opsBilling.resolve(
         operatorId,
         open.getFirst(),
@@ -2253,6 +2995,10 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   private void assertReleaseRefused(String reason) {
+    assertReleaseRefused(reason, 1);
+  }
+
+  private void assertReleaseRefused(String reason, int openEntries) {
     assertThatThrownBy(this::releaseByOperator)
         .isInstanceOfSatisfying(
             BusinessException.class,
@@ -2260,7 +3006,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
               assertThat(refused.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
               assertThat(refused.getDetails()).containsEntry("reason", reason);
             });
-    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(openEntries);
   }
 
   private long onlyInvoice() {
@@ -2491,6 +3237,146 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aConsentGivenAfterTheAttemptWasSavedStopsTheInvoiceOfTheEarlierConsent() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    AtomicBoolean consented = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'PROCESSING'")
+                      == 1
+                  && consented.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(
+                        () -> {
+                          new BillingFixtures(jdbcTemplate)
+                              .purchaseTermsRevision(
+                                  "v-reconsent", clock.instant().minusSeconds(5), true);
+                          conversions.consent(
+                              principal, consent(conversions.status(principal)), null);
+                        })
+                    .join();
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction(startsWith("billing:subscription:"));
+
+    assertBusiness(() -> pay(principal), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(consented).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,40", "true,40", "false,15", "true,15"})
+  void aPaymentStoppedJustBeforeTheRequestIsSentOnlyWithinItsTime(boolean renewal, int seconds) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    if (renewal) {
+      pay(principal);
+      clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    }
+    int paid = paymentGateway.charges().size();
+    doAnswer(
+            call -> {
+              clock.runFrom(clock.instant().plusSeconds(seconds));
+              return call.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(paymentGateway)
+        .charge(any(), any());
+    boolean late = seconds >= 30;
+
+    if (renewal) {
+      billingJob.runRenewals(clock.instant());
+    } else if (late) {
+      assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    } else {
+      pay(principal);
+    }
+
+    assertThat(paymentGateway.charges()).hasSize(late ? paid : paid + 1);
+    if (late) {
+      assertThat(attemptResults()).contains("FAILED:" + FailureCategories.NOT_SENT);
+      assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+      if (renewal) {
+        billingJob.runRenewals(clock.instant());
+      } else {
+        pay(principal);
+      }
+    }
+    assertThat(paymentGateway.charges()).hasSize(paid + 1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status <> 'PAID'"
+                    + " AND status <> 'CANCELLED'"))
+        .isZero();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'SUCCESS'"))
+        .isEqualTo(paid + 1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aDeclinedPromotionPaidLaterTheSameDayKeepsItsWholePeriod(boolean approvedAtOnce) {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.plusSeconds(600));
+    decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
+    Instant paidFrom = CUTOFF.plus(Duration.ofHours(9));
+    clock.runFrom(paidFrom);
+    Instant approvedAt =
+        approvedAtOnce ? paidAndApprovedAtOnce(principal) : paidAndApprovedLater(principal);
+
+    assertThat(approvedAt).isAfterOrEqualTo(paidFrom);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit"
+                    + " WHERE paid_period_starts_at = ? AND paid_period_ends_at ="
+                    + " ((paid_period_starts_at AT TIME ZONE 'Asia/Seoul') + interval '1 month')"
+                    + " AT TIME ZONE 'Asia/Seoul'",
+                Timestamp.from(approvedAt)))
+        .isEqualTo(1);
+  }
+
+  private Instant paidAndApprovedAtOnce(StaffPrincipal principal) {
+    AtomicReference<Instant> approvedAt = new AtomicReference<>();
+    doAnswer(
+            call -> {
+              PaymentResult approved = (PaymentResult) call.callRealMethod();
+              approvedAt.set(clock.instant().truncatedTo(ChronoUnit.MICROS));
+              return new PaymentResult(
+                  approved.status(),
+                  approved.paymentKey(),
+                  approved.failureCode(),
+                  approved.receiptUrl(),
+                  approved.merchantId(),
+                  approvedAt.get());
+            })
+        .when(paymentGateway)
+        .charge(any(), any());
+    payPromotion(principal);
+    return approvedAt.get();
+  }
+
+  private Instant paidAndApprovedLater(StaffPrincipal principal) {
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payPromotion(principal);
+    Instant approvedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    clock.runFrom(approvedAt.plus(Duration.ofMinutes(5)));
+    paymentGateway.resolve(
+        paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED, approvedAt);
+    assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
+    return approvedAt;
+  }
+
+  @Test
   void anOfficeClassifiedAsInternalTestNeverStartsOrPaysTheRegularPrice() {
     publishPrices();
     pauseGeneralWindow();
@@ -2644,7 +3530,6 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   private void orderMissing() {
     paymentGateway.forgetOrder(paymentGateway.charges().getLast().orderId());
-    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
   }
 
@@ -2997,6 +3882,41 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
     conversions.consent(principal, consent(ready), null);
     assertThat(overview(principal).firstPaymentReady()).isTrue();
+    pay(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theConversionReadAfterATermsRevisionIsAcceptedAsItWasShown(boolean reconsentRequired) {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    Conversion first = conversions.consent(principal, consent(conversions.status(principal)), null);
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-next", clock.instant().minusSeconds(5), reconsentRequired);
+
+    Conversion shown = conversions.status(principal);
+    assertThat(shown.state())
+        .isEqualTo(
+            reconsentRequired
+                ? FlatRatePaidConversionService.State.READY_FOR_CONSENT
+                : FlatRatePaidConversionService.State.CONSENTED);
+    assertThat(shown.termsVersion()).isEqualTo(reconsentRequired ? "v-next" : first.termsVersion());
+    if (!reconsentRequired) {
+      assertThat(shown.statement()).isEqualTo(first.statement());
+      assertThat(shown.statementHash()).isEqualTo(first.statementHash());
+      assertThat(shown.termsContentHash()).isEqualTo(first.termsContentHash());
+      assertThat(shown.checkItems()).isEqualTo(first.checkItems());
+    }
+    Conversion agreed = conversions.consent(principal, consent(shown), null);
+
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent"))
+        .isEqualTo(reconsentRequired ? 2 : 1);
+    assertThat(agreed.state()).isEqualTo(FlatRatePaidConversionService.State.CONSENTED);
     pay(principal);
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
   }
@@ -3428,7 +4348,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     Quote quote = quotes.create(office.principal(), new QuoteRequest(PlanCode.PERSONAL), null);
     Cookie session =
         sessions.cookie(
-            sessions.createMemberSession(office.principal(), clock.instant(), clock.instant()));
+            sessions.createMemberSession(office.principal(), clock.instant(), Instant.now()));
     assertError(
             post(
                 "/api/subscriptions/flat-rate-quotes/" + quote.quoteId() + "/accept",

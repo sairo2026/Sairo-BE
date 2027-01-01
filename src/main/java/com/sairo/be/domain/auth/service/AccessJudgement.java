@@ -12,8 +12,29 @@ public record AccessJudgement(
     UnresolvedRejection unresolvedRejection,
     Instant graceUntil,
     Instant returnPeriodEndsAt,
+    OverdueReason overdueReason,
     String restrictionReason,
     String removalReason) {
+
+  AccessJudgement withOverdueReason(OverdueReason reason) {
+    return new AccessJudgement(
+        accessCondition,
+        officeId,
+        role,
+        pendingRegistrationId,
+        pendingMembershipId,
+        unresolvedRejection,
+        graceUntil,
+        returnPeriodEndsAt,
+        reason,
+        restrictionReason,
+        removalReason);
+  }
+
+  public enum OverdueReason {
+    UNPAID,
+    SUBSCRIPTION_ENDED
+  }
 
   public record UnresolvedRejection(String type, String reason) {}
 }
