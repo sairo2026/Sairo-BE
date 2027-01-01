@@ -237,20 +237,19 @@ public class ExportJobJdbcRepository {
         .optional();
   }
 
-  public boolean returnGranted(long officeId, long membershipId, Instant now, boolean lock) {
+  public Optional<Instant> returnGrantExpiry(long officeId, long membershipId, boolean lock) {
     return jdbcClient
         .sql(
-            "SELECT true FROM return_grant g JOIN office_membership m"
+            "SELECT g.expires_at FROM return_grant g JOIN office_membership m"
                 + " ON m.user_id = g.granted_to_user_id AND m.office_id = g.office_id"
                 + " WHERE g.office_id = :office AND m.id = :member AND g.revoked_at IS NULL"
-                + " AND g.expires_at > :now LIMIT 1"
+                + " ORDER BY g.expires_at DESC LIMIT 1"
                 + (lock ? " FOR SHARE OF g" : ""))
         .param("office", officeId)
         .param("member", membershipId)
-        .param("now", Timestamp.from(now))
-        .query(Boolean.class)
+        .query(Timestamp.class)
         .optional()
-        .orElse(false);
+        .map(Timestamp::toInstant);
   }
 
   public void recordEvent(long officeId, long exportId, Long actor, String action, Instant now) {
