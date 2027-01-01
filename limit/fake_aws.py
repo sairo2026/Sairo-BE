@@ -12,7 +12,7 @@ if what == 'sts get-caller-identity':
 elif what == 'rds describe-db-instances':
     print(json.dumps({'DBInstances': [state['db']]}))
 elif what == 'secretsmanager get-secret-value':
-    print(json.dumps({'SecretString': json.dumps({'username': 'boss', 'password': state['password']})}))
+    print(json.dumps({'SecretString': json.dumps({'username': state.get('username', 'boss'), 'password': state['password']})}))
 elif what == 'ssm terminate-session':
     (here / 'terminated').write_text(sys.argv[sys.argv.index('--session-id') + 1])
 elif what == 'ssm describe-sessions':

@@ -73,6 +73,7 @@ class LimitTest(unittest.TestCase):
         for name, value in originals.items():
             setattr(tool, name, value)
         kst_window.left = 99
+        kst_window.calls.clear()
         self.query = tool.Database.query
         self.addCleanup(setattr, tool.Database, 'query', self.query)
         self.limits(25, 10)
@@ -159,6 +160,7 @@ class LimitTest(unittest.TestCase):
             kst_window.left = left
             self.go('forward', *CHANGE, code=1, left='25/10', says='window is closed')
         kst_window.left = 99
+        kst_window.calls.clear()
         for passes in (0, 1):
             (here / 'gate').write_text(str(passes))
             self.go('forward', *CHANGE, code=1, left='25/10', says='공동 잠금 확인')
@@ -245,6 +247,20 @@ class LimitTest(unittest.TestCase):
         self.go('check', code=5, left='35/25', says='터널 종료 미확인: aws ssm terminate-session')
         self.state(fail='ssm start-session')
         self.go('check', code=1, left='35/25', says='터널이 열리지 않음')
+
+    def test_owner_without_superuser_can_change_only_what_it_manages(self):
+        admin(f"CREATE ROLE owner LOGIN CREATEROLE PASSWORD '{PASSWORD}'")
+        self.addCleanup(admin, 'DROP ROLE owner')
+        admin('GRANT pg_monitor TO owner')
+        self.state(username='owner')
+        self.go('forward', *CHANGE, code=1, left='25/10', says='SQLSTATE 42501')
+        admin('GRANT sairo_member_runtime, sairo_operator_runtime TO owner WITH ADMIN OPTION')
+        self.addCleanup(admin, 'REVOKE sairo_member_runtime, sairo_operator_runtime FROM owner')
+        self.go('forward', *CHANGE, code=0, left='35/25')
+
+    def test_tunnel_that_never_opens_is_given_up(self):
+        self.state(tunnel='silent')
+        self.go('check', code=1, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
 
     def test_password_is_not_in_the_database_log_or_the_work_files(self):
         self.go('forward', *CHANGE, code=0, left='35/25')
