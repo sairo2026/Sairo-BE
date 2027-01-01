@@ -180,8 +180,7 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping")
-  private RequestMappingHandlerMapping mappings;
+  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
 
   @Test
   void 켜진_기능은_경로가_있고_꺼진_기능은_경로가_없다() throws Exception {
