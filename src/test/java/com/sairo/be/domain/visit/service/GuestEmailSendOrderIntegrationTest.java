@@ -3,6 +3,7 @@ package com.sairo.be.domain.visit.service;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -51,9 +52,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentMatchers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.connection.DataType;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -98,6 +103,12 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     }
   }
 
+  private enum Reissue {
+    없음,
+    같은_번호,
+    옛_서버
+  }
+
   private enum Busy {
     사무소_동의,
     발송,
@@ -108,6 +119,7 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
   @MockitoSpyBean private StubMailSender stubMail;
   @MockitoSpyBean private OfficeSubprocessingGate officeGate;
   @MockitoSpyBean private GuestConsentLedger ledger;
+  @MockitoSpyBean private StringRedisTemplate redis;
   @Autowired private GuestEmailSendLock sendLock;
   @Autowired private AdvisoryLock advisoryLock;
   @Autowired private PlatformTransactionManager transactions;
@@ -661,8 +673,8 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void 시작_기록이_저장되지_않으면_그_발급의_번호만_지운다(boolean replaced) throws Exception {
+  @EnumSource(Reissue.class)
+  void 시작_기록이_저장되지_않으면_그_발급의_번호만_지운다(Reissue reissue) throws Exception {
     Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
     Set<String> before = codeKeys();
     var stored = new AtomicReference<Set<String>>();
@@ -676,9 +688,12 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
                       Set<String> added = codeKeys();
                       added.removeAll(before);
                       stored.set(added);
-                      if (replaced) {
-                        added.forEach(
-                            key -> redisTemplate.opsForHash().put(key, "codeHash", "other"));
+                      for (String key : added) {
+                        switch (reissue) {
+                          case 없음 -> {}
+                          case 같은_번호 -> redisTemplate.opsForHash().put(key, "issue", "other");
+                          case 옛_서버 -> redisTemplate.opsForHash().delete(key, "issue");
+                        }
                       }
                       throw new DataAccessResourceFailureException("저장 실패");
                     }
@@ -691,9 +706,237 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     assertThat(request(subject)).isGreaterThanOrEqualTo(500);
 
     assertThat(stored.get()).hasSize(1);
-    assertThat(codeKeys().containsAll(stored.get())).isEqualTo(replaced);
+    assertThat(codeKeys().containsAll(stored.get())).isEqualTo(reissue != Reissue.없음);
     assertThat(startedAt(subject)).isEmpty();
     assertThat(mailsTo(ADDRESS)).isZero();
+  }
+
+  @Test
+  void 번호를_저장한_뒤_저장소_연결이_끊겨_지우지_못해도_번호에는_만료가_걸려_있다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    Set<String> before = codeKeys();
+    var lost = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              lost.set(true);
+              throw new RedisConnectionFailureException("연결 끊김");
+            })
+        .when(redis)
+        .expire(any(), any(Duration.class));
+    doAnswer(
+            invocation -> {
+              if (lost.get()) {
+                throw new RedisConnectionFailureException("연결 끊김");
+              }
+              Object result = invocation.callRealMethod();
+              lost.set(!before.containsAll(codeKeys()));
+              return result;
+            })
+        .when(redis)
+        .execute(ArgumentMatchers.<RedisScript<Object>>any(), anyList(), any(Object[].class));
+    doAnswer(
+            invocation -> {
+              Object started = invocation.callRealMethod();
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void beforeCommit(boolean readOnly) {
+                      throw new DataAccessResourceFailureException("저장 실패");
+                    }
+                  });
+              return started;
+            })
+        .when(AopTestUtils.<GuestEmailFeedbackStore>getUltimateTargetObject(store))
+        .startSending(any(), any(), any(), any(), any());
+
+    assertThat(request(subject)).isGreaterThanOrEqualTo(500);
+
+    assertThat(lost).isTrue();
+    Set<String> left = codeKeys();
+    left.removeAll(before);
+    assertThat(left).hasSize(1).allMatch(key -> redis.getExpire(key) > 0);
+    assertThat(startedAt(subject)).isEmpty();
+    assertThat(mailsTo(ADDRESS)).isZero();
+  }
+
+  private void lockCounter(String rule) {
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT bucket_key FROM rate_limit_counter WHERE bucket_key LIKE ? FOR UPDATE",
+                rule + ":%"))
+        .isNotEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"visit-public-link-ip", "visit-public-link-token"})
+  void 횟수_기록이_막혀도_철회는_짧게만_기다리고_풀리면_저장된다(String rule) throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, () -> lockCounter(rule));
+    try {
+      assertNotSaved(pool.submit(() -> withdrawal(subject)).get(4, TimeUnit.SECONDS));
+      assertThat(consentEvents("WITHDRAWAL")).isZero();
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(withdrawal(subject).getStatus()).isEqualTo(200);
+    assertThat(consentEvents("WITHDRAWAL")).isEqualTo(1);
+  }
+
+  @Test
+  void 동의_횟수_기록이_막혀도_동의는_짧게만_기다리고_풀리면_저장된다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    assertThat(withdraw(subject)).isEqualTo(200);
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, () -> lockCounter("visit-guest-consent-write-subject"));
+    try {
+      assertNotSaved(
+          pool.submit(() -> mockMvc.perform(consentRequest(subject)).andReturn().getResponse())
+              .get(4, TimeUnit.SECONDS));
+      assertThat(consentEvents("CONSENT")).isEqualTo(1);
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    consent(subject);
+    assertThat(consentEvents("CONSENT")).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "visit-public-link-token",
+        "customer-portal-send-ip",
+        "customer-portal-send-interval",
+        "customer-portal-send-link"
+      })
+  void 발송_횟수_기록이_막히면_짧게만_기다리고_물러난다(String rule) throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    assertThat(request(subject)).isEqualTo(200);
+    jdbcTemplate.update(
+        "UPDATE rate_limit_counter SET window_started_at = window_started_at - interval '2 hours'");
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, () -> lockCounter(rule));
+    try {
+      assertBusy(requestWithin(subject, 4));
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(startedAt(subject)).hasSize(1);
+    assertThat(mailsTo(ADDRESS)).isEqualTo(1);
+  }
+
+  @Test
+  void 시작_기록_표가_막히면_서버_오류가_아니라_잠시_뒤_다시_보내라고_답한다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    Set<String> before = codeKeys();
+    var release = new CountDownLatch(1);
+    Future<?> holder =
+        hold(
+            release,
+            () -> jdbcTemplate.execute("LOCK TABLE guest_email_delivery_feedback IN SHARE MODE"));
+    try {
+      assertBusy(requestWithin(subject, 10));
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(startedAt(subject)).isEmpty();
+    assertThat(codeKeys()).isEqualTo(before);
+    assertThat(mailsTo(ADDRESS)).isZero();
+  }
+
+  private MockHttpServletResponse officeChange(String path, String body, Subject subject)
+      throws Exception {
+    return pool.submit(
+            () ->
+                mockMvc
+                    .perform(jsonPostAs(OFFICE_CONSENT + path, body, subject.cookie()))
+                    .andReturn()
+                    .getResponse())
+        .get(4, TimeUnit.SECONDS);
+  }
+
+  private long officeEvents() {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM office_subprocessing_consent_event", Long.class);
+  }
+
+  @Test
+  void 발송이_동의_잠금을_쥔_동안_대표의_동의와_철회는_짧게만_기다리고_풀리면_저장된다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    String withdrawal = "{\"purposeCodes\":[\"" + PURPOSE + "\"]}";
+    String consent =
+        "{\"noticeVersion\":\"2.0\",\"providerListVersion\":\"2.0\",\"copyVersion\":\""
+            + SubprocessingConsentCopy.VERSION
+            + "\",\"purposeCodes\":[\"SERVICE_INFRA\",\""
+            + PURPOSE
+            + "\"]}";
+    var release = new CountDownLatch(1);
+    Future<?> holder =
+        hold(
+            release,
+            () -> assertThat(officeGate.tryHoldConsent(subject.staff().office().getId())).isTrue());
+    try {
+      assertNotSaved(officeChange("/withdrawals", withdrawal, subject));
+      assertNotSaved(officeChange("", consent, subject));
+      assertThat(officeEvents()).isEqualTo(2);
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(officeChange("/withdrawals", withdrawal, subject).getStatus()).isEqualTo(200);
+    assertThat(officeEvents()).isEqualTo(3);
+    assertThat(officeChange("", consent, subject).getStatus()).isEqualTo(200);
+    assertThat(officeEvents()).isEqualTo(4);
+  }
+
+  @Test
+  void 함께_철회하다_선호를_저장하지_못하면_보낸_번호도_그대로_쓸_수_있다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    jdbcTemplate.update(
+        "INSERT INTO customer_visit_preference (office_id, customer_id, preferred_weekdays,"
+            + " preferred_start_time, preferred_end_time, active, retention_until, confirmed_at,"
+            + " updated_at, version) VALUES (?, ?, 'MONDAY', '10:00', '18:00', true,"
+            + " CURRENT_DATE + 30, now(), now(), 1)",
+        subject.staff().office().getId(),
+        subject.customer());
+    assertThat(request(subject)).isEqualTo(200);
+    var release = new CountDownLatch(1);
+    Future<?> holder =
+        hold(
+            release,
+            () ->
+                jdbcTemplate.queryForList(
+                    "SELECT customer_id FROM customer_visit_preference WHERE customer_id = ?"
+                        + " FOR UPDATE",
+                    subject.customer()));
+    try {
+      assertNotSaved(
+          mockMvc
+              .perform(
+                  jsonPostAs(
+                      link(subject) + "/consents/withdrawals",
+                      "{\"purposeCodes\":[\""
+                          + PURPOSE
+                          + "\",\"CUSTOMER_DEFAULT_VISIT_PREFERENCE\"]}",
+                      null))
+              .andReturn()
+              .getResponse());
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(consentEvents("WITHDRAWAL")).isZero();
+    assertThat(verify(subject, codeSentTo(ADDRESS))).isEqualTo(200);
   }
 
   private void lockRow(Subject subject) {
