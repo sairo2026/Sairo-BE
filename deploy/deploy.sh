@@ -69,9 +69,9 @@ CHANGE_WINDOW_RULE="kst-0000-0700"
 CHANGE_WINDOW_CLOCK_URL="https://sts.${AWS_REGION}.amazonaws.com/"
 change_window_now() {
   local header remote current skew
-  header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null \
-    | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' || true)"
-  [[ -n "${header}" ]] || return 2
+  header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null)" || return 2
+  header="$(tr -d '\r' <<<"${header}" | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p')"
+  [[ -n "${header}" ]] || return 1
   remote="$(date -u -d "${header}" +%s 2>/dev/null)" || return 1
   current="$(date -u +%s)" || return 1
   [[ "${remote}" =~ ^[0-9]+$ && "${current}" =~ ^[0-9]+$ ]] || return 1
@@ -101,6 +101,7 @@ require_change_window() {
     clocks=$((CONFIRMED_CLOCK + up - CONFIRMED_AT + 1))
     echo "[deploy] the clock service does not answer, ${step} uses the time confirmed $((up - CONFIRMED_AT))s ago" >&2
   else
+    [ "${status}" -eq 2 ] || CONFIRMED_AT=""
     echo "[deploy] refusing ${step}: the production change window clock is unavailable or disagrees" >&2
     return 1
   fi
@@ -1818,7 +1819,7 @@ wait_until_stopped() {
 stop_without_new_jobs() {
   local service="$1" hosts="$2" port="${3:-}" answer="" opened="" remaining="" held="" left="" status=1 asked fence_pid fence_in fence_out
   trap '' PIPE
-  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=300 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
+  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=420 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
   exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
   eval "exec ${WORK_FENCE[1]}>&-"
@@ -2473,14 +2474,16 @@ slot_container() {
 }
 
 container_image() {
-  [ -z "$1" ] || docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null
+  [ -z "$1" ] || timeout -k 2 10 docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null
 }
 
 serving_pair() {
   local member operator member_image operator_image
-  member="$(slot_container "$(service_for_port "$1")")" && operator="$(slot_container "$(operator_for_port "$2")")" \
-    && member_image="$(container_image "${member}")" && operator_image="$(container_image "${operator}")" \
-    && [ -n "${member_image}" ] && [ "${member_image}" = "${operator_image}" ] \
+  if ! member="$(slot_container "$(service_for_port "$1")")" || ! operator="$(slot_container "$(operator_for_port "$2")")" \
+    || ! member_image="$(container_image "${member}")" || ! operator_image="$(container_image "${operator}")"; then
+    return 2
+  fi
+  [ -n "${member_image}" ] && [ "${member_image}" = "${operator_image}" ] \
     && [[ "${member} ${operator}" =~ ^[A-Za-z0-9_-]+\ [A-Za-z0-9_-]+$ ]] \
     && slot_answers "$1" /api/me && slot_answers "$2" /api/ops/me && echo "${member} ${operator} ${member_image}"
 }
@@ -2492,16 +2495,24 @@ confirmed_pair_unchanged() {
 }
 
 only_this_release_waits() {
-  local waiting="$1" container image member operator
+  local waiting="$1" release container image member operator status
+  if ! release="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${IMAGE_TAG}" 2>/dev/null)" \
+    || [ -z "${release}" ]; then
+    echo "[deploy] the identity of ${IMAGE_TAG} could not be read, no waiting instance is stopped" >&2
+    return 1
+  fi
   while IFS= read -r container; do
     image="$(container_image "${container}")" || return 1
-    [ "${image%% *}" = "${ECR_REPOSITORY_URI}:${IMAGE_TAG}" ] || return 1
+    [ "${image}" = "${ECR_REPOSITORY_URI}:${IMAGE_TAG} ${release}" ] || return 1
   done <<<"${waiting}"
   for member in "${SLOT_PRIMARY_PORT}" "${SLOT_ALT_PORT}"; do
     for operator in "${OPS_PORT}" "${OPS_ALT_PORT}"; do
-      if serving_pair "${member}" "${operator}" >/dev/null; then
-        return 1
+      status=0
+      serving_pair "${member}" "${operator}" >/dev/null || status=$?
+      if [ "${status}" -eq 2 ]; then
+        echo "[deploy] the instances on ports ${member} and ${operator} could not be read, no waiting instance is stopped" >&2
       fi
+      [ "${status}" -eq 1 ] || return 1
     done
   done
 }
@@ -2534,6 +2545,14 @@ record_earlier_pair() {
     && mv -f "${temp}" "${EARLIER_PAIR_FILE}" && sync_path "${COMPOSE_DIR}" && return 0
   echo "[deploy] the serving pair could not be recorded before the switch, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
   return 1
+}
+
+instance_meets_schema_floor() {
+  local image floor through
+  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 0
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" && image="$(container_image "$1")" && [ -n "${image}" ] \
+    && through="$(timeout -k 2 10 docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' "${image##* }" 2>/dev/null)" \
+    && [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] && [[ "${through}" =~ ^[1-9][0-9]{0,3}$ ]] && [ "${through}" -ge "${floor}" ]
 }
 
 recorded_slot() {
@@ -2598,6 +2617,11 @@ split_preflight() {
         recorded_pair="$(cat "${EARLIER_PAIR_FILE}")" || recorded_pair=""
         if [[ "${recorded_pair}" =~ ^([A-Za-z0-9_-]+)\ ([A-Za-z0-9_-]+)$ ]]; then
           earlier_member="${BASH_REMATCH[1]}" earlier_operator="${BASH_REMATCH[2]}"
+          if [ "${PREVIOUS_TAG}" != "${IMAGE_TAG}" ] \
+            && ! { instance_meets_schema_floor "${earlier_member}" && instance_meets_schema_floor "${earlier_operator}"; }; then
+            echo "[deploy] the pair in ${EARLIER_PAIR_FILE} is not confirmed to support the current database and is not used for ${IMAGE_TAG}" >&2
+            earlier_member="" earlier_operator=""
+          fi
         else
           echo "[deploy] ${EARLIER_PAIR_FILE} does not name one pair and is not used" >&2
         fi
