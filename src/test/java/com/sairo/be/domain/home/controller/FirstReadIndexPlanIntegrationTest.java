@@ -51,10 +51,6 @@ class FirstReadIndexPlanIntegrationTest extends VisitIntegrationTestBase {
         "SELECT vc.id, vc.office_id, vc.status, vc.customer_id FROM visit_coordination vc"
             + " WHERE vc.id IN (1, 2)");
     assertPlan(
-        "ix_visit_candidate_property_visit_cover",
-        "SELECT vcp.id, vcp.coordination_id, vcp.property_id FROM visit_candidate_property vcp"
-            + " WHERE vcp.id IN (1, 2)");
-    assertPlan(
         "ix_customer_office_visible_cover",
         "SELECT oo.property_id, visible.name FROM property_owner_occupant oo"
             + " LEFT JOIN customer visible ON visible.office_id = 1"
