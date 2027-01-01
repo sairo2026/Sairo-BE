@@ -56,7 +56,11 @@ jobs:
 
   suite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,7 +88,27 @@ jobs:
           [[ -z "$(git -C previous status --porcelain -- src/main/java src/test)" ]]
       - name: Run the previous server tests on the next schema
         working-directory: previous
-        run: bash deploy/scripts/run-ci-gradle.sh test --no-daemon --continue -PtestMaxHeapSize=2g
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > "$RUNNER_TEMP/part.txt"
+          import os
+          import re
+          from pathlib import Path
+          root = Path("src/test/java")
+          names = sorted(".".join(p.relative_to(root).with_suffix("").parts) for p in root.rglob("*.java")
+                         if re.search(r"@(Test|ParameterizedTest|RepeatedTest|TestFactory|ArchTest)\b",
+                                      p.read_text(encoding="utf-8")))
+          for index, name in enumerate(names):
+              if index % 6 == int(os.environ["PART"]):
+                  print(name)
+          PY
+          args=()
+          while IFS= read -r name; do args+=(--tests "$name" --tests "$name\$*"); done < "$RUNNER_TEMP/part.txt"
+          echo "classes $(wc -l < "$RUNNER_TEMP/part.txt")"
+          [[ "${#args[@]}" -gt 0 ]]
+          bash deploy/scripts/run-ci-gradle.sh test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
       - name: Show failures
         if: always()
         working-directory: previous
