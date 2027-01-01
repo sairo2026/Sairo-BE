@@ -51,6 +51,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -334,7 +335,7 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
               assertThat(refused.get().isDone()).isFalse();
               return started;
             })
-        .when(store)
+        .when(AopTestUtils.<GuestEmailFeedbackStore>getUltimateTargetObject(store))
         .startSending(any(), eq(kept.customer()), any(), any(), any());
 
     assertThat(request(kept)).isEqualTo(200);
@@ -415,7 +416,7 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
               awaitAdvisoryWaiterOr(withdrawal.get());
               return started;
             })
-        .when(store)
+        .when(AopTestUtils.<GuestEmailFeedbackStore>getUltimateTargetObject(store))
         .startSending(any(), any(), any(), any(), any());
 
     assertThat(request(subject)).isEqualTo(200);
