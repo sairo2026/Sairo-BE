@@ -63,6 +63,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
   private static final String CSRF_COOKIE = "XSRF-TOKEN";
   private static final int WORKERS = 2;
   private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+  private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
+  private static final String NEVER_MATCHING_VERSION = String.valueOf(Long.MAX_VALUE);
 
   record Call(String method, String path, String body) {}
 
@@ -114,14 +116,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
           new Call("GET", "/api/property-categories", null),
           new Call("GET", "/api/terms", null),
-          new Call(
-              "POST",
-              "/api/customers",
-              "{\"isCorporation\":false,\"name\":\"예열\",\"managingMembershipId\":-1,"
-                  + "\"dataSource\":\"예열\",\"processingBasis\":\"CONSENT\","
-                  + "\"dataPurpose\":\"예열\",\"retentionUntil\":\""
-                  + TODAY_PLACEHOLDER
-                  + "\"}"),
+          new Call("POST", "/api/customers", "{}"),
           new Call("PATCH", "/api/customers/0", "{\"memo\":\"예열\"}"));
 
   private final ApplicationContext context;
@@ -241,9 +236,11 @@ public class StartupWarmupRunner implements ApplicationRunner {
             outcomes.incrementAndGet(3);
           }
         }
+        if (round == 0) {
+          health = probe(client, port, "/actuator/health", deadline);
+          readiness = probe(client, port, "/actuator/health/readiness", deadline);
+        }
       }
-      health = probe(client, port, "/actuator/health");
-      readiness = probe(client, port, "/actuator/health/readiness");
     } finally {
       workers.shutdownNow();
       client.shutdownNow();
@@ -278,12 +275,13 @@ public class StartupWarmupRunner implements ApplicationRunner {
         Duration.ofNanos(System.nanoTime() - started).toMillis());
   }
 
-  private static int probe(HttpClient client, int port, String path) {
+  private static int probe(HttpClient client, int port, String path, long deadline) {
+    Duration left = timeoutBefore(deadline);
     try {
       return client
           .send(
               HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                  .timeout(Duration.ofSeconds(2))
+                  .timeout(left.compareTo(PROBE_TIMEOUT) < 0 ? left : PROBE_TIMEOUT)
                   .GET()
                   .build(),
               HttpResponse.BodyHandlers.discarding())
@@ -305,14 +303,17 @@ public class StartupWarmupRunner implements ApplicationRunner {
     return (int) timeoutBefore(deadline).plusSeconds(1).toSeconds();
   }
 
-  private String dated(String text) {
-    return text.replace(TODAY_PLACEHOLDER, LocalDate.now(clock.withZone(SEOUL)).toString());
-  }
-
   private int call(
       HttpClient client, int port, String cookie, String csrf, Call call, Duration timeout) {
     HttpRequest.Builder request =
-        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + dated(call.path())))
+        HttpRequest.newBuilder(
+                URI.create(
+                    "http://127.0.0.1:"
+                        + port
+                        + call.path()
+                            .replace(
+                                TODAY_PLACEHOLDER,
+                                LocalDate.now(clock.withZone(SEOUL)).toString())))
             .timeout(timeout)
             .header("Cookie", cookie)
             .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
@@ -323,8 +324,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
     } else {
       request
           .header("Content-Type", "application/json")
-          .header("If-Match", "1")
-          .method(call.method(), HttpRequest.BodyPublishers.ofString(dated(call.body())));
+          .header("If-Match", NEVER_MATCHING_VERSION)
+          .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
     }
     try {
       return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();

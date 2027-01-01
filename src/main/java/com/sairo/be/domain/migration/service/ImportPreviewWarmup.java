@@ -66,7 +66,7 @@ public class ImportPreviewWarmup implements ApplicationRunner {
       ImportDuplicateClassifier classifier,
       PlatformTransactionManager transactionManager,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
-      @Value("${sairo.warmup.import-budget:PT6S}") Duration budget) {
+      @Value("${sairo.warmup.import-budget:PT7S}") Duration budget) {
     this.context = context;
     this.normalizer = normalizer;
     this.classifier = classifier;
@@ -84,13 +84,14 @@ public class ImportPreviewWarmup implements ApplicationRunner {
       return;
     }
     long started = System.nanoTime();
-    long deadline = started + budget.toNanos();
+    long end = started + budget.toNanos();
+    long deadline = end - Math.min(STOP_GRACE.toNanos(), budget.toNanos() / 4);
     ExecutorService worker =
         Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("import-preview-warmup").factory());
     Future<Result> warming = worker.submit(() -> warm(deadline, Integer.MAX_VALUE));
     try {
-      Result result = warming.get(budget.plus(STOP_GRACE).toNanos(), TimeUnit.NANOSECONDS);
+      Result result = warming.get(Math.max(0, end - System.nanoTime()), TimeUnit.NANOSECONDS);
       lastResult = result;
       log.info(
           "가져오기 미리보기 예열 완료: {}바퀴, {}ms",

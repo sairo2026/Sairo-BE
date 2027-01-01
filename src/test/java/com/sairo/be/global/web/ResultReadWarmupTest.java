@@ -3,7 +3,6 @@ package com.sairo.be.global.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
-import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.IntegrationTest;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -15,12 +14,11 @@ import tools.jackson.databind.ObjectMapper;
 class ResultReadWarmupTest {
 
   @Autowired private JdbcClient jdbcClient;
-  @Autowired private IndependentTransactions independent;
   @Autowired private ObjectMapper objectMapper;
 
   @Test
   void 가상_행은_값이_있을_때와_없을_때를_모두_담고_두_질의의_결과가_같다() {
-    ResultReadWarmup warmup = new ResultReadWarmup(jdbcClient, independent, objectMapper);
+    ResultReadWarmup warmup = new ResultReadWarmup(jdbcClient, objectMapper);
 
     List<ResultReadWarmup.Item> items =
         warmup.read(ResultReadWarmup.freshSql(1), 1, ResultReadWarmup.ROWS, 5);
@@ -38,7 +36,7 @@ class ResultReadWarmupTest {
 
   @Test
   void 바퀴마다_읽고_응답으로_바꾸는_일을_끝까지_마친다() {
-    ResultReadWarmup warmup = new ResultReadWarmup(jdbcClient, independent, objectMapper);
+    ResultReadWarmup warmup = new ResultReadWarmup(jdbcClient, objectMapper);
 
     for (int round = 0; round < 6; round++) {
       int current = round;

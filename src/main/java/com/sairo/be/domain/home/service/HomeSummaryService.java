@@ -9,8 +9,6 @@ import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.StatusCount;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.TodayVisit;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.VisitRequestSummary;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
-import com.sairo.be.domain.home.repository.HomeSummaryRepository.PropertyLabel;
-import com.sairo.be.domain.home.repository.HomeSummaryRepository.VisitKey;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -131,45 +129,23 @@ public class HomeSummaryService {
       Long officeId, Long scope, LocalDate today, Integer limit, SideReads.Scope reading) {
     Instant from = TimeRules.startOfDisplayDay(today);
     Instant to = TimeRules.endOfDisplayDayExclusive(today);
-    if (limit == null) {
-      List<TodayVisit> items =
-          repository.scheduledVisits(officeId, scope, from, to).stream()
-              .map(
-                  row ->
-                      new TodayVisit(
-                          row.itemId(),
-                          row.coordinationId(),
-                          TimeRules.toDisplayOffset(row.startAt()),
-                          visitLocation(row.propertyAddress(), row.propertyName()),
-                          row.customerName()))
-              .toList();
-      return new Visits(items, items.size());
-    }
-    List<VisitKey> keys = repository.scheduledVisitKeys(officeId, scope, from, to, limit);
-    Supplier<Map<Long, PropertyLabel>> properties =
-        reading.beside(() -> repository.propertyLabels(officeId, keys));
-    Supplier<Map<Long, String>> customers =
-        reading.beside(() -> repository.customerNames(officeId, keys));
-    long total =
-        keys.size() < limit
-            ? keys.size()
-            : repository.scheduledVisitCount(officeId, scope, from, to);
+    Supplier<Long> counted =
+        limit == null
+            ? null
+            : reading.beside(() -> repository.scheduledVisitCount(officeId, scope, from, to));
     List<TodayVisit> items =
-        keys.stream()
+        repository.scheduledVisits(officeId, scope, from, to, limit).stream()
             .map(
-                key -> {
-                  PropertyLabel property = properties.get().get(key.propertyId());
-                  return new TodayVisit(
-                      key.itemId(),
-                      key.coordinationId(),
-                      TimeRules.toDisplayOffset(key.startAt()),
-                      property == null
-                          ? visitLocation(null, null)
-                          : visitLocation(property.address(), property.name()),
-                      customers.get().get(key.customerId()));
-                })
+                row ->
+                    new TodayVisit(
+                        row.itemId(),
+                        row.coordinationId(),
+                        TimeRules.toDisplayOffset(row.startAt()),
+                        visitLocation(row.propertyAddress(), row.propertyName()),
+                        row.customerName()))
             .toList();
-    return new Visits(items, total);
+    long total = limit == null ? items.size() : counted.get();
+    return new Visits(items, limit == null || items.size() < limit ? items.size() : total);
   }
 
   private Work work(
@@ -297,39 +273,18 @@ public class HomeSummaryService {
                     taskDays(office, scope, deputy, month, sharedViewer)));
     Instant from = TimeRules.startOfDisplayDay(date);
     Instant to = TimeRules.endOfDisplayDayExclusive(date);
-    List<HomeCalendarResponse.Visit> visits;
-    if (visitLimit == null) {
-      visits =
-          repository.calendarVisits(office, scope, from, to).stream()
-              .map(
-                  row ->
-                      new HomeCalendarResponse.Visit(
-                          row.itemId(),
-                          row.coordinationId(),
-                          TimeRules.toDisplayOffset(row.startAt()),
-                          TimeRules.toDisplayOffset(row.endAt()),
-                          row.propertyName(),
-                          row.status()))
-              .toList();
-    } else {
-      List<VisitKey> keys =
-          repository.calendarVisitKeys(office, scope, from, to, visitLimit, offset);
-      Map<Long, PropertyLabel> properties = repository.propertyLabels(office, keys);
-      visits =
-          keys.stream()
-              .map(
-                  key -> {
-                    PropertyLabel property = properties.get(key.propertyId());
-                    return new HomeCalendarResponse.Visit(
-                        key.itemId(),
-                        key.coordinationId(),
-                        TimeRules.toDisplayOffset(key.startAt()),
-                        TimeRules.toDisplayOffset(key.endAt()),
-                        property == null ? null : property.name(),
-                        key.status());
-                  })
-              .toList();
-    }
+    List<HomeCalendarResponse.Visit> visits =
+        repository.calendarVisits(office, scope, from, to, visitLimit, offset).stream()
+            .map(
+                row ->
+                    new HomeCalendarResponse.Visit(
+                        row.itemId(),
+                        row.coordinationId(),
+                        TimeRules.toDisplayOffset(row.startAt()),
+                        TimeRules.toDisplayOffset(row.endAt()),
+                        row.propertyName(),
+                        row.status()))
+            .toList();
     long visitTotal =
         visitLimit == null || (!visits.isEmpty() && visits.size() < visitLimit)
             ? (long) offset + visits.size()
