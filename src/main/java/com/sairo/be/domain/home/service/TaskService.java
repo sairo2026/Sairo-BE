@@ -87,6 +87,7 @@ public class TaskService {
           "status",
           "taskKind",
           "importance");
+  private static final Set<String> OPEN_ONLY = Set.of(TaskStatus.TODO.name());
   private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo", "importance");
   static final String ASSIGNED_MESSAGE = "새 업무가 배정됐습니다.";
   static final String REASSIGNED_MESSAGE = "업무 담당자로 지정됐습니다.";
@@ -221,6 +222,10 @@ public class TaskService {
       throw CustomerInput.invalid("dueTo", FieldErrorCode.OUT_OF_RANGE, "종료일이 시작일보다 빠를 수 없습니다.");
     }
     SliceOrder order = sliceOrder(sort);
+    if (order == SliceOrder.IMPORTANCE && !filter.statuses().equals(OPEN_ONLY)) {
+      throw CustomerInput.invalid(
+          "sort", FieldErrorCode.NOT_ALLOWED, "중요도 정렬은 상태를 TODO로 정했을 때만 쓸 수 있습니다.");
+    }
     List<TaskListRow> rows =
         repository.slice(
             filter,
