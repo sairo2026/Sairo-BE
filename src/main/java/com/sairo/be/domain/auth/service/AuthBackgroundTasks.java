@@ -124,7 +124,7 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
   private synchronized void begin(Thread worker) {
     if (stopping) {
-      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+      throw BusinessException.rateLimited(AuthRateLimits.RESEND_INTERVAL.toSeconds());
     }
     running.add(worker);
     boolean started = false;
@@ -166,7 +166,9 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
   @Override
   public void stop(Runnable callback) {
-    stopping = true;
+    synchronized (this) {
+      stopping = true;
+    }
     Thread.ofPlatform()
         .name("auth-background-stop")
         .start(

@@ -186,7 +186,14 @@ class AuthBackgroundTasksTest {
       tasks.stop();
 
       assertRateLimited(tasks::reserve);
-      assertRateLimited(() -> reserved.run("late", done::incrementAndGet));
+      assertThatThrownBy(() -> reserved.run("late", done::incrementAndGet))
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              e -> {
+                assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
+                assertThat(e.getDetails())
+                    .containsEntry("retryAfterSeconds", AuthRateLimits.RESEND_INTERVAL.toSeconds());
+              });
     }
     assertThat(output).doesNotContain("AUTH_BACKGROUND_DROPPED");
 
@@ -236,12 +243,18 @@ class AuthBackgroundTasksTest {
               });
       request.start();
       ready.await();
-      tasks.stop();
-      int doneWhenStopped = done.get();
+      AtomicInteger doneWhenStopped = new AtomicInteger(-1);
+      CountDownLatch stopped = new CountDownLatch(1);
+      tasks.stop(
+          () -> {
+            doneWhenStopped.set(done.get());
+            stopped.countDown();
+          });
+      assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
       request.join(10_000);
 
       assertThat(request.isAlive()).isFalse();
-      assertThat(accepted).hasValue(doneWhenStopped);
+      assertThat(accepted).hasValue(doneWhenStopped.get());
     }
   }
 

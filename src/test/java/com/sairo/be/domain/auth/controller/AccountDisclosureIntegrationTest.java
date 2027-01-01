@@ -3,6 +3,7 @@ package com.sairo.be.domain.auth.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -10,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
+import com.sairo.be.global.support.TokenGenerator;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
@@ -25,6 +27,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
@@ -34,6 +37,7 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   private static final String RESET_REQUEST = "/api/auth/password/reset-request";
 
   @Autowired private DataSource dataSource;
+  @MockitoSpyBean private TokenGenerator tokenGenerator;
 
   @DynamicPropertySource
   static void settings(DynamicPropertyRegistry registry) {
@@ -103,13 +107,13 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
 
   @Test
   void 가입을_닫은_동안_틀린_인증번호는_가입한_번호와_가입하지_않은_번호에_같은_오류를_준다() throws Exception {
+    doReturn("123456").when(tokenGenerator).numericCode(6);
     saveEmailUser(REGISTERED, REGISTERED_PHONE);
     perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
     perform("/api/auth/phone-verification", phoneBody(UNKNOWN_PHONE));
     awaitQueuedTasks();
     assertThat(smsSender.sent()).hasSize(1);
-    String sent = flow.lastSmsCode(REGISTERED_PHONE);
-    String wrong = sent.equals("000000") ? "000001" : "000000";
+    String wrong = "000000";
 
     MockHttpServletResponse registered =
         perform("/api/auth/phone-verification/verify", verifyBody(REGISTERED_PHONE, wrong));
@@ -200,6 +204,7 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
 
   @Test
   void 보내지_않는_번호는_이미_보낸_번호를_대체하지_않고_보낸_적_없는_번호는_다시_받기처럼_횟수를_새로_센다() throws Exception {
+    doReturn("123456").when(tokenGenerator).numericCode(6);
     AppUser user = saveEmailUser(REGISTERED, REGISTERED_PHONE);
     perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE));
     awaitQueuedTasks();

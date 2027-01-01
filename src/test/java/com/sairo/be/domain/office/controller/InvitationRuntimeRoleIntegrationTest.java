@@ -131,7 +131,8 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
             alter
                 + "DROP CONSTRAINT office_membership_invitation_role_check, ADD CHECK (role IN"
                 + " ('AGENT', 'DEPUTY', 'OWNER'))",
-            alter + "DROP CONSTRAINT office_membership_invitation_office_id_fkey",
+            alter + "DROP CONSTRAINT office_membership_invitation_membership_id_office_id_fkey",
+            alter + "ADD FOREIGN KEY (office_id) REFERENCES public.office (id)",
             alter + "DROP CONSTRAINT office_membership_invitation_office_id_email_key",
             alter + "ENABLE ROW LEVEL SECURITY",
             "DROP INDEX public.ix_office_membership_invitation_due",
