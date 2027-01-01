@@ -596,6 +596,16 @@ for file in upstream route; do
     [ "$(new_files)" = "$LEFT" ] && [ "$(cat "$B/nginx/conf.d/$LEFT")" = x ] || bad "$(ls "$B"/nginx/conf.d)"; loads 0
   fi
 done
+if case_ 'a file of a killed run would hold up the search for the sites'; then
+  LEFT=sairo-api-route.conf.new-AbCd12; echo 'proxy_pass http://$sairo_upstream;' > "$B/nginx/conf.d/$LEFT"; mkdir "$B/bin"
+  printf '#!/bin/bash\nif [ "$1" = -rlE ] && %s "$@" | %s -q "[.]new-"; then exit 124; fi\nexec %s "$@"\n' "$(type -P grep)" "$(type -P grep)" "$(type -P grep)" > "$B/bin/grep"; chmod +x "$B/bin/grep"
+  stopped; restore_old; expect 0 "$OLDR" serving; logged 'start sairo-api-alt-1'; loads 1
+  rm "$B/nginx/sites/api.conf"; later 121; run restore 8080 8082 $N $LOCK_END $N $O; expect 1 "$OLDR" 'no site uses the managed route'; loads 1
+fi
+if case_ 'the closing braces cannot be counted in time during check'; then
+  echo '0 grep -c' > "$B/slow"; run check; [ "$rc" = 0 ] && [ "$(grep -c 'closing braces unreadable, ports 80' "$B/out")" = 2 ] || bad "shown as known"
+  rm "$B/slow"; : > "$B/nginx/conf.d/sairo-api-route.conf"; run check; grep -q 'sairo-api-route.conf: 0 bytes, closing braces 0, ports' "$B/out" || bad "no count"; loads 0
+fi
 if case_ 'a missing file is shown as missing by check'; then rm "$B/nginx/conf.d/sairo-api-route.conf"; run check; [ "$rc" = 0 ] && grep -q 'sairo-api-route.conf: MISSING' "$B/out" && ! grep -q 'conf: could not be read' "$B/out" || bad "not seen"; loads 0; fi
 open_schema() { sed -i 's/^runtime_schema_allows() {$/&\n  return 0/' "$B/sairo/deploy.sh"; [ "$(grep -A1 '^runtime_schema_allows() {$' "$B/sairo/deploy.sh" | tail -n 1)" = '  return 0' ] || bad "not prepared"; }
 if case_ 'the schema is compared by this tool, for the chosen image'; then open_schema; stopped; echo 132 v1 > "$B/labels-old"; restore_old; expect 1 "$NEWR" 'is not confirmed to serve a database of schema 169'; unlogged '^start'; loads 0; fi

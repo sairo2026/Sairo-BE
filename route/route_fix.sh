@@ -173,7 +173,8 @@ if [ "$MODE" = check ]; then
         status=0
         changed_at "$file" >/dev/null || status=$?
         if [ "$status" = 0 ]; then
-            say "$(basename "$file"): $(quick wc -c < "$file" || echo unreadable) bytes, closing braces $(quick grep -c '^}' "$file" || true), ports $(ports "$file")"
+            braces=$(quick grep -c '^}' "$file") || [ "$?" = 1 ] || braces=unreadable
+            say "$(basename "$file"): $(quick wc -c < "$file" || echo unreadable) bytes, closing braces $braces, ports $(ports "$file")"
         elif [ "$status" = 1 ]; then
             say "$(basename "$file"): MISSING"
         else
@@ -437,7 +438,7 @@ done
 route_floor=$(floor_of "$DIR/minimum-runtime-schema") || refuse "the schema this database needs is not recorded or cannot be read"
 route_saved=$(quick mktemp -d "$DIR/route-fix.XXXXXX") && quick mkdir "$route_saved/next" "$route_saved/earlier" "$route_saved/return" || refuse "no place for the earlier files"
 split_rollback_allows "$TAG" || refuse "the image $TAG is not allowed on this database"
-route_sites=$(timeout -k 1 10 grep -rlE 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${CONF%/conf.d}" | grep -vxF -e "$UPSTREAM" -e "$ROUTE" || true)
+route_sites=$(timeout -k 1 10 grep -rlE --exclude='sairo-api-*.conf.new*' 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${CONF%/conf.d}" | grep -vxF -e "$UPSTREAM" -e "$ROUTE" || true)
 [ -n "$route_sites" ] || refuse "no site uses the managed route"
 
 route_before=$(marker)
