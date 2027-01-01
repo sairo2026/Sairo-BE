@@ -89,7 +89,7 @@ jobs:
           set -euo pipefail
           sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
           # Review a new pin together with any new runtime baseline before publishing it.
-          [[ "$sha" == "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528" ]]
+          [[ "$sha" == "95ebef81b5ddda7e195d9fb74eb2c8b3bcb74b4b" ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Checkout reviewed rollback source
