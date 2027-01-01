@@ -1785,7 +1785,9 @@ wait_until_stopped() {
   local started="${SECONDS}" left
   for _ in $(seq 1 "$((STOP_CONFIRM_SECONDS / 3))"); do
     left="$(slot_container "$1")" || return 1
-    [ -n "${left}" ] && [ $((SECONDS - started)) -lt "${STOP_CONFIRM_SECONDS}" ] || break
+    if [ -z "${left}" ] || [ $((SECONDS - started)) -ge "${STOP_CONFIRM_SECONDS}" ]; then
+      break
+    fi
     sleep 3
   done
   echo "${left}"
