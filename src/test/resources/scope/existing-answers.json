@@ -473,7 +473,7 @@
       "items" : [ ],
       "largeUpload" : {
         "extensions" : [ "csv", "xlsx" ],
-        "maxBytes" : 209715200,
+        "maxBytes" : 52428800,
         "maxRows" : 1000000,
         "partBytes" : 3145728
       },
@@ -3276,7 +3276,7 @@
       "items" : [ ],
       "largeUpload" : {
         "extensions" : [ "csv", "xlsx" ],
-        "maxBytes" : 209715200,
+        "maxBytes" : 52428800,
         "maxRows" : 1000000,
         "partBytes" : 3145728
       },
