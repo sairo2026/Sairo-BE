@@ -1,74 +1,17 @@
-name: Isolated APP and OPS cutover tests
+name: Leftover instance stop procedure
 on:
   push:
-    branches: ["work-1229/verify-switch-1231", "work-0103/be-expanded", "work-0101/deploy-port", "check-0103/integ-deploy"]
+    branches: ["check-0103/leftover-stop"]
 permissions:
   contents: read
 jobs:
-  deploy-script:
+  leftover:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - env:
-          DEPLOY_TEST_PART: ${{ matrix.part }}/6
-        run: python3 -B deploy/scripts/tests/test_deploy_script.py
-  units:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: shellcheck deploy/deploy.sh
+      - run: shellcheck -s bash -S warning -e SC2034,SC2154 deploy/scripts/tests/leftover-stop.sh
       - if: always()
-        run: shellcheck -S warning deploy/db-runtime/split-apply.sh deploy/scripts/*.sh
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_change_window.py
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_verify_candidate.py
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_verify_rollback.py
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_compat_runtime.py
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_grant_bundle.py
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_image_files.py
-      - if: always()
-        run: bash deploy/scripts/tests/test_rebuild_package.sh
-  grants:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash deploy/db-runtime/test-split-status.sh
-  handoff:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Isolated nginx reload and rollback
-        run: |
-          set -euo pipefail
-          if ! command -v nginx >/dev/null; then
-            sudo apt-get update -qq
-            (cd "$RUNNER_TEMP" && apt-get download nginx && dpkg-deb -x nginx_*.deb ./local-nginx)
-            export NGINX_BIN="$RUNNER_TEMP/local-nginx/usr/sbin/nginx"
-          else
-            export NGINX_BIN="$(command -v nginx)"
-          fi
-          python3 -B deploy/scripts/tests/test_nginx_handoff.py
-      - name: Isolated transaction and payment guard
-        if: always()
-        run: bash deploy/scripts/tests/test_work_hold.sh
+        run: python3 -B deploy/scripts/tests/test_deploy_script.py DeployScriptTests.test_leftover_of_the_older_image_is_stopped_by_hand_and_the_release_continues DeployScriptTests.test_leftover_is_not_stopped_by_hand_when_it_serves_or_works

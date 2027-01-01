@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -65,6 +66,9 @@ case "$*" in
     for word in "$@"; do
       if [ -f "${STUB_DIR}/running-${word}" ]; then echo "stub-${word}"; fi
     done ;;
+  "inspect --format {{.State.Status}} "*)
+    name="${*: -1}"
+    if [ -f "${STUB_DIR}/running-${name#stub-}" ]; then echo "running 종료 코드 0 -"; else echo "exited 종료 코드 143 2027-01-02"; fi ;;
   "inspect --format {{.Config.Hostname}} "*) echo "host-${*: -1}" ;;
   "inspect --format {{.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:other-image
@@ -5212,6 +5216,96 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn("run --rm migrate", self.docker_log())
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def older_operator_left_behind(self):
+        self.split_ready()
+        first = self.run_deploy()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.mark_verified()
+        (self.deploy_dir / "earlier-good-pair").unlink()
+        (self.stub / "running-api-ops").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / "running-api-alt").unlink()
+        (self.stub / "docker.log").unlink()
+        shutil.copyfile(DEPLOY_SCRIPT, self.deploy_dir / "deploy.sh")
+
+    def leftover(self, *words, **options):
+        with unittest.mock.patch(f"{__name__}.subprocess.run", self.without_ssm(words)):
+            return self.run_deploy(**options)
+
+    def without_ssm(self, words):
+        real = subprocess.run
+        script = (DEPLOY_SCRIPT.parent / "scripts" / "tests" / "leftover-stop.sh").read_text(encoding="utf-8")
+
+        def run(command, **options):
+            return real([command[0], "-c", script, "leftover", *words], **options)
+
+        return run
+
+    def test_leftover_of_the_older_image_is_stopped_by_hand_and_the_release_continues(self):
+        self.older_operator_left_behind()
+        refused = self.run_deploy()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("the live route is ambiguous", refused.stderr)
+
+        read = self.leftover("read", "8082", NEW_TAG)
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertIn("회원 8081, 운영 8083", read.stdout)
+        self.assertIn("imports:0;locks:0;charges:0", read.stdout)
+        self.assertEqual(self.stopped(), [])
+
+        stop = self.leftover("stop", "8082", NEW_TAG)
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        self.assertIn("exited 종료 코드 143", stop.stdout)
+        self.assertEqual(self.stopped(), [["api-ops"]])
+        self.assertTrue((self.stub / "running-api-ops-alt").is_file())
+        lines = self.docker_lines()
+        self.assertLess(lines.index("FENCE held"), next(i for i, line in enumerate(lines) if " stop " in line))
+        self.assertLess(next(i for i, line in enumerate(lines) if " stop " in line), lines.index("FENCE released"))
+
+        again = self.run_deploy()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual((self.upstream_port(), self.read("last-good-tag")), ("8080", NEW_TAG))
+        self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_leftover_is_not_stopped_by_hand_when_it_serves_or_works(self):
+        cases = {
+            "routed": ("8083", "경로가 가리키는 서버"),
+            "same image": ("8082", "다시 적용할 이미지와 같음"),
+            "nothing runs": ("8080", "떠 있는 컨테이너가 하나가 아님"),
+            "route differs": ("8082", "설정 파일이 다름"),
+            "works": ("8082", "running imports, scheduled jobs or charges remain"),
+            "connected": ("8082", "connections to port 8082"),
+            "window closed": ("8082", "refusing stopping api-ops"),
+            "deployment runs": ("8082", "배포가 실행 중"),
+        }
+        for name, (port, message) in cases.items():
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.older_operator_left_behind()
+                extra = {"WORK_DRAIN_SECONDS": "10", "DRAIN_MAX_SECONDS": "10"}
+                if name == "same image":
+                    (self.stub / "running-api-ops").write_text(NEW_TAG + "\n", encoding="utf-8")
+                elif name == "route differs":
+                    (self.stub / "stale-route").write_text("route-", encoding="utf-8")
+                elif name == "works":
+                    (self.stub / "running-imports").write_text("imports:0;locks:1;charges:0\n", encoding="utf-8")
+                elif name == "connected":
+                    (self.stub / "open-connections").write_text("3000", encoding="utf-8")
+                elif name == "window closed":
+                    extra["SAIRO_DEPLOY_NOW_EPOCH"] = str(kst_epoch(2026, 12, 30, 7, 0, 0))
+
+                if name == "deployment runs":
+                    import fcntl
+                    with open(self.deploy_dir / ".sairo-deploy.lock", "w") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        result = self.leftover("stop", port, NEW_TAG, extra_env=extra)
+                else:
+                    result = self.leftover("stop", port, NEW_TAG, extra_env=extra)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertTrue((self.stub / "running-api-ops-alt").is_file())
 
     def test_routed_pair_is_checked_again_after_the_waits_before_migration(self):
         changes = {
