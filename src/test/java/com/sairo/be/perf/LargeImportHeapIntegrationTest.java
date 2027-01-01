@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import java.util.zip.ZipOutputStream;
 import javax.management.NotificationEmitter;
 import javax.management.NotificationListener;
 import javax.management.openmbean.CompositeData;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -75,6 +77,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
           .collect(Collectors.toMap(pool -> pool.getName(), pool -> pool.getType()));
 
   @TempDir private Path directory;
+  private final List<String> latencies = new ArrayList<>();
 
   @TestConfiguration(proxyBeanMethods = false)
   static class DiskStorageConfiguration {
@@ -137,6 +140,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     private final AtomicLong peakAfterCollection = new AtomicLong();
     private final AtomicLong collections = new AtomicLong();
     private final AtomicLong collectionMillis = new AtomicLong();
+    private final AtomicLong longestPause = new AtomicLong();
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final NotificationListener listener =
         (notification, handback) -> collected(notification.getUserData());
@@ -155,6 +159,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
 
     private void collected(Object data) {
       var info = GarbageCollectionNotificationInfo.from((CompositeData) data).getGcInfo();
+      longestPause.accumulateAndGet(info.getDuration(), Math::max);
       long used =
           info.getMemoryUsageAfterGc().entrySet().stream()
               .filter(pool -> POOLS.get(pool.getKey()) == MemoryType.HEAP)
@@ -205,7 +210,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
       T result = work.call();
       long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
       PerfReport.line(
-          "| %s | %,d | %d | %d | %d | %d | %,d |"
+          "| %s | %,d | %d | %d | %d | %d | %,d | %,d |"
               .formatted(
                   name,
                   millis,
@@ -213,7 +218,8 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                   watch.peak.get() / MIB,
                   watch.peakAfterCollection.get() / MIB,
                   watch.collections.get(),
-                  watch.collectionMillis.get()));
+                  watch.collectionMillis.get(),
+                  watch.longestPause.get()));
       return result;
     }
   }
@@ -470,8 +476,9 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     assertThat(Files.size(xlsx)).isLessThanOrEqualTo(MAX_BYTES);
     PerfReport.line("- CSV %,d바이트, XLSX %,d바이트.".formatted(Files.size(csv), Files.size(xlsx)));
     PerfReport.line("");
-    PerfReport.line("| 작업 | 시간(ms) | 시작 전 MB | 최고 MB | 수거 뒤 최고 MB | 수거 횟수 | 수거 시간(ms) |");
-    PerfReport.line("|---|---|---|---|---|---|---|");
+    PerfReport.line(
+        "| 작업 | 시간(ms) | 시작 전 MB | 최고 MB | 수거 뒤 최고 MB | 수거 횟수 | 수거 시간(ms) | 가장 긴 멈춤(ms) |");
+    PerfReport.line("|---|---|---|---|---|---|---|---|");
 
     long csvUpload = measured("CSV 50MB 올리기", () -> send(cookie, csv));
     measured("CSV 50MB 나누기", () -> split(cookie, csvUpload));
@@ -487,6 +494,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
           preview(cookie, pieces.getFirst());
           return null;
         });
+    latency("아무 일도 없을 때", cookie, () -> Thread.sleep(5_000));
     AtomicLong previews = new AtomicLong();
     together("XLSX 나누기와 미리보기 2건을 함께", false, xlsx, cookie, pieces, workbookPieces, previews);
     Cookie third = cookieOf(newStaff(OfficeMembershipRole.OWNER));
@@ -502,6 +510,30 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         files(liveCsv),
         files(liveXlsx),
         previews);
+    Cookie busy = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long busyCsv = send(busy, csv);
+    split(busy, busyCsv);
+    long busyXlsx = send(busy, xlsx);
+    split(busy, busyXlsx);
+    List<Long> executed = files(busyCsv);
+    List<Long> running = executed.subList(20, 22);
+    for (long batchId : running) {
+      confirmMapping(busy, batchId, CUSTOMER_MAPPING);
+      executeBatch(busy, batchId);
+    }
+    together(
+        "XLSX 나누기, 미리보기 2건, 가져오기 실행 2건을 함께",
+        false,
+        xlsx,
+        busy,
+        executed,
+        files(busyXlsx),
+        previews);
+    PerfReport.line("");
+    PerfReport.line(
+        "- 나누기가 끝난 때 실행 상태 %s, %s."
+            .formatted(batchStatus(running.get(0)), batchStatus(running.get(1))));
+    finish(running);
     PerfReport.line("");
     PerfReport.line(
         "- 함께 잰 동안 끝난 미리보기 %d건, 만든 파일 CSV %d개, XLSX %d개."
@@ -512,6 +544,61 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                 "SELECT count(*) FROM import_upload WHERE created_rows <> total_rows",
                 Integer.class))
         .isZero();
+  }
+
+  @AfterEach
+  void reportLatencies() {
+    PerfReport.line("");
+    PerfReport.line("| 다른 요청(고객 목록)의 응답 | 표본 | p50(ms) | p95(ms) | 최대(ms) |");
+    PerfReport.line("|---|---|---|---|---|");
+    latencies.forEach(PerfReport::line);
+  }
+
+  private interface Work {
+    void run() throws Exception;
+  }
+
+  private void latency(String name, Cookie cookie, Work work) throws Exception {
+    AtomicBoolean running = new AtomicBoolean(true);
+    List<Long> samples = new ArrayList<>();
+    try (ExecutorService prober = Executors.newSingleThreadExecutor()) {
+      Future<Void> probe =
+          prober.submit(
+              () -> {
+                while (running.get()) {
+                  long started = System.nanoTime();
+                  mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
+                  samples.add(Duration.ofNanos(System.nanoTime() - started).toMillis());
+                  Thread.sleep(50);
+                }
+                return null;
+              });
+      try {
+        work.run();
+      } finally {
+        running.set(false);
+      }
+      probe.get(1, TimeUnit.MINUTES);
+    }
+    samples.sort(null);
+    latencies.add(
+        "| %s | %d | %d | %d | %d |"
+            .formatted(
+                name,
+                samples.size(),
+                samples.get(samples.size() / 2),
+                samples.get(samples.size() * 95 / 100),
+                samples.getLast()));
+  }
+
+  private void finish(List<Long> batches) throws Exception {
+    long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
+    for (long batchId : batches) {
+      while ("EXECUTING".equals(batchStatus(batchId)) && System.nanoTime() < deadline) {
+        Thread.sleep(500);
+      }
+      assertThat(batchStatus(batchId)).isEqualTo("COMPLETED");
+    }
   }
 
   private void together(
@@ -526,21 +613,25 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long otherXlsx = send(other, xlsx);
     AtomicBoolean splitting = new AtomicBoolean(true);
-    measured(
+    latency(
         name,
-        live,
+        cookie,
         () ->
-            all(
-                List.of(
-                    () -> {
-                      try {
-                        return split(other, otherXlsx);
-                      } finally {
-                        splitting.set(false);
-                      }
-                    },
-                    () -> previewWhile(cookie, pieces.subList(1, 20), splitting, previews),
-                    () -> previewWhile(cookie, workbookPieces, splitting, previews))));
+            measured(
+                name,
+                live,
+                () ->
+                    all(
+                        List.of(
+                            () -> {
+                              try {
+                                return split(other, otherXlsx);
+                              } finally {
+                                splitting.set(false);
+                              }
+                            },
+                            () -> previewWhile(cookie, pieces.subList(1, 20), splitting, previews),
+                            () -> previewWhile(cookie, workbookPieces, splitting, previews)))));
   }
 
   private Void previewWhile(
