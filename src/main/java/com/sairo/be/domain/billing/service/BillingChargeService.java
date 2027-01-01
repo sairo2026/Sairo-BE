@@ -216,6 +216,14 @@ public class BillingChargeService {
       log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
+    if (check.reconsentRequiredAt() != null
+        && !clock.instant().isBefore(check.reconsentRequiredAt())) {
+      log.warn("최종 검사 뒤 재동의가 필요한 약관이 시행돼 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
+      throw new BusinessException(
+          closeUnsent(invoiceId, prepared)
+              ? ErrorCode.PAYMENT_METHOD_REQUIRED
+              : ErrorCode.PAYMENT_VERIFYING);
+    }
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());
@@ -252,10 +260,10 @@ public class BillingChargeService {
                 status -> apply(invoiceId, prepared.attemptId(), finalResult)));
   }
 
-  private record FinalCheck(Instant attemptedAt, ErrorCode refusal) {
+  private record FinalCheck(Instant attemptedAt, Instant reconsentRequiredAt, ErrorCode refusal) {
 
     static FinalCheck refused(ErrorCode refusal) {
-      return new FinalCheck(null, refusal);
+      return new FinalCheck(null, null, refusal);
     }
   }
 
@@ -282,6 +290,7 @@ public class BillingChargeService {
     }
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
     advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
+    Instant reconsentRequiredAt = consentChecker.nextReconsentRequiredAt(invoice).orElse(null);
     Optional<ErrorCode> refusal = consentChecker.chargeRefusal(subscription, invoice);
     if (refusal.isPresent()) {
       log.warn(
@@ -301,7 +310,7 @@ public class BillingChargeService {
       return FinalCheck.refused(
           prepared.scheduled() ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
-    return new FinalCheck(attempt.getAttemptedAt(), null);
+    return new FinalCheck(attempt.getAttemptedAt(), reconsentRequiredAt, null);
   }
 
   private boolean closeUnsent(Long invoiceId, Prepared prepared) {

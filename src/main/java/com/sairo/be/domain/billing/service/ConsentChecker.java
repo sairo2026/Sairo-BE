@@ -9,6 +9,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.global.error.ErrorCode;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -22,16 +23,19 @@ public class ConsentChecker {
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
   private final BillingQueryRepository queryRepository;
+  private final Clock clock;
 
   public ConsentChecker(
       SubscriptionPurchaseConsentRepository consentRepository,
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
-      BillingQueryRepository queryRepository) {
+      BillingQueryRepository queryRepository,
+      Clock clock) {
     this.consentRepository = consentRepository;
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
     this.queryRepository = queryRepository;
+    this.clock = clock;
   }
 
   public Optional<SubscriptionPurchaseConsent> latest(Long subscriptionId) {
@@ -72,7 +76,14 @@ public class ConsentChecker {
       Subscription subscription, Long purchaseConsentId, Instant periodStart) {
     return subscription.getStatus() == SubscriptionStatus.ENDED
         && purchaseConsentId != null
-        && queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, periodStart);
+        && (queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, periodStart)
+            || queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, clock.instant()));
+  }
+
+  Optional<Instant> nextReconsentRequiredAt(BillingInvoice invoice) {
+    return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        ? termsCatalogService.nextReconsentRequiredAt(PurchaseConsentService.PURCHASE_TERMS_CODE)
+        : Optional.empty();
   }
 
   /**
