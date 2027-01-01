@@ -22,6 +22,8 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,16 +104,41 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 검증_SQL은_표와_색인과_권한이_맞을_때만_통과한다() throws Exception {
+  void 검증_SQL은_표와_제약과_색인과_권한이_하나라도_다르면_거절한다() throws Exception {
     assertThat(roles.verified(MIGRATION)).isTrue();
     roles.rehearseRollback(MIGRATION);
-    assertThat(roles.verified(MIGRATION)).isTrue();
 
-    roles.admin("GRANT INSERT ON " + TABLE + " TO " + RuntimeRoles.OPERATOR);
-    assertThat(roles.verified(MIGRATION)).isFalse();
-    roles.admin("REVOKE INSERT ON " + TABLE + " FROM " + RuntimeRoles.OPERATOR);
-    roles.admin("REVOKE DELETE ON " + TABLE + " FROM " + RuntimeRoles.MEMBER);
-    assertThat(roles.verified(MIGRATION)).isFalse();
+    List<String> changes =
+        new ArrayList<>(
+            RuntimeRoles.privilegeDrift(
+                TABLE,
+                List.of("SELECT", "INSERT", "UPDATE", "DELETE"),
+                List.of("SELECT", "UPDATE", "DELETE")));
+    changes.addAll(RuntimeRoles.sequenceDrift(TABLE + "_id_seq"));
+    String alter = "ALTER TABLE " + TABLE + " ";
+    changes.addAll(
+        List.of(
+            alter + "ADD note text",
+            alter + "ALTER attempts DROP DEFAULT",
+            alter + "ALTER generation SET DEFAULT 2",
+            alter + "ALTER expires_at DROP NOT NULL",
+            alter + "ALTER role TYPE varchar(20)",
+            alter + "ALTER id SET GENERATED ALWAYS",
+            alter + "ADD CHECK (attempts < 9)",
+            alter + "DROP CONSTRAINT office_membership_invitation_email_check",
+            alter
+                + "DROP CONSTRAINT office_membership_invitation_role_check, ADD CHECK (role IN"
+                + " ('AGENT', 'DEPUTY', 'OWNER'))",
+            alter + "DROP CONSTRAINT office_membership_invitation_office_id_fkey",
+            alter + "DROP CONSTRAINT office_membership_invitation_office_id_email_key",
+            alter + "ENABLE ROW LEVEL SECURITY",
+            "DROP INDEX public.ix_office_membership_invitation_due",
+            "DROP INDEX public.ix_office_membership_invitation_due; CREATE INDEX"
+                + " ix_office_membership_invitation_due ON "
+                + TABLE
+                + " (next_attempt_at)",
+            "CREATE INDEX extra ON " + TABLE + " (email)"));
+    roles.assertVerifyRejects(MIGRATION, changes);
   }
 
   @Test
