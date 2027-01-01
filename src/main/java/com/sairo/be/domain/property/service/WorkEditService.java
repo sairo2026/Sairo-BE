@@ -33,14 +33,20 @@ public class WorkEditService {
   /** 소속 공유 잠금과 대상 행 잠금을 획득한 뒤 현재 담당·공유를 다시 확인한다. */
   public void requireEditor(
       StaffPrincipal actor, String type, long targetId, Long manager, boolean manage) {
-    if (!canEdit(actor, type, targetId, manager, manage, false)) {
+    if (!canEdit(actor, type, targetId, manager, manage, false, policy.assignedOnly())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }
 
   public boolean canEditProperty(
       StaffPrincipal actor, long propertyId, Long manager, boolean manage, boolean importing) {
-    return canEdit(actor, "PROPERTY", propertyId, manager, manage, importing);
+    return canEdit(
+        actor, "PROPERTY", propertyId, manager, manage, importing, policy.assignedOnly());
+  }
+
+  public boolean canUndoActivation(
+      StaffPrincipal actor, long propertyId, Long manager, boolean managerFilled) {
+    return canEdit(actor, "PROPERTY", propertyId, manager, managerFilled, true, true);
   }
 
   private boolean canEdit(
@@ -49,7 +55,8 @@ public class WorkEditService {
       long targetId,
       Long manager,
       boolean manage,
-      boolean importing) {
+      boolean importing,
+      boolean assignedOnly) {
     return jdbc.sql(
             """
             SELECT EXISTS (
@@ -76,7 +83,7 @@ public class WorkEditService {
         .param("user", actor.userId())
         .param("type", type)
         .param("id", targetId)
-        .param("assignedOnly", policy.assignedOnly())
+        .param("assignedOnly", assignedOnly)
         .param("assigned", actor.membershipId().equals(manager))
         .param("unassigned", manager == null)
         .param("editOnly", !manage)

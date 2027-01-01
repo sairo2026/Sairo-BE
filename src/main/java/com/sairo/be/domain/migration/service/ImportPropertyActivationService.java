@@ -102,7 +102,11 @@ public class ImportPropertyActivationService {
     requireFinished(batch, true);
     var counts = repository.counts(office, batchId);
     long total = counts.active() + counts.drafts();
-    List<Row> rows = repository.list(office, principal.membershipId(), batchId, page);
+    Long owner = properties.approvedOwner(office);
+    boolean managerAvailable =
+        owner != null || properties.canManage(office, principal.membershipId());
+    List<Row> rows =
+        repository.list(office, principal.membershipId(), batchId, managerAvailable, page);
     boolean undoBlocked =
         !undoEnabled
             || writeRestriction.businessDataWriteBlocked(office)
@@ -113,7 +117,7 @@ public class ImportPropertyActivationService {
             : imported.referenced(
                 office, rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     return new Page(
-        properties.approvedOwner(office),
+        owner,
         counts.active(),
         counts.drafts(),
         page.page(),

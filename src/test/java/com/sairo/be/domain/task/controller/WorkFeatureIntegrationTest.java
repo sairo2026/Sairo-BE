@@ -125,17 +125,19 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
                 long record =
                     insertCustomer(owner.office().getId(), owner.membership().getId(), "담당 고객");
                 var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
-                return mockMvc
+                int answer =
+                    mockMvc
                         .perform(
                             jsonPatchAs(
                                 "/api/customers/" + record,
                                 "{\"memo\":\"기능 확인\"}",
                                 cookieOf(agent),
-                                1))
+                                customerVersion(record)))
                         .andReturn()
                         .getResponse()
-                        .getStatus()
-                    == 403;
+                        .getStatus();
+                assertThat(answer).isIn(200, 403);
+                return answer == 403;
               },
           "taskCreateRetry",
               (cookie, member, customer) -> {

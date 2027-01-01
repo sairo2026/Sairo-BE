@@ -204,7 +204,7 @@ class UnassignedEditIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 가져온_매물은_올린_직원이_담당이_아니어도_활성화하고_되돌리며_묶음과_버전_조건은_그대로다() throws Exception {
+  void 가져온_매물은_올린_직원이_담당이_아니어도_활성화하지만_되돌리기는_담당자와_공유받은_직원만_한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var uploader = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
@@ -225,22 +225,34 @@ class UnassignedEditIntegrationTest extends ImportIntegrationTestBase {
     assertThat(send(url, member, item(id, version + 1, "가상로 1"))).isEqualTo("VERSION_CONFLICT");
     assertThat(send(url, colleague, item(id, version, "가상로 1"))).isEqualTo("RESOURCE_NOT_FOUND");
     assertThat(send(url, member, item(id, version, "가상로 1"))).isEqualTo("ACTIVATED");
-    assertThat(page(url, member).get("undoable").booleanValue()).isTrue();
 
+    Cookie boss = cookieOf(owner);
     long activated = propertyVersion(id);
-    assertThat(send(url + "/undo", member, item(id, activated + 1, null)))
-        .isEqualTo("VERSION_CONFLICT");
+    String undo = url + "/undo";
+    assertThat(page(url, member).get("undoable").booleanValue()).isFalse();
+    assertThat(send(undo, member, item(id, activated, null))).isEqualTo("EDIT_NOT_ALLOWED");
     assertError(
-        mockMvc.perform(jsonPostAs(url + "/undo", body(item(id, activated, null)), colleague)),
+        mockMvc.perform(jsonPostAs(undo, body(item(id, activated, null)), colleague)),
         ErrorCode.RESOURCE_NOT_FOUND);
-    assertThat(send(url + "/undo", member, item(id, activated, null))).isEqualTo("RESTORED");
+    assertThat(propertyVersion(id)).isEqualTo(activated);
+    assertThat(page(url, boss).get("undoable").booleanValue()).isTrue();
+    assertThat(send(undo, boss, item(id, activated + 1, null))).isEqualTo("VERSION_CONFLICT");
+    share(
+            "/api/work/shares/PROPERTY/" + id,
+            boss,
+            List.of(),
+            List.of(uploader.membership().getId()))
+        .andExpect(status().isOk());
+    assertThat(page(url, member).get("undoable").booleanValue()).isTrue();
+    assertThat(send(undo, member, item(id, activated, null))).isEqualTo("RESTORED");
+
     assertThat(send(url, member, item(id, propertyVersion(id), "가상로 1"))).isEqualTo("ACTIVATED");
     mockMvc
         .perform(
             jsonPatchAs("/api/properties/" + id, "{\"memo\":\"확인\"}", member, propertyVersion(id)))
         .andExpect(status().isOk());
-    assertThat(send(url + "/undo", member, item(id, propertyVersion(id), null)))
-        .isEqualTo("FOLLOW_UP_EDIT");
+    assertThat(page(url, member).get("undoable").booleanValue()).isFalse();
+    assertThat(send(undo, member, item(id, propertyVersion(id), null))).isEqualTo("FOLLOW_UP_EDIT");
   }
 
   @Test
@@ -280,6 +292,65 @@ class UnassignedEditIntegrationTest extends ImportIntegrationTestBase {
       assertThat(send(url + "/undo", member, item(id, propertyVersion(id), null)))
           .isEqualTo("EDIT_NOT_ALLOWED");
     }
+  }
+
+  @Test
+  void 담당자가_없는_초안은_목록과_미리보기가_기본_담당자가_있는지를_같게_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + deputy.membership().getId(),
+                "{\"allowed\":true}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
+    long byAgent = readyPropertyBatch(cookieOf(agent), "N-1,직원초안,,,,,,");
+    executeBatch(cookieOf(agent), byAgent);
+    long byDeputy = readyPropertyBatch(cookieOf(deputy), "N-2,보조원초안,,,,,,");
+    executeBatch(cookieOf(deputy), byDeputy);
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = NULL, address = '시험로 ' || id"
+            + " WHERE office_id = ?",
+        owner.office().getId());
+    Cookie boss = cookieOf(owner);
+
+    assertSameReason(cookieOf(agent), byAgent, "READY");
+    assertSameReason(boss, byAgent, "READY");
+    assertSameReason(cookieOf(deputy), byDeputy, "READY");
+    jdbcTemplate.update(
+        "UPDATE office_membership SET status = 'SUSPENDED' WHERE id = ?",
+        owner.membership().getId());
+    assertSameReason(cookieOf(agent), byAgent, "READY");
+    assertSameReason(cookieOf(deputy), byDeputy, "MANAGER_UNAVAILABLE");
+  }
+
+  private void assertSameReason(Cookie cookie, long batch, String expected) throws Exception {
+    String url = "/api/import-batches/" + batch + "/property-activation";
+    JsonNode row = page(url, cookie);
+    assertThat(row.get("reason").asString()).isEqualTo(expected);
+    assertThat(row.path("managingMembershipId").isNumber()).isFalse();
+    String preview =
+        body(item(row.get("propertyId").longValue(), row.get("version").longValue(), null))
+            .replace("\"confirm\":true", "\"confirm\":false");
+    mockMvc
+        .perform(jsonPostAs(url, preview, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value(expected));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/bulk-jobs/preview",
+                "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":{\"type\":\"IMPORT_BATCH\","
+                    + "\"batchId\":"
+                    + batch
+                    + "}}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.breakdown.length()").value(1))
+        .andExpect(jsonPath("$.breakdown[0].reason").value(expected));
   }
 
   @Test

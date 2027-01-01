@@ -930,12 +930,21 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
                 mockMvc
                     .perform(authedGet(url, cookie))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.items[0].reason").value("MANAGER_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.items[0].reason").value("READY"))
                     .andExpect(jsonPath("$.items[0].managingMembershipId").doesNotExist())
                     .andReturn())
             .get("items")
             .get(0);
     long id = row.get("propertyId").longValue();
+    String preview =
+        """
+        {"confirm":false,"items":[{"propertyId":%d,"version":%d}]}
+        """
+            .formatted(id, row.get("version").longValue());
+    mockMvc
+        .perform(jsonPostAs(url, preview, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("READY"));
     String apply =
         """
         {"confirm":true,"items":[{"propertyId":%d,"version":%d}]}

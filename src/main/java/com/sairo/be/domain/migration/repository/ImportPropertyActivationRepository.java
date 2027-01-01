@@ -71,14 +71,17 @@ public class ImportPropertyActivationRepository {
         .single();
   }
 
-  public List<Row> list(long office, long member, long batch, PageQuery page) {
+  public List<Row> list(
+      long office, long member, long batch, boolean managerAvailable, PageQuery page) {
     return jdbc.sql(
             """
             SELECT p.id, p.version, p.name, p.address, p.managing_membership_id, p.registration_stage,
                    CASE WHEN p.registration_stage = 'ACTIVE' THEN NULL
                         WHEN NOT %1$s THEN 'MANAGER_UNAVAILABLE'
+                        WHEN p.managing_membership_id IS NULL AND NOT :managerAvailable
+                          THEN 'MANAGER_UNAVAILABLE'
                         WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
-                        WHEN NOT EXISTS (SELECT 1 FROM office_membership m JOIN app_user u ON u.id = m.user_id
+                        WHEN p.managing_membership_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM office_membership m JOIN app_user u ON u.id = m.user_id
                             WHERE m.office_id = p.office_id AND m.id = p.managing_membership_id
                               AND m.status = 'APPROVED' AND m.role IN ('OWNER','AGENT')
                               AND u.account_status = 'ACTIVE') THEN 'MANAGER_UNAVAILABLE'
@@ -90,7 +93,7 @@ public class ImportPropertyActivationRepository {
             """
                     .formatted(
                         PropertyEditorSql.editable("true", "true"),
-                        PropertyEditorSql.editable(
+                        PropertyEditorSql.editableByAssigned(
                             "NOT (l.saved_values->'activation'->'fields'"
                                 + " @> CAST('[\"managingMembershipId\"]' AS jsonb))",
                             "true"))
@@ -99,6 +102,7 @@ public class ImportPropertyActivationRepository {
         .param("office", office)
         .param("member", member)
         .param("assignedOnly", editPolicy.assignedOnly())
+        .param("managerAvailable", managerAvailable)
         .param("batch", batch)
         .param("size", page.size())
         .param("offset", (long) page.page() * page.size())

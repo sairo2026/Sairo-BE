@@ -385,6 +385,17 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
           .andExpect(status().isOk())
           .andExpect(jsonPath("$.assignedEditOnly").value(assignedEditOnly()));
     }
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "담당 고객");
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/customers/" + customer,
+                "{\"memo\":\"기능 확인\"}",
+                cookieOf(agent),
+                customerVersion(customer)))
+        .andExpect(status().is(assignedEditOnly() ? 403 : 200));
   }
 
   private enum Actor {
