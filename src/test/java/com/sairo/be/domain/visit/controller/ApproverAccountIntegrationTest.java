@@ -403,8 +403,71 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
     assertThat(conditionCount(f.approvalId())).isEqualTo(before);
   }
 
+  @Test
+  void 일괄_저장은_겹친_항목만_실패로_알리고_다시_보내면_남은_항목만_저장한다() throws Exception {
+    RequestFixture f = requestFixture();
+    long second = otherPropertyApproval(f, null);
+    Cookie cookie = claim(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                portalApproval(second) + "/link-decision", "{\"decision\":\"ACCEPT\"}", cookie))
+        .andExpect(status().isOk());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    probe
+        .holding(
+            () -> probe.lockRow("property_access_approval", second),
+            () -> applyBulk(cookie, bulkCondition(), f.approvalId(), second))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.appliedCount").value(1))
+        .andExpect(jsonPath("$.failedCount").value(1))
+        .andExpect(jsonPath("$.items[0].result").value("APPLIED"))
+        .andExpect(jsonPath("$.items[0].versionNo").value(2))
+        .andExpect(jsonPath("$.items[1].result").value("FAILED"))
+        .andExpect(jsonPath("$.items[1].failureCode").value("TEMPORARY_CONFLICT"));
+    assertThat(
+            count(
+                "SELECT count(*) FROM approver_condition_bulk_batch WHERE applied_count = 1 AND"
+                    + " failed_count = 1 AND completed_at IS NOT NULL"))
+        .isEqualTo(1);
+    long saved = activeConditionId(f.approvalId());
+
+    applyBulk(cookie, bulkCondition(), f.approvalId(), second)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.appliedCount").value(2))
+        .andExpect(jsonPath("$.items[0].conditionId").value(saved))
+        .andExpect(jsonPath("$.items[0].versionNo").value(2))
+        .andExpect(jsonPath("$.items[1].versionNo").value(1));
+    assertThat(conditionCount(f.approvalId())).isEqualTo(2);
+
+    applyBulk(cookie, bulkCondition(earlyWindows()), f.approvalId(), second)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].versionNo").value(3))
+        .andExpect(jsonPath("$.items[1].versionNo").value(2));
+  }
+
   private long conditionCount(long approvalId) {
     return count("SELECT count(*) FROM visit_approver_condition WHERE approval_id = ?", approvalId);
+  }
+
+  private ResultActions applyBulk(Cookie cookie, String condition, long... approvals)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            PORTAL + "/condition-bulk",
+            "{\"approvalIds\":"
+                + LongStream.of(approvals)
+                    .mapToObj(String::valueOf)
+                    .collect(Collectors.joining(",", "[", "]"))
+                + ",\"condition\":"
+                + condition
+                + ",\"acknowledgedNoticeVersion\":\""
+                + NOTICE_VERSION
+                + "\","
+                + CONSENT_FIELD
+                + "}",
+            cookie));
   }
 
   private String bulkCondition() {
