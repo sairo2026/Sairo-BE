@@ -390,6 +390,11 @@ public class BillingChargeService {
       log.warn("보류한 결제가 있어 승인 요청을 보내지 않습니다. invoiceId={} reason=held_order", invoiceId);
       return FinalCheck.refused(ErrorCode.PAYMENT_VERIFYING);
     }
+    if (heldOrders.anotherInquiryUnfinished(subscriptionId, attempt.getPgOrderId())) {
+      log.warn(
+          "다른 주문의 조회가 끝나지 않아 승인 요청을 보내지 않습니다. invoiceId={} reason=inquiry_unfinished", invoiceId);
+      return FinalCheck.refused(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
     Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
     if (subscription.getStatus() == SubscriptionStatus.SUSPENDED
         || !Objects.equals(endedAt(subscription), prepared.before().endedAt())) {
@@ -751,17 +756,7 @@ public class BillingChargeService {
 
   public void reconcileHeldOrders() {
     for (HeldChargeOrders.Order order : heldOrders.all()) {
-      checkingOne(
-          order,
-          () ->
-              reconcile(
-                  order.invoiceId(),
-                  new InFlight(
-                      order.attemptId(),
-                      order.orderId(),
-                      order.attemptedAt(),
-                      order.provenance(),
-                      order.amount())));
+      checkingOne(order, () -> reconcile(order.invoiceId(), inFlight(order)));
     }
     for (HeldChargeOrders.Order order :
         heldOrders.releasedSince(clock.instant().minus(RELEASED_ORDER_RECHECK))) {
@@ -783,7 +778,7 @@ public class BillingChargeService {
     Instant askedAt = clock.instant();
     boolean sendingDone =
         Boolean.TRUE.equals(transactionTemplate.execute(status -> senderFinished(invoiceId)));
-    HeldChargeOrders.Inquiry inquiry = heldOrders.inquiryStarted(order.orderId());
+    HeldChargeOrders.Inquiry inquiry = startInquiry(invoiceId, order.orderId());
     PaymentResult result = inquire(order.orderId(), order.provenance(), order.expectedAmount());
     if (result.status() != PaymentStatus.SUCCEEDED) {
       ChargeOutcome closed = null;
@@ -801,7 +796,7 @@ public class BillingChargeService {
                 status -> {
                   if (cancelled) {
                     lockSubscriptionOf(invoiceId);
-                    heldOrders.inquiryFinished(inquiry, result);
+                    finishCancelled(inquiry, cancellation);
                   }
                   return cancellation.amountLeft() > 0
                       ? keepForApprovalLeft(invoiceId, order.attemptId(), cancellation.amountLeft())
@@ -828,6 +823,24 @@ public class BillingChargeService {
                       heldOrders.inquiryFinished(inquiry, result);
                       return outcome;
                     })));
+  }
+
+  private HeldChargeOrders.Inquiry startInquiry(Long invoiceId, String orderId) {
+    return transactionTemplate.execute(
+        status -> {
+          queryRepository
+              .findInvoiceSubscriptionId(invoiceId)
+              .ifPresent(id -> advisoryLock.lockForTransaction("billing:subscription:" + id));
+          return heldOrders.inquiryStarted(orderId);
+        });
+  }
+
+  private void finishCancelled(HeldChargeOrders.Inquiry inquiry, Cancellation cancellation) {
+    if (cancellation.inFull()) {
+      heldOrders.inquiryFinishedWithEarlier(inquiry);
+    } else {
+      heldOrders.inquiryFinished(inquiry);
+    }
   }
 
   private boolean confirmsNoOrder(Instant attemptedAt, PgProvenance provenance, Instant askedAt) {
@@ -875,30 +888,51 @@ public class BillingChargeService {
 
   private void holdPartlyCancelled(
       Long invoiceId, InFlight order, HeldChargeOrders.Inquiry inquiry, PaymentResult found) {
-    transactionTemplate.executeWithoutResult(
-        status -> {
-          keepForApprovalLeft(invoiceId, order.attemptId(), null);
-          heldOrders.inquiryFinished(inquiry, found);
-        });
+    Optional<HeldChargeOrders.OpenApproval> kept =
+        transactionTemplate.execute(
+            status -> {
+              keepForApprovalLeft(invoiceId, order.attemptId(), null);
+              heldOrders.inquiryFinished(inquiry, found);
+              return heldOrders.latestOpenApproval(order.orderId());
+            });
     long amountLeft = cancellationOf(order, found.failureCode()).amountLeft();
-    if (amountLeft > 0) {
+    if (amountLeft > 0 && kept.isPresent()) {
       transactionTemplate.executeWithoutResult(
-          status -> keepForApprovalLeft(invoiceId, order.attemptId(), amountLeft));
+          status -> {
+            lockSubscriptionOf(invoiceId);
+            if (heldOrders.latestOpenApproval(order.orderId()).equals(kept)) {
+              keepForApprovalLeft(invoiceId, order.attemptId(), amountLeft);
+            }
+          });
     }
   }
 
   private void holdPartlyCancelled(
       HeldChargeOrders.Order order, HeldChargeOrders.Inquiry inquiry, PaymentResult found) {
-    holdPartlyCancelled(
-        order.invoiceId(),
-        new InFlight(
-            order.attemptId(),
-            order.orderId(),
-            order.attemptedAt(),
-            order.provenance(),
-            order.amount()),
-        inquiry,
-        found);
+    holdPartlyCancelled(order.invoiceId(), inFlight(order), inquiry, found);
+  }
+
+  private Cancellation settleCancelled(
+      HeldChargeOrders.Order order, HeldChargeOrders.Inquiry inquiry) {
+    Cancellation cancellation = cancellationOf(inFlight(order), "CANCELED");
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          lockSubscriptionOf(order.invoiceId());
+          finishCancelled(inquiry, cancellation);
+          if (cancellation.amountLeft() > 0) {
+            keepForApprovalLeft(order.invoiceId(), order.attemptId(), cancellation.amountLeft());
+          }
+        });
+    return cancellation;
+  }
+
+  private static InFlight inFlight(HeldChargeOrders.Order order) {
+    return new InFlight(
+        order.attemptId(),
+        order.orderId(),
+        order.attemptedAt(),
+        order.provenance(),
+        order.amount());
   }
 
   private ChargeOutcome keepForApprovalLeft(Long invoiceId, Long attemptId, Long amountLeft) {
@@ -1134,7 +1168,7 @@ public class BillingChargeService {
     boolean sendingDone =
         Boolean.TRUE.equals(
             transactionTemplate.execute(status -> noOtherSender(order, heldForSending)));
-    HeldChargeOrders.Inquiry inquiry = heldOrders.inquiryStarted(order.orderId());
+    HeldChargeOrders.Inquiry inquiry = startInquiry(order.invoiceId(), order.orderId());
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
       log.error("승인 없이 닫은 주문의 승인을 찾아 새 결제를 막습니다. invoiceId={}", order.invoiceId());
@@ -1148,6 +1182,11 @@ public class BillingChargeService {
     } else if (PaymentGateway.PARTIAL_CANCELED.equals(found.failureCode())) {
       log.error("승인 없이 닫은 주문이 일부만 취소돼 새 결제를 막습니다. invoiceId={}", order.invoiceId());
       holdPartlyCancelled(order, inquiry, found);
+    } else if ("CANCELED".equals(found.failureCode())) {
+      if (settleCancelled(order, inquiry).amountLeft() > 0) {
+        log.error("승인 없이 닫은 주문에 승인액이 남아 있어 새 결제를 막습니다. invoiceId={}", order.invoiceId());
+        return PaymentStatus.VERIFYING;
+      }
     } else {
       heldOrders.inquiryFinished(inquiry, found);
       if (sendingDone
@@ -1215,7 +1254,7 @@ public class BillingChargeService {
     if (!isFromCurrentSource(paymentGatewayRouter, order.provenance())) {
       throw notReleasable("SOURCE_CHANGED", "결제를 보낸 상점이나 자격 증명이 지금 설정과 다릅니다. 보낸 상점에서 확인해야 합니다.");
     }
-    HeldChargeOrders.Inquiry inquiry = heldOrders.inquiryStarted(order.orderId());
+    HeldChargeOrders.Inquiry inquiry = startInquiry(order.invoiceId(), order.orderId());
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
       recordApproval(order, inquiry, found);
@@ -1223,6 +1262,10 @@ public class BillingChargeService {
     }
     if (PaymentGateway.PARTIAL_CANCELED.equals(found.failureCode())) {
       holdPartlyCancelled(order, inquiry, found);
+    } else if ("CANCELED".equals(found.failureCode())) {
+      if (settleCancelled(order, inquiry).amountLeft() > 0) {
+        throw notReleasable("APPROVAL_FOUND", "결제대행사에 승인 기록이 있습니다.");
+      }
     } else {
       heldOrders.inquiryFinished(inquiry, found);
     }

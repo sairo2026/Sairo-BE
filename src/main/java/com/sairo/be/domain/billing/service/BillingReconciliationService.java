@@ -620,7 +620,12 @@ public class BillingReconciliationService {
     if ("SUCCESS".equals(charge.result())) {
       return lookup(charge.orderId(), charge.provenance());
     }
-    HeldChargeOrders.Inquiry inquiry = heldOrders.inquiryStarted(charge.orderId());
+    HeldChargeOrders.Inquiry inquiry =
+        transactionTemplate.execute(
+            status -> {
+              lockSubscriptions(List.of(charge.invoiceId()));
+              return heldOrders.inquiryStarted(charge.orderId());
+            });
     TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance());
     boolean approved = snapshot.status() == PaymentStatus.SUCCEEDED;
     if (approved || approvalListed) {

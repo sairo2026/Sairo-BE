@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -65,11 +66,13 @@ public class HeldChargeOrders {
   private static final String RECONCILIATION_PAGE = " 이동 /ops/billing/reconciliation?businessDate=";
   private static final String INQUIRY_JOB = "billing-charge-inquiry";
   private static final String INQUIRY_KEY = "charge-inquiry:";
-  private static final Set<String> SETTLED_AT_PG = Set.of("CANCELED", "ABORTED", "EXPIRED");
+  private static final Set<String> SETTLED_AT_PG = Set.of("ABORTED", "EXPIRED");
 
   private final JdbcClient jdbcClient;
 
   public record Inquiry(long id, String orderId) {}
+
+  public record OpenApproval(long id, Long amount) {}
 
   public record Order(
       long attemptId,
@@ -254,24 +257,28 @@ public class HeldChargeOrders {
         || (found.status() == PaymentStatus.FAILED
             && found.failureCode() != null
             && SETTLED_AT_PG.contains(found.failureCode()))) {
-      inquiryFinished(inquiry);
-      logForgotten(
-          inquiry,
-          jdbcClient
-              .sql(
-                  """
-                  DELETE FROM system_job_run
-                   WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
-                  RETURNING started_at
-                  """)
-              .param("job", INQUIRY_JOB)
-              .param("id", inquiry.id())
-              .param("order", INQUIRY_KEY + inquiry.orderId() + ":")
-              .query((row, n) -> row.getTimestamp("started_at").toInstant())
-              .list());
+      inquiryFinishedWithEarlier(inquiry);
       return;
     }
     inquiryFinished(inquiry);
+  }
+
+  public void inquiryFinishedWithEarlier(Inquiry inquiry) {
+    inquiryFinished(inquiry);
+    logForgotten(
+        inquiry,
+        jdbcClient
+            .sql(
+                """
+                DELETE FROM system_job_run
+                 WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
+                RETURNING started_at
+                """)
+            .param("job", INQUIRY_JOB)
+            .param("id", inquiry.id())
+            .param("order", INQUIRY_KEY + inquiry.orderId() + ":")
+            .query((row, n) -> row.getTimestamp("started_at").toInstant())
+            .list());
   }
 
   public List<Instant> forgetStoppedInquiries(Inquiry later) {
@@ -315,6 +322,31 @@ public class HeldChargeOrders {
             """)
         .param("job", INQUIRY_JOB)
         .param("order", INQUIRY_KEY + orderId + ":")
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean anotherInquiryUnfinished(long subscriptionId, String sendingOrderId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_charge_attempt a
+                  JOIN billing_invoice i ON i.id = a.invoice_id
+                  JOIN system_job_run r
+                    ON r.job_name = :job
+                   AND starts_with(r.idempotency_key, :prefix || a.pg_order_id || ':')
+                 WHERE i.subscription_id = :subscription AND a.pg_order_id <> :sending
+                   AND a.result <> 'SUCCESS'
+                   AND (r.started_at >= now() - interval '1 hour'
+                        OR EXISTS (SELECT 1 FROM system_job_run daily
+                                    WHERE daily.job_name = 'billing-reconciliation'
+                                      AND daily.status = 'RUNNING')))
+            """)
+        .param("job", INQUIRY_JOB)
+        .param("prefix", INQUIRY_KEY)
+        .param("subscription", subscriptionId)
+        .param("sending", sendingOrderId)
         .query(Boolean.class)
         .single();
   }
@@ -383,21 +415,24 @@ public class HeldChargeOrders {
   }
 
   private boolean openApprovalShowsAnotherAmount(String orderId, long amount) {
+    return latestOpenApproval(orderId)
+        .filter(latest -> !Objects.equals(latest.amount(), amount))
+        .isPresent();
+  }
+
+  public Optional<OpenApproval> latestOpenApproval(String orderId) {
     return jdbcClient
         .sql(
             """
-            SELECT EXISTS (
-                SELECT 1 FROM (
-                    SELECT pg_amount FROM billing_reconciliation_entry
-                     WHERE pg_order_id = :order AND refund_request_id IS NULL
-                       AND status = 'PG_ONLY' AND resolved_at IS NULL
-                     ORDER BY id DESC LIMIT 1) latest
-                 WHERE latest.pg_amount IS DISTINCT FROM :amount)
+            SELECT id, pg_amount FROM billing_reconciliation_entry
+             WHERE pg_order_id = :order AND refund_request_id IS NULL
+               AND status = 'PG_ONLY' AND resolved_at IS NULL
+             ORDER BY id DESC LIMIT 1
             """)
         .param("order", orderId)
-        .param("amount", amount)
-        .query(Boolean.class)
-        .single();
+        .query(
+            (row, n) -> new OpenApproval(row.getLong("id"), row.getObject("pg_amount", Long.class)))
+        .optional();
   }
 
   public boolean hasOpenApproval(String orderId) {
