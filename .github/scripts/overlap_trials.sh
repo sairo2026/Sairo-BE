@@ -6,6 +6,9 @@ BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
 
+if [[ "${ENFORCE_OVERLAP_SLO:-false}" == true ]]; then
+  MODE="${PERF_MODE:-}" bash "$HEAD_DIR/.github/scripts/check_release_inputs.sh" || exit 1
+fi
 # The control and the candidate must run the same application for an index-only comparison.
 contract_only="${PERF_CONTRACT_ONLY:-false}"
 fixture=false
@@ -207,7 +210,7 @@ if [[ "$PERF_ENFORCE" == true || "$fixture" == true ]]; then
   fi
 fi
 if [[ "$PERF_ENFORCE" == "true" ]]; then
-  printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
+  printf 'Mode: release SLO verification. Any failed candidate trial fails the run. A failed control trial is reported separately.\n' >> "$GITHUB_STEP_SUMMARY"
 else
   printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -217,6 +220,12 @@ export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 1
 git worktree add --detach "$BASE_DIR" HEAD || exit 1
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+base_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$BASE_SHA:src/main")" || exit 1
+head_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$HEAD_SHA:src/main")" || exit 1
+if [[ "$PERF_ENFORCE" == true && "$base_tree" == "$head_tree" ]]; then
+  echo '정식 판정의 비교 대상은 후보와 src/main이 달라야 한다.' >&2
+  exit 1
+fi
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf \
   && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java) || exit 1
@@ -523,11 +532,14 @@ if (( cpu_cap > 0 )); then
     } >> "$PUBLISH/environment.txt"
   fi
 fi
+source "$HEAD_DIR/.github/scripts/settle_trial.sh"
+printf 'enforce=%s\norder=%s\n' "$PERF_ENFORCE" "$TRIAL_ORDER" > "$PUBLISH/trial-plan.txt" || exit 1
 status=0
 probe_new_migrations || status=1
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
+  trial_status=0
   tweak=""
   case "$variant" in
     e) tweak="fastupdate = off" ;;
@@ -535,6 +547,12 @@ for variant in "${ORDER[@]}"; do
     g) tweak="gin_pending_list_limit = 64" ;;
   esac
   export PERF_IMPORT_DELAY_MS=3000
+  control=false
+  unset PERF_IMPORT_WAIT_SECONDS
+  if release_control "$variant" "$PERF_ENFORCE" "$base_tree" "$head_tree"; then
+    control=true
+    export PERF_IMPORT_WAIT_SECONDS=600
+  fi
   if [[ "$variant" == "w" || "$variant" == "x" ]]; then
     export PERF_IMPORT_DELAY_MS=30000
   fi
@@ -550,7 +568,7 @@ for variant in "${ORDER[@]}"; do
     export PERF_IMPORT_RECORDER=true
   fi
   result="$PUBLISH/${index}-${variant}"
-  mkdir -p "$result"
+  mkdir "$result" || exit 1
   printf '%s\n' "$sha" > "$result/sha.txt"
   unset PERF_EXPECTED_INDEXES
   if [[ "$variant" =~ ^[st]$ ]]; then
@@ -705,7 +723,7 @@ SQL
     if ! awk -F, 'NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ { invalid=1 }
                   END { exit !(NR >= 2 && !invalid) }' "$result/gin-pending.csv"; then
       echo 'Missing or malformed GIN pending-list samples.' >&2
-      status=1
+      trial_status=1
     fi
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
@@ -728,7 +746,7 @@ SQL
     if (!seen[" before "] || !seen[" overlap "] || !seen[" after "]) {
       print "반입 전·중·후 구간 표본이 부족합니다."
     }
-  }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
+  }' "$result/summary.md" > "$result/phase-misses.txt" || trial_status=1
   # The phase table does not include the legacy routes, cursor probes or all first requests.
   # A diagnostic JVM can return zero even when one of those scenarios exceeded its limit.
   if ! awk '
@@ -740,12 +758,12 @@ SQL
   fi
   if [[ -s "$result/phase-misses.txt" ]]; then
     cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
-    status=1
+    trial_status=1
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     # Collect physical sizes and cumulative access counters after the requests finish.
     # The snapshot includes fixture setup, so it is not a per-request latency measurement.
-    psql -X --csv -v ON_ERROR_STOP=1 -d "sairo_trial_$index" > "$result/read-index-usage.csv" <<'SQL' || status=1
+    psql -X --csv -v ON_ERROR_STOP=1 -d "sairo_trial_$index" > "$result/read-index-usage.csv" <<'SQL' || trial_status=1
 SELECT i.relname, i.indexrelname, i.idx_scan, i.idx_tup_read, i.idx_tup_fetch,
        io.idx_blks_read, io.idx_blks_hit, pg_relation_size(i.indexrelid) AS bytes
 FROM pg_stat_user_indexes i JOIN pg_statio_user_indexes io USING (indexrelid)
@@ -753,7 +771,7 @@ WHERE i.schemaname = 'public' AND i.relname IN (
   'customer', 'contract', 'property', 'property_owner_occupant', 'visit_coordination')
 ORDER BY i.relname, i.indexrelname;
 SQL
-    psql -X --csv -v ON_ERROR_STOP=1 -d "sairo_trial_$index" > "$result/read-table-usage.csv" <<'SQL' || status=1
+    psql -X --csv -v ON_ERROR_STOP=1 -d "sairo_trial_$index" > "$result/read-table-usage.csv" <<'SQL' || trial_status=1
 SELECT t.relname, t.n_tup_ins, t.n_tup_upd, t.n_tup_hot_upd, t.n_tup_del,
        io.heap_blks_read, io.heap_blks_hit, pg_table_size(t.relid) AS table_bytes,
        pg_indexes_size(t.relid) AS index_bytes
@@ -762,18 +780,18 @@ WHERE t.schemaname = 'public' AND t.relname IN (
   'customer', 'contract', 'property', 'property_owner_occupant', 'visit_coordination')
 ORDER BY t.relname;
 SQL
-    [[ $(wc -l < "$result/read-table-usage.csv") == 6 ]] || status=1
+    [[ $(wc -l < "$result/read-table-usage.csv") == 6 ]] || trial_status=1
     if [[ "$fixture" == true && "$variant" == t ]]; then
       expected_names="$(LC_ALL=C comm -13 <(cut -d'|' -f1 "$PUBLISH/indexes-base.txt" | LC_ALL=C sort) \
-        <(cut -d'|' -f1 "$PUBLISH/indexes-fixture.txt" | LC_ALL=C sort) | LC_ALL=C sort)" || status=1
+        <(cut -d'|' -f1 "$PUBLISH/indexes-fixture.txt" | LC_ALL=C sort) | LC_ALL=C sort)" || trial_status=1
       while IFS= read -r name; do
-        grep -Fq ",$name," "$result/read-index-usage.csv" || status=1
+        grep -Fq ",$name," "$result/read-index-usage.csv" || trial_status=1
       done <<< "$expected_names"
     fi
-    docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || status=1
+    docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || trial_status=1
     if [[ "$fixture" == true ]]; then
       python3 "$HEAD_DIR/.github/scripts/contract_first.py" "$result" "$variant" \
-        > "$result/contract-first.csv" || status=1
+        > "$result/contract-first.csv" || trial_status=1
     fi
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
       python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true
@@ -782,11 +800,16 @@ SQL
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
   if [[ "$fixture" == true || "$native_diagnostic" == true || "$PERF_ENFORCE" == true ]]; then
-    python3 "$HEAD_DIR/.github/scripts/check_overlap_scope.py" "$result" || status=1
+    python3 "$HEAD_DIR/.github/scripts/check_overlap_scope.py" "$result" || trial_status=1
   fi
   if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
-    status=1
+    trial_status=1
   fi
+  complete=true
+  if [[ "$PERF_ENFORCE" == true ]]; then
+    python3 "$HEAD_DIR/.github/scripts/check_trial_complete.py" "$result" || complete=false
+  fi
+  settle_trial "$index-$variant" "$sha" "$control" "$complete" "$trial_status" || status=1
 done
 
 set_disk 0 0 "rbps=max wbps=max riops=max wiops=max" || status=1
@@ -855,5 +878,5 @@ if (( fingerprint_status )); then
 fi
 
 python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || status=1
-cat "$PUBLISH/compare.md" >> "$GITHUB_STEP_SUMMARY" || true
+cat "$PUBLISH/compare.md" "$PUBLISH/verdicts.txt" >> "$GITHUB_STEP_SUMMARY" || true
 exit "$status"

@@ -110,7 +110,7 @@ permissions:
 
 jobs:
   measure:
-    if: ${{ !inputs.overlap_compare && inputs.mode != 'distinct-same-read-26' && inputs.mode != 'contract-count-26' }}
+    if: ${{ !inputs.enforce_overlap_slo && !inputs.overlap_compare && inputs.mode != 'distinct-same-read-26' && inputs.mode != 'contract-count-26' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
 
@@ -239,7 +239,7 @@ jobs:
           if-no-files-found: warn
 
   overlap:
-    if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
+    if: ${{ inputs.enforce_overlap_slo || inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
 
@@ -255,6 +255,7 @@ jobs:
           --health-retries 12
 
     env:
+      PERF_MODE: ${{ inputs.mode }}
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
@@ -289,6 +290,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Reject a release verdict without a separate base
+        run: MODE="$PERF_MODE" bash .github/scripts/check_release_inputs.sh
 
       - name: Stop a diagnostic early on a CPU that is not requested
         if: ${{ !inputs.enforce_overlap_slo }}
