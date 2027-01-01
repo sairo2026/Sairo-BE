@@ -2,16 +2,16 @@ package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.global.error.BusinessException;
 import java.time.Duration;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -21,116 +21,90 @@ import org.springframework.stereotype.Component;
 @Component
 public class AuthBackgroundTasks implements SmartLifecycle {
 
-  public static final int CAPACITY = 202;
-  static final int THREADS = 5;
+  public static final int CAPACITY = 5;
+  static final Duration TASK_LIMIT = Duration.ofSeconds(25);
+  static final int DATABASE_LIMIT_SECONDS = 5;
+  static final Duration STOP_WAIT = Duration.ofSeconds(48);
   static final long RETRY_AFTER_SECONDS = 30;
-  private static final int ROOM_AFTER_EXHAUSTION = 20;
+  private static final int ROOM_AFTER_EXHAUSTION = 2;
   private static final Duration EXHAUSTED_AFTER = Duration.ofSeconds(30);
-  private static final Duration STOP_WAIT = Duration.ofSeconds(20);
-  private static final int STOP_BEFORE_REDIS = 1;
 
   private final boolean async;
+  private final Duration taskLimit;
   private final Duration stopWait;
   private final Duration exhaustedAfter;
-  private volatile Workers workers;
+  private final Semaphore slots = new Semaphore(CAPACITY);
+  private final Set<Thread> running = new HashSet<>();
+  private volatile boolean stopping;
+  private Long fullSince;
 
   @Autowired
   public AuthBackgroundTasks(@Value("${sairo.auth.background-dispatch:async}") String mode) {
-    this(mode, STOP_WAIT, EXHAUSTED_AFTER);
+    this(mode, TASK_LIMIT, STOP_WAIT, EXHAUSTED_AFTER);
   }
 
-  AuthBackgroundTasks(String mode, Duration stopWait, Duration exhaustedAfter) {
+  AuthBackgroundTasks(String mode, Duration taskLimit, Duration stopWait, Duration exhaustedAfter) {
     this.async = !"sync".equals(mode);
+    this.taskLimit = taskLimit;
     this.stopWait = stopWait;
     this.exhaustedAfter = exhaustedAfter;
-    this.workers = new Workers();
   }
 
   public Slot reserve() {
-    Workers current = workers;
-    if (!current.slots.tryAcquire()) {
-      current.refuse();
+    if (!slots.tryAcquire()) {
+      refuse();
       throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
     }
-    if (current.stopping) {
-      current.slots.release();
+    if (stopping) {
+      slots.release();
       throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
     }
-    return new Slot(current);
+    return new Slot();
   }
 
-  private final class Workers {
-
-    private final Semaphore slots = new Semaphore(CAPACITY);
-    private final ThreadPoolExecutor pool =
-        new ThreadPoolExecutor(
-            THREADS,
-            THREADS,
-            0,
-            TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(),
-            runnable -> {
-              Thread thread = new Thread(runnable, "auth-background");
-              thread.setDaemon(true);
-              return thread;
-            });
-    private volatile boolean stopping;
-    private Long fullSince;
-
-    private synchronized void refuse() {
-      log.warn("AUTH_BACKGROUND_FULL capacity={} stopping={}", CAPACITY, stopping);
-      long now = System.nanoTime();
-      if (stopping || fullSince == null) {
-        fullSince = now;
-      } else if (now - fullSince >= exhaustedAfter.toNanos()) {
-        log.error("AUTH_BACKGROUND_EXHAUSTED capacity={} threads={}", CAPACITY, THREADS);
-        fullSince = now;
-      }
+  private synchronized void refuse() {
+    log.warn("AUTH_BACKGROUND_FULL capacity={} stopping={}", CAPACITY, stopping);
+    long now = System.nanoTime();
+    if (stopping || fullSince == null) {
+      fullSince = now;
+    } else if (now - fullSince >= exhaustedAfter.toNanos()) {
+      log.error("AUTH_BACKGROUND_EXHAUSTED capacity={}", CAPACITY);
+      fullSince = now;
     }
+  }
 
-    private synchronized void release() {
-      slots.release();
-      if (slots.availablePermits() >= ROOM_AFTER_EXHAUSTION) {
-        fullSince = null;
-      }
-    }
-
-    private void drop() {
-      int running = pool.getActiveCount();
-      int waiting = pool.shutdownNow().size();
-      slots.release(waiting);
-      log.error("AUTH_BACKGROUND_DROPPED waiting={} running={}", waiting, running);
+  private synchronized void release() {
+    slots.release();
+    if (slots.availablePermits() >= ROOM_AFTER_EXHAUSTION) {
+      fullSince = null;
     }
   }
 
   public final class Slot implements AutoCloseable {
 
-    private final Workers owner;
     private final AtomicBoolean returned = new AtomicBoolean();
     private boolean handedOver;
 
-    private Slot(Workers owner) {
-      this.owner = owner;
-    }
+    private Slot() {}
 
     public void run(String name, Runnable task) {
       if (!async) {
         runGuarded(name, task);
         return;
       }
+      Thread worker =
+          Thread.ofPlatform().daemon().name("auth-background").unstarted(() -> work(name, task));
+      begin(worker);
+      handedOver = true;
+      CompletableFuture.delayedExecutor(taskLimit.toMillis(), TimeUnit.MILLISECONDS, Runnable::run)
+          .execute(() -> cut(name, worker));
+    }
+
+    private void work(String name, Runnable task) {
       try {
-        owner.pool.execute(
-            () -> {
-              try {
-                runGuarded(name, task);
-              } finally {
-                giveBack();
-              }
-            });
-        handedOver = true;
-      } catch (RejectedExecutionException e) {
-        log.warn("AUTH_BACKGROUND_REJECTED task={}", name);
-        throw BusinessException.rateLimited(AuthRateLimits.RESEND_INTERVAL.toSeconds());
+        runGuarded(name, task);
+      } finally {
+        finish(Thread.currentThread(), this);
       }
     }
 
@@ -143,8 +117,37 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
     private void giveBack() {
       if (returned.compareAndSet(false, true)) {
-        owner.release();
+        release();
       }
+    }
+  }
+
+  private synchronized void begin(Thread worker) {
+    if (stopping) {
+      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+    }
+    running.add(worker);
+    boolean started = false;
+    try {
+      worker.start();
+      started = true;
+    } finally {
+      if (!started) {
+        running.remove(worker);
+      }
+    }
+  }
+
+  private synchronized void finish(Thread worker, Slot slot) {
+    slot.giveBack();
+    running.remove(worker);
+    notifyAll();
+  }
+
+  private synchronized void cut(String name, Thread worker) {
+    if (running.contains(worker)) {
+      log.error("AUTH_BACKGROUND_TIMEOUT task={} seconds={}", name, taskLimit.toSeconds());
+      worker.interrupt();
     }
   }
 
@@ -158,49 +161,50 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
   @Override
   public synchronized void start() {
-    if (isRunning()) {
-      return;
-    }
-    if (!terminated(workers.pool)) {
-      throw new IllegalStateException("앞서 멈춘 인증 발송이 아직 끝나지 않아 다시 시작할 수 없습니다.");
-    }
-    workers = new Workers();
+    stopping = false;
   }
 
-  private boolean terminated(ExecutorService pool) {
-    try {
-      return pool.awaitTermination(stopWait.toMillis(), TimeUnit.MILLISECONDS);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return false;
-    }
+  @Override
+  public void stop(Runnable callback) {
+    stopping = true;
+    Thread.ofPlatform()
+        .name("auth-background-stop")
+        .start(
+            () -> {
+              try {
+                stop();
+              } finally {
+                callback.run();
+              }
+            });
   }
 
   @Override
   public synchronized void stop() {
-    if (!isRunning()) {
-      return;
-    }
-    Workers current = workers;
-    current.stopping = true;
+    stopping = true;
+    long deadline = System.nanoTime() + stopWait.toNanos();
     try {
-      if (!current.slots.tryAcquire(CAPACITY, stopWait.toMillis(), TimeUnit.MILLISECONDS)) {
-        current.drop();
+      long left = stopWait.toNanos();
+      while (!running.isEmpty() && left > 0) {
+        TimeUnit.NANOSECONDS.timedWait(this, left);
+        left = deadline - System.nanoTime();
       }
     } catch (InterruptedException e) {
-      current.drop();
       Thread.currentThread().interrupt();
     }
-    current.pool.shutdown();
+    if (!running.isEmpty()) {
+      log.error("AUTH_BACKGROUND_DROPPED running={}", running.size());
+      running.forEach(Thread::interrupt);
+    }
   }
 
   @Override
   public boolean isRunning() {
-    return !workers.pool.isShutdown();
+    return !stopping;
   }
 
   @Override
   public int getPhase() {
-    return STOP_BEFORE_REDIS;
+    return WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE;
   }
 }

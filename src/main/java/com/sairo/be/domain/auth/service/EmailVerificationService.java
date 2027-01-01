@@ -23,7 +23,6 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
@@ -95,27 +94,10 @@ public class EmailVerificationService {
     return send(userId, EmailVerificationPurpose.LINK, rawEmail);
   }
 
-  private void sendRecoveryLink(String email, long latestIdWhenRequested) {
-    if (appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
-        email, AccountStatus.ACTIVE)) {
-      tokenIssuer
-          .issueRecovery(email, latestIdWhenRequested)
-          .ifPresent(link -> sendCurrentSignupLink(email, link.token()));
-    }
-  }
-
-  private void sendCurrentSignupLink(String email, String token) {
-    tokenRepository
-        .findByTokenHash(HmacSupport.sha256Hex(token))
-        .filter(stored -> stored.stateAt(clock.instant()) == EmailVerificationToken.State.PENDING)
-        .ifPresentOrElse(
-            stored -> sendSignupLink(email, token, stored.getExpiresAt()),
-            () -> log.info("AUTH_BACKGROUND_STALE task=signup-email-link"));
-  }
-
-  private void sendSignupLink(String email, String token, Instant expiresAt) {
+  private void sendSignupLink(String email, IssuedLink link) {
     try {
-      mailComposer.sendVerificationLink(email, EmailVerificationPurpose.SIGNUP, token, expiresAt);
+      mailComposer.sendVerificationLink(
+          email, EmailVerificationPurpose.SIGNUP, link.token(), link.expiresAt());
     } catch (MailDeliveryException e) {
       log.warn("가입·계정 복구 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
     }
@@ -180,13 +162,14 @@ public class EmailVerificationService {
       rateLimiter.hit(AuthRateLimits.EMAIL_SEND_SIGNUP_IP_HOURLY, clientIp);
       limitSending(email);
       if (!launchAccess.availability().memberSignup()) {
-        long latestId = tokenRepository.latestId();
-        slot.run("signup-email-recovery", () -> sendRecoveryLink(email, latestId));
+        slot.run(
+            "signup-email-recovery",
+            () -> tokenIssuer.issueRecovery(email).ifPresent(link -> sendSignupLink(email, link)));
         return accepted(email, null);
       }
-      String token = tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP).token();
-      slot.run("signup-email-link", () -> sendCurrentSignupLink(email, token));
-      return accepted(email, statusTicket(EmailVerificationPurpose.SIGNUP, token));
+      IssuedLink link = tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP);
+      slot.run("signup-email-link", () -> sendSignupLink(email, link));
+      return accepted(email, statusTicket(EmailVerificationPurpose.SIGNUP, link.token()));
     }
   }
 

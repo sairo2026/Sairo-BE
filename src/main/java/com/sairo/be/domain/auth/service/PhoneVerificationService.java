@@ -30,14 +30,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-@Slf4j
 @Profile("!migrate")
 @Service
 public class PhoneVerificationService {
@@ -46,24 +45,13 @@ public class PhoneVerificationService {
   public static final Duration TICKET_VALIDITY = Duration.ofMinutes(10);
   public static final int MAX_ATTEMPTS = 5;
   private static final Duration RETENTION = Duration.ofMinutes(15);
-  static final Duration RETENTION_WHILE_WAITING = Duration.ofHours(1);
   private static final String KEY_PREFIX = "sairo:phone-code:";
   private static final String FIELD_CODE_HASH = "codeHash";
   private static final String FIELD_ATTEMPTS = "attempts";
   private static final String FIELD_ISSUED_AT = "issuedAt";
   private static final String FIELD_USER_ID = "userId";
+  private static final String FIELD_UNSENT = "unsent";
   private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("HH:mm");
-
-  private static final RedisScript<Long> START_VALIDITY =
-      RedisScript.of(
-          """
-          if redis.call('HGET', KEYS[1], 'codeHash') == ARGV[1] then
-            redis.call('HSET', KEYS[1], 'issuedAt', ARGV[2])
-            return redis.call('EXPIRE', KEYS[1], ARGV[3])
-          end
-          return 0
-          """,
-          Long.class);
 
   private final StringRedisTemplate redis;
   private final ObjectProvider<SmsSender> smsSender;
@@ -76,6 +64,7 @@ public class PhoneVerificationService {
   private final LaunchAccess launchAccess;
   private final AppUserRepository appUserRepository;
   private final AuthBackgroundTasks backgroundTasks;
+  private final TransactionTemplate lookup;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -88,7 +77,8 @@ public class PhoneVerificationService {
       Clock clock,
       LaunchAccess launchAccess,
       AppUserRepository appUserRepository,
-      AuthBackgroundTasks backgroundTasks) {
+      AuthBackgroundTasks backgroundTasks,
+      PlatformTransactionManager transactions) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -100,6 +90,9 @@ public class PhoneVerificationService {
     this.launchAccess = launchAccess;
     this.appUserRepository = appUserRepository;
     this.backgroundTasks = backgroundTasks;
+    this.lookup = new TransactionTemplate(transactions);
+    this.lookup.setReadOnly(true);
+    this.lookup.setTimeout(AuthBackgroundTasks.DATABASE_LIMIT_SECONDS);
   }
 
   public VerificationSendResponse send(
@@ -108,14 +101,16 @@ public class PhoneVerificationService {
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
     if (purpose != PhoneVerificationPurpose.SIGNUP) {
-      Code code = prepareCode(currentUserId, phone, purpose, clientIp);
-      sendCode(phone, code.value(), code.issuedAt());
+      limitSending(phone, clientIp);
+      sendNewCode(currentUserId, phone, purpose, true);
       return accepted();
     }
     try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
-      Code code = prepareCode(null, phone, purpose, clientIp);
+      limitSending(phone, clientIp);
       boolean membersOnly = !launchAccess.availability().memberSignup();
-      slot.run("signup-phone-code", () -> sendSignupCode(phone, code, membersOnly));
+      slot.run(
+          "signup-phone-code",
+          () -> sendNewCode(null, phone, purpose, !membersOnly || isMemberPhone(phone)));
       return accepted();
     }
   }
@@ -124,14 +119,27 @@ public class PhoneVerificationService {
     return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
   }
 
-  private Code prepareCode(
-      Long currentUserId, String phone, PhoneVerificationPurpose purpose, String clientIp) {
+  private void limitSending(String phone, String clientIp) {
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
+  }
 
-    String code = tokenGenerator.numericCode(6);
+  private boolean isMemberPhone(String phone) {
+    return Boolean.TRUE.equals(
+        lookup.execute(
+            status ->
+                appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+                    phone, AccountStatus.ACTIVE)));
+  }
+
+  private void sendNewCode(
+      Long currentUserId, String phone, PhoneVerificationPurpose purpose, boolean deliver) {
     String key = key(phone, purpose);
+    if (!deliver && holdsSentCode(key)) {
+      return;
+    }
+    String code = tokenGenerator.numericCode(6);
     redis.delete(key);
     Map<String, String> state = new HashMap<>();
     state.put(FIELD_CODE_HASH, codeHash(phone, code));
@@ -141,38 +149,20 @@ public class PhoneVerificationService {
     if (purpose == PhoneVerificationPurpose.CHANGE) {
       state.put(FIELD_USER_ID, String.valueOf(currentUserId));
     }
+    if (!deliver) {
+      state.put(FIELD_UNSENT, "1");
+    }
     redis.opsForHash().putAll(key, state);
-    redis.expire(
-        key, purpose == PhoneVerificationPurpose.SIGNUP ? RETENTION_WHILE_WAITING : RETENTION);
-    return new Code(key, code, issuedAt);
-  }
-
-  private record Code(String key, String value, Instant issuedAt) {}
-
-  private void sendSignupCode(String phone, Code code, boolean membersOnly) {
-    boolean deliver =
-        !membersOnly
-            || appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
-                phone, AccountStatus.ACTIVE);
-    Instant issuedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-    if (!startValidity(phone, code, issuedAt)) {
-      log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
-      return;
-    }
+    redis.expire(key, RETENTION);
     if (deliver) {
-      sendCode(phone, code.value(), issuedAt);
+      sendCode(phone, code, issuedAt);
     }
   }
 
-  private boolean startValidity(String phone, Code code, Instant issuedAt) {
-    Long started =
-        redis.execute(
-            START_VALIDITY,
-            List.of(code.key()),
-            codeHash(phone, code.value()),
-            String.valueOf(issuedAt.getEpochSecond()),
-            String.valueOf(RETENTION.toSeconds()));
-    return started != null && started == 1;
+  private boolean holdsSentCode(String key) {
+    Map<Object, Object> state = redis.opsForHash().entries(key);
+    String issuedAt = (String) state.get(FIELD_ISSUED_AT);
+    return issuedAt != null && !state.containsKey(FIELD_UNSENT) && !isExpired(issuedAt);
   }
 
   private boolean isExpired(String issuedAt) {

@@ -35,7 +35,6 @@ abstract class AccountDisclosureTestBase extends AuthIntegrationTestBase {
   protected static final String UNKNOWN = "agent@example.org";
   protected static final String REGISTERED_PHONE = "010-1234-5678";
   protected static final String UNKNOWN_PHONE = "010-8765-4321";
-  protected static final int SENDERS = 5;
 
   @MockitoSpyBean protected StubMailSender mail;
   @MockitoSpyBean protected StubSmsSender sms;

@@ -1,31 +1,22 @@
 package com.sairo.be.domain.auth.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.auth.repository.EmailVerificationTokenRepository;
-import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
+import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
-import com.sairo.be.domain.auth.service.EmailVerificationTokenIssuer;
-import com.sairo.be.domain.auth.service.PasswordResetTokenIssuer;
-import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import javax.sql.DataSource;
@@ -43,10 +34,6 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   private static final String RESET_REQUEST = "/api/auth/password/reset-request";
 
   @Autowired private DataSource dataSource;
-  @Autowired private PasswordResetTokenIssuer resetIssuer;
-  @Autowired private PasswordResetTokenRepository resetTokens;
-  @Autowired private EmailVerificationTokenIssuer emailIssuer;
-  @Autowired private EmailVerificationTokenRepository emailTokens;
 
   @DynamicPropertySource
   static void settings(DynamicPropertyRegistry registry) {
@@ -100,42 +87,6 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
 
     verify(mail, times(2)).send(any());
     verify(sms, times(1)).send(any());
-  }
-
-  @Test
-  void 늦게_실행된_앞_요청은_다른_서버가_먼저_보낸_재설정_링크를_무효로_만들지_않는다() throws Exception {
-    CountDownLatch release = occupySenders();
-    assertThat(perform(RESET_REQUEST, emailBody(REGISTERED)).getStatus()).isEqualTo(200);
-    String newer = resetIssuer.issueToken(REGISTERED, resetTokens.latestId()).orElseThrow().token();
-    release.countDown();
-    awaitQueuedTasks();
-
-    verify(mail, never()).send(any());
-    assertThat(resetTokens.findByTokenHash(HmacSupport.sha256Hex(newer)))
-        .get()
-        .matches(token -> token.isUsable());
-    assertThat(
-            perform(
-                    "/api/auth/password/reset",
-                    "{\"token\":\"" + newer + "\",\"newPassword\":\"Newpass#1234\"}")
-                .getStatus())
-        .isEqualTo(204);
-  }
-
-  @Test
-  void 늦게_실행된_앞_요청은_다른_서버가_먼저_보낸_계정_복구_링크를_무효로_만들지_않는다() throws Exception {
-    CountDownLatch release = occupySenders();
-    String url = "/api/auth/signup/email/verification";
-    assertThat(perform(url, emailBody(REGISTERED)).getStatus()).isEqualTo(202);
-    String newer =
-        emailIssuer.issueRecovery(REGISTERED, emailTokens.latestId()).orElseThrow().token();
-    release.countDown();
-    awaitQueuedTasks();
-
-    verify(mail, never()).send(any());
-    assertThat(emailTokens.findByTokenHash(HmacSupport.sha256Hex(newer)))
-        .get()
-        .matches(token -> token.isUsable());
   }
 
   @Test
@@ -210,49 +161,35 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   }
 
   @Test
-  void 대기열에서_기다리는_사이_다시_받으면_나중_인증번호만_보낸다() throws Exception {
-    CountDownLatch release = occupySenders();
-    MockHttpServletResponse first =
-        perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
-    Set<Object> firstCodes = issuedCodes();
-    rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
-    MockHttpServletResponse second =
-        perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
-    Set<Object> secondCodes = issuedCodes();
-    release.countDown();
-    awaitQueuedTasks();
-
-    assertThat(first.getStatus()).isEqualTo(202);
-    assertThat(second.getStatus()).isEqualTo(202);
-    assertThat(secondCodes).hasSameSizeAs(firstCodes);
-    assertThat(firstCodes.stream().filter(code -> !secondCodes.contains(code))).hasSize(1);
-    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).hasSize(1);
-    MockHttpServletResponse verified =
-        perform(
-            "/api/auth/phone-verification/verify",
-            verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)));
-    assertThat(verified.getStatus()).isEqualTo(200);
-  }
-
-  @Test
-  void 회원_조회를_기다리는_사이_다시_받으면_앞_인증번호는_보내지_않는다() throws Exception {
+  void 새_인증번호를_보내기_전의_오입력은_새_번호를_지우지_않고_그때까지_앞_번호가_살아_있다() throws Exception {
     saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE));
+    awaitQueuedTasks();
+    String first = flow.lastSmsCode(REGISTERED_PHONE);
+    String wrong = first.equals("000000") ? "000001" : "000000";
+    rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
     try (Connection blocker = dataSource.getConnection();
         Statement statement = blocker.createStatement()) {
       blocker.setAutoCommit(false);
       statement.execute("LOCK TABLE app_user IN ACCESS EXCLUSIVE MODE");
       assertThat(perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE)).getStatus())
           .isEqualTo(202);
-      await().atMost(Duration.ofSeconds(10)).until(() -> waitingForUsers() == 1);
-      rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
-      assertThat(perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE)).getStatus())
-          .isEqualTo(202);
+      for (int left = 4; left >= 0; left--) {
+        assertThat(
+                perform(PHONE_VERIFICATION + "/verify", verifyBody(REGISTERED_PHONE, wrong))
+                    .getContentAsString())
+            .contains("\"remainingAttempts\":" + left);
+      }
+      assertThat(
+              perform(PHONE_VERIFICATION + "/verify", verifyBody(REGISTERED_PHONE, first))
+                  .getContentAsString())
+          .contains("TOKEN_INVALID");
       blocker.rollback();
       blocker.setAutoCommit(true);
     }
     awaitQueuedTasks();
 
-    assertThat(smsSender.sent()).hasSize(1);
+    assertThat(smsSender.sent()).hasSize(2);
     assertThat(
             perform(
                     PHONE_VERIFICATION + "/verify",
@@ -261,63 +198,29 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
         .isEqualTo(200);
   }
 
-  private int waitingForUsers() {
-    return jdbcTemplate.queryForObject(
-        "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'app_user'::regclass",
-        Integer.class);
-  }
-
   @Test
-  void 대기열에서_5분_넘게_기다린_인증번호도_보내고_유효시간은_보낼_때부터_센다() throws Exception {
-    CountDownLatch release = occupySenders();
-    for (String phone : List.of(REGISTERED_PHONE, UNKNOWN_PHONE)) {
-      assertThat(perform("/api/auth/phone-verification", phoneBody(phone)).getStatus())
-          .isEqualTo(202);
-    }
-    Set<String> keys = redisTemplate.keys("sairo:phone-code:SIGNUP:*");
-    String past = String.valueOf(Instant.now().minusSeconds(301).getEpochSecond());
-    for (String key : keys) {
-      redisTemplate.opsForHash().put(key, "issuedAt", past);
-    }
-    assertThat(keys.stream().filter(key -> redisTemplate.getExpire(key) > 900)).hasSize(2);
-    long released = Instant.now().getEpochSecond();
-    release.countDown();
+  void 보내지_않는_번호는_이미_보낸_번호를_대체하지_않고_보낸_적_없는_번호는_다시_받기처럼_횟수를_새로_센다() throws Exception {
+    AppUser user = saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE));
     awaitQueuedTasks();
+    String sent = flow.lastSmsCode(REGISTERED_PHONE);
+    jdbcTemplate.update("UPDATE app_user SET phone_verified_at = NULL WHERE id = ?", user.getId());
 
-    List<Long> restarted =
-        keys.stream()
-            .map(key -> Long.valueOf((String) redisTemplate.opsForHash().get(key, "issuedAt")))
-            .filter(issuedAt -> issuedAt >= released)
-            .toList();
-    assertThat(restarted).hasSize(2);
-    assertThat(keys).allMatch(key -> redisTemplate.getExpire(key) <= 900);
-    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(UNKNOWN_PHONE)).isEmpty();
-    assertThat(
-            perform(
-                    "/api/auth/phone-verification/verify",
-                    verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)))
-                .getStatus())
-        .isEqualTo(200);
-  }
-
-  private Set<Object> issuedCodes() {
-    Set<Object> codes = new HashSet<>();
-    redisTemplate
-        .keys("sairo:phone-code:SIGNUP:*")
-        .forEach(key -> codes.add(redisTemplate.opsForHash().get(key, "codeHash")));
-    return codes;
-  }
-
-  private CountDownLatch occupySenders() throws Exception {
-    saveEmailUser(REGISTERED, REGISTERED_PHONE);
-    CountDownLatch release = new CountDownLatch(1);
-    doAnswer(blockedUntil(release)).when(sms).send(any());
-    for (int i = 1; i <= SENDERS; i++) {
-      String phone = "010-1111-000" + i;
-      saveEmailUser(phone + "@example.com", phone);
-      perform("/api/auth/phone-verification", phoneBody(phone));
+    for (int i = 0; i < 2; i++) {
+      rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
+      rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, UNKNOWN_PHONE);
+      perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE));
+      perform(PHONE_VERIFICATION, phoneBody(UNKNOWN_PHONE));
+      awaitQueuedTasks();
+      assertThat(
+              perform(PHONE_VERIFICATION + "/verify", verifyBody(UNKNOWN_PHONE, "000000"))
+                  .getContentAsString())
+          .contains("\"remainingAttempts\":4");
     }
-    verify(sms, timeout(10_000).times(SENDERS)).send(any());
-    return release;
+
+    assertThat(smsSender.sent()).hasSize(1);
+    assertThat(
+            perform(PHONE_VERIFICATION + "/verify", verifyBody(REGISTERED_PHONE, sent)).getStatus())
+        .isEqualTo(200);
   }
 }
