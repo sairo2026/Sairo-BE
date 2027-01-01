@@ -6,12 +6,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
+import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -20,7 +26,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.transaction.PlatformTransactionManager;
 
 @IntegrationTest
@@ -29,8 +38,10 @@ class SideReadsDeadlineIntegrationTest {
   private static final long LOCK = 7_340_169L;
   private static final Duration SHORT = Duration.ofSeconds(1);
   private static final Duration PROMPT = Duration.ofSeconds(4);
+  private static final int CANCEL_ROUNDS = 200;
 
   @Autowired private DataSource dataSource;
+  @Autowired private JdbcConnectionDetails connectionDetails;
   @Autowired private PlatformTransactionManager transactions;
   @Autowired private JdbcTemplate jdbcTemplate;
 
@@ -136,6 +147,101 @@ class SideReadsDeadlineIntegrationTest {
     assertThat(outcome.get(10, TimeUnit.SECONDS)).isInstanceOf(BusinessException.class);
     assertReturned(reads);
     assertThat(since(started)).isLessThan(PROMPT);
+  }
+
+  @Test
+  void 취소_신호는_같은_연결을_이어_쓰는_다음_요청을_끊지_않는다() throws Exception {
+    var canceled = new AtomicInteger();
+    var reused = new AtomicInteger();
+    try (HikariDataSource pool = twoConnections();
+        ExecutorService next = Executors.newCachedThreadPool()) {
+      SideReads reads = new SideReads(new DataSourceTransactionManager(pool), pool);
+      JdbcTemplate jdbc = new JdbcTemplate(pool);
+      for (int round = 0; round < CANCEL_ROUNDS; round++) {
+        double seconds = round % 4 == 0 ? 1 : 0.001;
+        long failAfter = TimeUnit.MICROSECONDS.toNanos(round % 20 * 100L);
+        var session = new CompletableFuture<Integer>();
+        var side = new CompletableFuture<Boolean>();
+        List<Future<Integer>> followers = new ArrayList<>();
+        assertThatThrownBy(
+                () ->
+                    reads.run(
+                        scope -> {
+                          scope.beside(
+                              () -> {
+                                session.complete(backend(jdbc));
+                                try {
+                                  jdbc.queryForList("SELECT pg_sleep(?)", seconds);
+                                  side.complete(false);
+                                } catch (RuntimeException e) {
+                                  side.complete(true);
+                                  throw e;
+                                }
+                                return 1;
+                              });
+                          session.orTimeout(10, TimeUnit.SECONDS).join();
+                          for (int i = 0; i < 2; i++) {
+                            followers.add(next.submit(() -> follow(jdbc)));
+                          }
+                          long until = System.nanoTime() + failAfter;
+                          while (System.nanoTime() < until) {
+                            Thread.onSpinWait();
+                          }
+                          throw new IllegalStateException("본 조회 실패");
+                        }))
+            .hasMessage("본 조회 실패");
+        for (Future<Integer> follower : followers) {
+          if (follower.get(10, TimeUnit.SECONDS).equals(session.join())) {
+            reused.incrementAndGet();
+          }
+        }
+        if (side.get(10, TimeUnit.SECONDS)) {
+          canceled.incrementAndGet();
+        }
+        awaitIdle(pool);
+      }
+    }
+    assertThat(canceled.get()).isGreaterThanOrEqualTo(CANCEL_ROUNDS / 4);
+    assertThat(reused.get()).isGreaterThanOrEqualTo(CANCEL_ROUNDS / 4);
+  }
+
+  private static int follow(JdbcTemplate jdbc) {
+    Integer session =
+        jdbc.execute(
+            (Connection connection) -> {
+              var held = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+              int backend = backend(held);
+              for (int i = 0; i < 5; i++) {
+                held.queryForList("SELECT pg_sleep(0.001)");
+              }
+              return backend;
+            });
+    return session == null ? 0 : session;
+  }
+
+  private static int backend(JdbcTemplate jdbc) {
+    Integer session = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+    return session == null ? 0 : session;
+  }
+
+  private static void awaitIdle(HikariDataSource pool) {
+    long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (pool.getHikariPoolMXBean().getIdleConnections() < 2 && System.nanoTime() < limit) {
+      pause();
+    }
+    assertThat(pool.getHikariPoolMXBean().getIdleConnections()).isEqualTo(2);
+  }
+
+  private HikariDataSource twoConnections() {
+    var config = new HikariConfig();
+    config.setJdbcUrl(connectionDetails.getJdbcUrl());
+    config.setUsername(connectionDetails.getUsername());
+    config.setPassword(connectionDetails.getPassword());
+    config.setMaximumPoolSize(2);
+    config.setMinimumIdle(2);
+    var pool = new HikariDataSource(config);
+    awaitIdle(pool);
+    return pool;
   }
 
   private Supplier<Integer> blockedBeside(SideReads.Scope scope) {
