@@ -89,7 +89,7 @@ public class CustomerFilterService {
         next.map(position -> SliceCursor.encode(false, sort, position.at(), position.id()))
             .orElse(null),
         next.isPresent(),
-        !full && next.isPresent(),
+        shown.size() < size && next.isPresent(),
         emptyReason);
   }
 

@@ -66,6 +66,7 @@ public class CustomerTimelineRepository {
       String subject,
       String from) {}
 
+  private static final String MEMBERS = " = ANY (ARRAY(SELECT members.id FROM members))";
   private static final String NO_TEXT = "NULL::text";
   private static final String NO_ID = "NULL::bigint";
 
@@ -77,14 +78,14 @@ public class CustomerTimelineRepository {
 
   public List<EventRow> events(
       long officeId,
-      Collection<Long> customerIds,
+      long finalCustomerId,
       Collection<Kind> kinds,
       Cursor after,
       int limit,
       Long sharedViewer) {
     Map<String, Object> params = new HashMap<>();
-    params.put("office", officeId);
-    params.put("ids", customerIds);
+    params.put("officeId", officeId);
+    params.put("id", finalCustomerId);
     params.put("limit", limit);
     if (sharedViewer != null) {
       params.put("taskViewer", sharedViewer);
@@ -100,7 +101,8 @@ public class CustomerTimelineRepository {
             .collect(Collectors.joining(" UNION ALL "));
     return jdbcClient
         .sql(
-            "SELECT e.* FROM ("
+            CustomerReadRepository.MERGED_SET
+                + "SELECT e.* FROM ("
                 + union
                 + ") e ORDER BY e.at DESC, e.kind DESC, e.id DESC LIMIT :limit")
         .params(params)
@@ -172,7 +174,7 @@ public class CustomerTimelineRepository {
               "cc.consultation_type::text",
               "cc.author_membership_id",
               NO_ID,
-              "customer_consultation cc WHERE cc.customer_id IN (:ids)");
+              "customer_consultation cc WHERE cc.customer_id" + MEMBERS);
       case VISIT_STATUS ->
           new Source(
               "h.id",
@@ -185,7 +187,9 @@ public class CustomerTimelineRepository {
               "h.actor_membership_id",
               NO_ID,
               "visit_coordination vc JOIN visit_coordination_status_history h ON h.coordination_id"
-                  + " = vc.id WHERE vc.customer_id IN (:ids) AND vc.office_id = :office"
+                  + " = vc.id WHERE vc.customer_id"
+                  + MEMBERS
+                  + " AND vc.office_id = :officeId"
                   + " AND NOT EXISTS (SELECT 1 FROM visit_coordination_status_history x WHERE"
                   + " x.supersedes_history_id = h.id)");
       case CONTRACT_STATUS ->
@@ -200,9 +204,10 @@ public class CustomerTimelineRepository {
               "h.changed_by_membership_id",
               NO_ID,
               "contract_status_history h JOIN contract c ON c.id = h.contract_id JOIN property p ON"
-                  + " p.id = c.property_id WHERE h.track = 'CONTRACT' AND c.office_id = :office AND"
-                  + " c.id IN (SELECT cp.contract_id FROM contract_party cp WHERE cp.customer_id IN"
-                  + " (:ids) AND cp.removed_at IS NULL)"
+                  + " p.id = c.property_id WHERE h.track = 'CONTRACT' AND c.office_id = :officeId"
+                  + " AND c.id IN (SELECT cp.contract_id FROM contract_party cp WHERE cp.customer_id"
+                  + MEMBERS
+                  + " AND cp.removed_at IS NULL)"
                   + " AND NOT EXISTS (SELECT 1 FROM"
                   + " contract_status_history x WHERE x.supersedes_history_id = h.id)");
       case TASK_CREATED -> task("t.created_at", "t.status <> 'CANCELLED'", sharedViewer);
@@ -219,8 +224,9 @@ public class CustomerTimelineRepository {
               "w.action::text",
               "w.actor_membership_id",
               "w.to_membership_id",
-              "work_assignment_event w WHERE w.target_type = 'CUSTOMER' AND w.target_id IN (:ids)"
-                  + " AND w.office_id = :office");
+              "work_assignment_event w WHERE w.target_type = 'CUSTOMER' AND w.target_id"
+                  + MEMBERS
+                  + " AND w.office_id = :officeId");
       case CUSTOMER_CREATED ->
           new Source(
               "c.id",
@@ -232,7 +238,7 @@ public class CustomerTimelineRepository {
               NO_TEXT,
               NO_ID,
               NO_ID,
-              "customer c WHERE c.id IN (:ids) AND c.office_id = :office");
+              "customer c WHERE c.id" + MEMBERS + " AND c.office_id = :officeId");
       case CUSTOMER_MERGED ->
           new Source(
               "l.id",
@@ -244,7 +250,9 @@ public class CustomerTimelineRepository {
               NO_TEXT,
               "l.executed_by_membership_id",
               NO_ID,
-              "customer_merge_log l WHERE l.primary_customer_id IN (:ids)");
+              "customer_merge_log l JOIN customer child ON child.id = l.merged_customer_id AND"
+                  + " child.office_id = :officeId WHERE l.primary_customer_id"
+                  + MEMBERS);
       case VISIT_APPOINTMENT ->
           new Source(
               "si.id",
@@ -258,10 +266,11 @@ public class CustomerTimelineRepository {
               NO_ID,
               "visit_coordination vc JOIN visit_schedule_item si ON si.coordination_id = vc.id AND"
                   + " si.office_id = vc.office_id JOIN visit_candidate_property vcp ON vcp.id ="
-                  + " si.candidate_property_id AND vcp.coordination_id = vc.id LEFT JOIN property p ON p.id = vcp.property_id AND"
-                  + " p.office_id = vc.office_id WHERE vc.customer_id IN (:ids) AND vc.office_id ="
-                  + " :office AND si.scheduled_start_at IS NOT NULL AND NOT (si.result ="
-                  + " 'CANCELLED' AND EXISTS (SELECT 1 FROM visit_schedule_item n WHERE"
+                  + " si.candidate_property_id AND vcp.coordination_id = vc.id LEFT JOIN property p"
+                  + " ON p.id = vcp.property_id AND p.office_id = vc.office_id WHERE vc.customer_id"
+                  + MEMBERS
+                  + " AND vc.office_id = :officeId AND si.scheduled_start_at IS NOT NULL AND NOT"
+                  + " (si.result = 'CANCELLED' AND EXISTS (SELECT 1 FROM visit_schedule_item n WHERE"
                   + " n.coordination_id = si.coordination_id AND n.candidate_property_id ="
                   + " si.candidate_property_id AND n.id > si.id))");
     };
@@ -278,7 +287,9 @@ public class CustomerTimelineRepository {
         NO_TEXT,
         NO_ID,
         "t.assignee_membership_id",
-        "task t WHERE t.related_customer_id IN (:ids) AND t.office_id = :office AND "
+        "task t WHERE t.related_customer_id"
+            + MEMBERS
+            + " AND t.office_id = :officeId AND "
             + condition
             + SharedTaskVisibility.condition(sharedViewer));
   }

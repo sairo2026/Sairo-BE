@@ -17,6 +17,7 @@ import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
@@ -97,6 +98,126 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(names("{\"role\":\"DEMAND\"}", cookie)).hasSize(3);
     assertThat(names("{\"managingMembershipId\":" + agentId + ",\"keyword\":\"조건\"}", cookie))
         .containsExactly("조건 없는 고객");
+  }
+
+  @Test
+  void 다른_사무소_고객이_섞인_병합_이력은_그_고객의_조건으로_찾지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long primary = insertCustomer(office, member, "대표 고객");
+    long merged = insertCustomer(office, member, "합친 고객");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "다른 사무소 고객");
+    long behind = insertCustomer(office, member, "다른 사무소 고객을 거친 고객");
+    demand(merged, "SALE", 1L, 2L, "강남구 역삼동");
+    demand(foreign, "JEONSE", 1L, 2L, "송파구 잠실동");
+    demand(behind, "JEONSE", 1L, 2L, "마포구 합정동");
+    mergeRow(primary, merged, member);
+    mergeRow(merged, foreign, member);
+    mergeRow(foreign, behind, member);
+
+    assertThat(names("{\"region\":\"역삼\"}", cookieOf(owner))).containsExactly("대표 고객");
+    assertThat(names("{\"region\":\"잠실\"}", cookieOf(owner))).isEmpty();
+    assertThat(names("{\"region\":\"합정\"}", cookieOf(owner))).isEmpty();
+    assertThat(names("{\"dealType\":\"JEONSE\"}", cookieOf(owner))).isEmpty();
+  }
+
+  @Test
+  void 담당자별_등록일_정렬은_다른_담당자의_고객을_읽지_않고_훑는_수만큼만_읽는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    for (boolean archived : List.of(false, true)) {
+      for (var staff : List.of(owner, agent)) {
+        jdbcTemplate.update(
+            "INSERT INTO customer (office_id, name, managing_membership_id, data_source,"
+                + " data_purpose, retention_until, created_at, updated_at, deleted_at) SELECT ?,"
+                + " '고객 ' || n, ?, '직접 입력', '상담', now() + interval '1 year', TIMESTAMPTZ"
+                + " '2026-01-01Z' + n * interval '1 minute' + CAST(? AS interval), TIMESTAMPTZ"
+                + " '2026-06-01Z' - n * interval '1 minute', CASE WHEN ? THEN now() END FROM"
+                + " generate_series(1, 2000) n",
+            office,
+            staff.membership().getId(),
+            staff == agent ? "30 days" : "0 days",
+            archived);
+      }
+    }
+    var service = new CustomerFilterService(filterRepository, readRepository, displayNames, 50);
+    var principal =
+        new StaffPrincipal(
+            owner.user().getId(), owner.membership().getId(), office, "대표", StaffRole.OWNER);
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            tx -> {
+              tx.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE customer");
+              for (boolean archived : List.of(false, true)) {
+                var criteria =
+                    new CustomerFilterService.Criteria(
+                        owner.membership().getId(),
+                        null,
+                        "SALE",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        archived);
+                for (String sort : List.of("createdAt,desc", "createdAt,asc")) {
+                  var reads =
+                      TableReads.of(
+                          jdbcTemplate,
+                          () -> {
+                            var page = service.filter(principal, criteria, sort, null, 25);
+                            assertThat(page.partial()).isTrue();
+                            service.filter(principal, criteria, sort, page.nextCursor(), 25);
+                          });
+                  assertThat(reads.scans().get("customer")).as("%s %s", sort, reads).isZero();
+                  assertThat(reads.rows().get("customer"))
+                      .as("%s %s", sort, reads)
+                      .isLessThanOrEqualTo(250);
+                }
+              }
+            });
+  }
+
+  @Test
+  void 훑은_구간에서_한_쪽을_꼭_채웠으면_덜_찾았다고_하지_않는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    for (int i = 0; i < 6; i++) {
+      long id = insertCustomer(office, member, "고객 " + i);
+      if (i != 3) {
+        demand(id, "SALE", 1L, 2L, "강남");
+      }
+      jdbcTemplate.update(
+          "UPDATE customer SET updated_at = TIMESTAMPTZ '2026-12-01T00:00:00Z' - ? * interval"
+              + " '1 day' WHERE id = ?",
+          i,
+          id);
+    }
+    var service = new CustomerFilterService(filterRepository, readRepository, displayNames, 4);
+    var principal = new StaffPrincipal(owner.user().getId(), member, office, "대표", StaffRole.OWNER);
+    var criteria =
+        new CustomerFilterService.Criteria(null, null, "SALE", null, null, null, null, null, false);
+    var transaction = new TransactionTemplate(transactionManager);
+
+    var filled = transaction.execute(tx -> service.filter(principal, criteria, null, null, 3));
+    assertThat(filled.items()).hasSize(3);
+    assertThat(filled.hasNext()).isTrue();
+    assertThat(filled.partial()).isFalse();
+    var rest =
+        transaction.execute(
+            tx -> service.filter(principal, criteria, null, filled.nextCursor(), 3));
+    assertThat(rest.items())
+        .extracting(CustomerFilterResponse.Item::name)
+        .containsExactly("고객 4", "고객 5");
+    assertThat(rest.hasNext()).isFalse();
+    var short4 = transaction.execute(tx -> service.filter(principal, criteria, null, null, 4));
+    assertThat(short4.items()).hasSize(3);
+    assertThat(short4.partial()).isTrue();
   }
 
   @Test

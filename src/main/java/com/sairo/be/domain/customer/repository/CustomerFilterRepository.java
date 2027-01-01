@@ -53,10 +53,13 @@ public class CustomerFilterRepository {
   private static final String MEMBERS =
       """
       WITH RECURSIVE m(id) AS (
-          SELECT l.merged_customer_id FROM customer_merge_log l WHERE l.primary_customer_id = s.id
+          SELECT child.id FROM customer_merge_log l
+          JOIN customer child ON child.id = l.merged_customer_id AND child.office_id = :office
+          WHERE l.primary_customer_id = s.id
           UNION
-          SELECT l.merged_customer_id FROM m
+          SELECT child.id FROM m
           JOIN customer_merge_log l ON l.primary_customer_id = m.id
+          JOIN customer child ON child.id = l.merged_customer_id AND child.office_id = :office
       )
       """;
 

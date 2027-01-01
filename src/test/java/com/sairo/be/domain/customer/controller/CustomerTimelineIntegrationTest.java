@@ -130,6 +130,46 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 여러_번_합친_고객은_모두_모으고_다른_사무소가_섞인_병합은_보이지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long primary = insertCustomer(office, member, "남는 고객");
+    long middle = insertCustomer(office, member, "한 번 합친 고객");
+    long first = insertCustomer(office, member, "두 번 합친 고객");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "다른 사무소 고객");
+    consultation(owner, first, "같은 사무소 상담", "2026-02-01T00:00:00Z");
+    consultation(other, foreign, "다른 사무소 상담", "2026-02-02T00:00:00Z");
+    mergeRow(middle, first, member);
+    mergeRow(primary, middle, member);
+    mergeRow(primary, foreign, member);
+
+    JsonNode result = timeline(primary, "", cookie);
+
+    assertThat(kinds(result))
+        .containsExactlyInAnyOrder(
+            "CUSTOMER_MERGED",
+            "CUSTOMER_MERGED",
+            "CUSTOMER_CREATED",
+            "CUSTOMER_CREATED",
+            "CUSTOMER_CREATED",
+            "CONSULTATION");
+    List<Long> merged = new ArrayList<>();
+    result
+        .get("items")
+        .forEach(
+            item -> {
+              if ("CUSTOMER_MERGED".equals(item.get("kind").asString())) {
+                merged.add(item.get("sourceId").longValue());
+              }
+            });
+    assertThat(merged).containsExactlyInAnyOrder(middle, first);
+    assertThat(result.toString()).contains("같은 사무소 상담").doesNotContain("다른 사무소");
+  }
+
+  @Test
   void 같은_시각의_기록도_쪽을_넘겨_모두_한_번씩_보인다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

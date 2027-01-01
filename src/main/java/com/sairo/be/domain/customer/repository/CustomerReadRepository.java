@@ -356,20 +356,21 @@ public class CustomerReadRepository {
             .single());
   }
 
+  static final String MERGED_SET =
+      """
+      WITH RECURSIVE members(id) AS (
+          SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+          UNION
+          SELECT child.id FROM members
+          JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
+          JOIN customer child ON child.id = edge.merged_customer_id
+              AND child.office_id = :officeId
+      )
+      """;
+
   public List<Long> mergedSet(long officeId, long finalCustomerId) {
     return jdbcClient
-        .sql(
-            """
-            WITH RECURSIVE members(id) AS (
-                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
-                UNION
-                SELECT child.id FROM members
-                JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
-                JOIN customer child ON child.id = edge.merged_customer_id
-                    AND child.office_id = :officeId
-            )
-            SELECT id FROM members ORDER BY id
-            """)
+        .sql(MERGED_SET + "SELECT id FROM members ORDER BY id")
         .param("officeId", officeId)
         .param("id", finalCustomerId)
         .query(Long.class)
@@ -1957,7 +1958,11 @@ public class CustomerReadRepository {
         .param("id", customerId)
         .query(Long.class)
         .optional()
-        .ifPresent(office -> RecentRecords.forget(jdbcClient, "CUSTOMER", office, customerId));
+        .ifPresent(office -> forgetRecent(office, customerId));
+  }
+
+  public void forgetRecent(long officeId, long customerId) {
+    RecentRecords.forget(jdbcClient, "CUSTOMER", officeId, customerId);
   }
 
   public List<DuplicateRow> findDuplicates(long officeId, String name, String phone) {

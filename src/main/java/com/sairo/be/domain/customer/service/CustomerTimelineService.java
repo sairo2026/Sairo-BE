@@ -55,7 +55,7 @@ public class CustomerTimelineService {
     List<EventRow> rows =
         repository.events(
             officeId,
-            readRepository.mergedSet(officeId, finalId),
+            finalId,
             kinds,
             after,
             size + 1,
