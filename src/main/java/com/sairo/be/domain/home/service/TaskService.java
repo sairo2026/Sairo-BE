@@ -6,6 +6,8 @@ import com.sairo.be.domain.home.dto.response.TaskResponse;
 import com.sairo.be.domain.home.dto.response.TaskSliceResponse;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
+import com.sairo.be.domain.home.entity.TaskImportance;
+import com.sairo.be.domain.home.entity.TaskKind;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.TaskRepository;
@@ -33,6 +35,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
@@ -53,7 +56,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
-/** 홈 업무 목록·생성·수정·삭제(HOME-02)다. 자동 생성 업무는 완료 처리, 완료 취소, 메모만 바꿀 수 있다. */
+/** 홈 업무 목록·생성·수정·삭제(HOME-02)다. 자동 생성 업무는 완료 처리, 완료 취소, 메모, 중요도만 바꿀 수 있다. */
 @Profile("!migrate")
 @Service
 public class TaskService {
@@ -68,7 +71,9 @@ public class TaskService {
           "dueTime",
           "relatedCustomerId",
           "relatedPropertyId",
-          "memo");
+          "memo",
+          "taskKind",
+          "importance");
   private static final Set<String> UPDATE_KEYS =
       Set.of(
           "title",
@@ -78,8 +83,10 @@ public class TaskService {
           "relatedCustomerId",
           "relatedPropertyId",
           "memo",
-          "status");
-  private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo");
+          "status",
+          "taskKind",
+          "importance");
+  private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo", "importance");
   static final String ASSIGNED_MESSAGE = "새 업무가 배정됐습니다.";
   static final String REASSIGNED_MESSAGE = "업무 담당자로 지정됐습니다.";
 
@@ -89,6 +96,7 @@ public class TaskService {
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
   private final MemberDisplayNames displayNames;
+  private final TaskKinds taskKinds;
   private final Clock clock;
 
   public TaskService(
@@ -98,6 +106,7 @@ public class TaskService {
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
+      TaskKinds taskKinds,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -105,6 +114,7 @@ public class TaskService {
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
     this.displayNames = displayNames;
+    this.taskKinds = taskKinds;
     this.clock = clock;
   }
 
@@ -226,13 +236,30 @@ public class TaskService {
   }
 
   private static SliceOrder sliceOrder(String sort) {
-    ListSort parsed = ListSort.parse(sort, Map.of("dueDate", "t.due_date"));
-    return parsed != null && parsed.descending() ? SliceOrder.DUE_DESC : SliceOrder.DUE_ASC;
+    ListSort parsed =
+        ListSort.parse(sort, Map.of("dueDate", "t.due_date", "importance", "t.importance"));
+    if (parsed == null) {
+      return SliceOrder.DUE_ASC;
+    }
+    if ("t.importance".equals(parsed.column())) {
+      if (!parsed.descending()) {
+        throw CustomerInput.invalid("sort", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 정렬입니다.");
+      }
+      return SliceOrder.IMPORTANCE;
+    }
+    return parsed.descending() ? SliceOrder.DUE_DESC : SliceOrder.DUE_ASC;
   }
 
   private static String encode(TaskRow task, SliceOrder order) {
     int second = task.dueTime() == null ? TaskRepository.NO_TIME : task.dueTime().toSecondOfDay();
-    return order.code() + "." + task.dueDate() + "." + second + "." + task.id();
+    return order.code()
+        + (order == SliceOrder.IMPORTANCE ? task.importance() : "")
+        + "."
+        + task.dueDate()
+        + "."
+        + second
+        + "."
+        + task.id();
   }
 
   private static DuePosition decode(String raw, SliceOrder order) {
@@ -240,7 +267,9 @@ public class TaskService {
       return null;
     }
     String[] parts = raw.split("\\.", -1);
-    if (raw.length() > 60 || parts.length != 4 || !parts[0].equals(order.code())) {
+    if (raw.length() > 60
+        || parts.length != 4
+        || !parts[0].matches(order.code() + (order == SliceOrder.IMPORTANCE ? "[1-3]" : ""))) {
       throw invalidCursor();
     }
     try {
@@ -249,7 +278,8 @@ public class TaskService {
       if (second < 0 || second > TaskRepository.NO_TIME || id < 1) {
         throw invalidCursor();
       }
-      return new DuePosition(LocalDate.parse(parts[1]), second, id);
+      int importance = order == SliceOrder.IMPORTANCE ? Integer.parseInt(parts[0].substring(1)) : 0;
+      return new DuePosition(importance, LocalDate.parse(parts[1]), second, id);
     } catch (NumberFormatException | DateTimeException e) {
       throw invalidCursor();
     }
@@ -337,6 +367,8 @@ public class TaskService {
     Long customer = CustomerInput.optionalLong(body, "relatedCustomerId");
     Long property = CustomerInput.optionalLong(body, "relatedPropertyId");
     String memo = memo(body);
+    String kind = taskKind(body);
+    Integer importance = importance(body);
     lockAuthorizedMembership(principal);
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -355,7 +387,9 @@ public class TaskService {
                 property,
                 memo,
                 TaskStatus.TODO.name(),
-                null),
+                null,
+                kind,
+                importance),
             TaskSourceType.MANUAL.name(),
             null,
             now);
@@ -415,6 +449,8 @@ public class TaskService {
             ? CustomerInput.optionalLong(body, "relatedPropertyId")
             : task.relatedPropertyId();
     String memo = body.has("memo") ? memo(body) : task.memo();
+    String kind = body.has("taskKind") ? taskKind(body) : task.taskKind();
+    Integer importance = importance(body);
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -432,7 +468,17 @@ public class TaskService {
     repository.update(
         task.id(),
         new TaskValues(
-            title, assignee, dueDate, dueTime, customer, property, memo, next.name(), completedAt),
+            title,
+            assignee,
+            dueDate,
+            dueTime,
+            customer,
+            property,
+            memo,
+            next.name(),
+            completedAt,
+            kind,
+            importance),
         now);
     if (!assignee.equals(task.assigneeMembershipId())) {
       assignmentEvents.recordAssignment(
@@ -567,7 +613,7 @@ public class TaskService {
     return time == null ? null : time.format(HH_MM);
   }
 
-  private static TaskResponse response(TaskRow row) {
+  private TaskResponse response(TaskRow row) {
     return new TaskResponse(
         row.id(),
         row.officeId(),
@@ -584,7 +630,26 @@ public class TaskService {
         row.completedAt() == null ? null : TimeRules.toDisplayOffset(row.completedAt()),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
-        row.version());
+        row.version(),
+        taskKinds.shown(row.taskKind()),
+        TaskImportance.nameOf(row.importance()));
+  }
+
+  private String taskKind(JsonNode body) {
+    if (CustomerInput.isNull(body, "taskKind")) {
+      return null;
+    }
+    String kind = CustomerInput.enumValue(body, "taskKind", TaskKind.class).name();
+    if (taskKinds.shown(kind) == null) {
+      throw CustomerInput.invalid("taskKind", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
+    }
+    return kind;
+  }
+
+  private static Integer importance(JsonNode body) {
+    return body.has("importance")
+        ? CustomerInput.requiredEnum(body, "importance", TaskImportance.class).level()
+        : null;
   }
 
   private static String parseView(String view) {
@@ -648,7 +713,9 @@ public class TaskService {
             ? null
             : TimeRules.toDisplayOffset(attribution.createdAt()),
         origin,
-        origin == null ? null : names.get(origin));
+        origin == null ? null : names.get(origin),
+        taskKinds.shown(row.taskKind()),
+        TaskImportance.nameOf(row.importance()));
   }
 
   private static String keyword(String raw) {

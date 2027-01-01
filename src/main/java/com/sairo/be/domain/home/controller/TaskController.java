@@ -108,7 +108,7 @@ public class TaskController {
       summary = "전체 건수를 세지 않는 업무 목록",
       description =
           "criteria는 업무 목록과 같은 조건에 dueFrom, dueTo(양 끝 포함)를 더한다. sort는 dueDate,asc(기본),"
-              + " dueDate,desc다. nextCursor로 이어 읽는다.")
+              + " dueDate,desc, importance,desc(중요한 것부터, 같으면 이른 예정일부터)다. nextCursor로 이어 읽는다.")
   @PostMapping("/slice")
   public ResponseEntity<TaskSliceResponse> slice(
       @Valid @RequestBody TaskSliceRequest request,
@@ -154,7 +154,8 @@ public class TaskController {
 
   @Operation(
       summary = "업무 수정",
-      description = "변경할 필드만 보낸다. 자동 생성 업무는 완료 처리, 완료 취소, 메모만 바꿀 수 있다. If-Match에 현재 version을 보낸다.")
+      description =
+          "변경할 필드만 보낸다. 자동 생성 업무는 완료 처리, 완료 취소, 메모, 중요도만 바꿀 수 있다. If-Match에 현재 version을 보낸다.")
   @PatchMapping("/{taskId}")
   public TaskResponse update(
       @PathVariable Long taskId,
