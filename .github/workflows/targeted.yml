@@ -56,6 +56,10 @@ jobs:
             *domain.office.*
             *domain.legal.*
             *OpsLaunch*
+            *WorkLockOrderTest
+            *WorkHandover*
+            *MemberWorkStatus*
+            *domain.task.*
             *V13UpgradeTest
             *OpenApiDocumentationTest
             *ArchitectureConventionTest

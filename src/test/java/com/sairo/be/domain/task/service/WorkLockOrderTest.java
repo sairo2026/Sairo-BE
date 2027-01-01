@@ -15,6 +15,8 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository.Row;
+import com.sairo.be.domain.office.repository.OfficeCoOwnerRepository;
+import com.sairo.be.domain.office.service.CoOwnerAccess;
 import com.sairo.be.domain.office.service.MemberWorkHandoverService;
 import com.sairo.be.domain.office.service.WorkHandoverCommandService;
 import com.sairo.be.domain.task.repository.WorkRepository;
@@ -71,7 +73,8 @@ class WorkLockOrderTest {
             officeLock,
             idempotent,
             publisher,
-            CLOCK);
+            CLOCK,
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false));
 
     catchThrowable(() -> service.handOver(owner, 21L, json("{\"toMembershipId\":22}"), "k"));
 
@@ -106,7 +109,8 @@ class WorkLockOrderTest {
             officeLock,
             idempotent,
             publisher,
-            CLOCK);
+            CLOCK,
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false));
 
     Throwable thrown =
         catchThrowable(() -> service.handOver(owner, 21L, json("{\"toMembershipId\":22}"), "k"));

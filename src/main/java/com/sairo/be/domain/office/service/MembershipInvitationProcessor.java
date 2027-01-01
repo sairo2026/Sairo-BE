@@ -9,6 +9,7 @@ import com.sairo.be.domain.office.repository.MembershipInvitationRepository.Row;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
+import com.sairo.be.global.port.CoOwnerAuthority.Permission;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
@@ -48,6 +49,7 @@ public class MembershipInvitationProcessor {
   private final OfficeWriteRestriction writeRestriction;
   private final NotificationPublisher notificationPublisher;
   private final JdbcClient jdbcClient;
+  private final CoOwnerAccess coOwners;
   private final Clock clock;
   private final String frontendBaseUrl;
 
@@ -61,6 +63,7 @@ public class MembershipInvitationProcessor {
       OfficeWriteRestriction writeRestriction,
       NotificationPublisher notificationPublisher,
       JdbcClient jdbcClient,
+      CoOwnerAccess coOwners,
       Clock clock,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.repository = repository;
@@ -72,17 +75,18 @@ public class MembershipInvitationProcessor {
     this.writeRestriction = writeRestriction;
     this.notificationPublisher = notificationPublisher;
     this.jdbcClient = jdbcClient;
+    this.coOwners = coOwners;
     this.clock = clock;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
-  static boolean mayInvite(
-      MembershipRecordRepository memberships, long officeId, long membershipId) {
-    MembershipRecordRepository.Row caller = memberships.find(membershipId).orElse(null);
+  boolean mayInvite(long officeId, long membershipId) {
+    MembershipRecordRepository.Row caller = membershipRepository.find(membershipId).orElse(null);
     return caller != null
         && caller.officeId() == officeId
         && caller.status() == OfficeMembershipStatus.APPROVED
-        && caller.role() == OfficeMembershipRole.OWNER;
+        && (caller.role() == OfficeMembershipRole.OWNER
+            || coOwners.allows(officeId, membershipId, Permission.STAFF));
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -146,7 +150,7 @@ public class MembershipInvitationProcessor {
 
   private Optional<MailMessage> decide(Row row, Instant now) {
     long officeId = row.officeId();
-    if (!mayInvite(membershipRepository, officeId, row.invitedByMembershipId())
+    if (!mayInvite(officeId, row.invitedByMembershipId())
         || writeRestriction.restricted(officeId)
         || !row.expiresAt().isAfter(now)) {
       return Optional.empty();

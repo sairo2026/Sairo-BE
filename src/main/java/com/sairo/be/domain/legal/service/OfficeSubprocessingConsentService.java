@@ -17,6 +17,7 @@ import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.CoOwnerAuthority;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
@@ -58,6 +59,7 @@ public class OfficeSubprocessingConsentService {
   private final OfficeMembershipLock officeLock;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
+  private final CoOwnerAuthority coOwners;
 
   public OfficeSubprocessingConsentService(
       OfficeSubprocessingConsentRepository repository,
@@ -66,7 +68,8 @@ public class OfficeSubprocessingConsentService {
       ManagingMemberDirectory memberDirectory,
       OfficeMembershipLock officeLock,
       AdvisoryLock advisoryLock,
-      Clock clock) {
+      Clock clock,
+      CoOwnerAuthority coOwners) {
     this.repository = repository;
     this.policy = policy;
     this.restriction = restriction;
@@ -74,6 +77,7 @@ public class OfficeSubprocessingConsentService {
     this.officeLock = officeLock;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
+    this.coOwners = coOwners;
   }
 
   @Transactional
@@ -92,7 +96,7 @@ public class OfficeSubprocessingConsentService {
         policy.enabled(),
         requirement.isPresent(),
         restriction.customerDataWriteBlocked(officeId, requirement, latest),
-        principal.role() == StaffRole.OWNER);
+        canManage(principal));
   }
 
   @Transactional
@@ -133,6 +137,7 @@ public class OfficeSubprocessingConsentService {
               SubprocessingConsentCopy.labelSha256(purpose),
               principal.userId(),
               principal.membershipId(),
+              recordedRole(principal),
               now));
       changed = true;
     }
@@ -179,6 +184,7 @@ public class OfficeSubprocessingConsentService {
               consent.copySha256(),
               principal.userId(),
               principal.membershipId(),
+              recordedRole(principal),
               now));
       changed = true;
     }
@@ -226,7 +232,7 @@ public class OfficeSubprocessingConsentService {
   }
 
   private Status buildStatus(StaffPrincipal principal) {
-    boolean owner = principal.role() == StaffRole.OWNER;
+    boolean owner = canManage(principal);
     Optional<Requirement> requirement = policy.current();
     Map<SubprocessingPurpose, Optional<Event>> latest = new EnumMap<>(SubprocessingPurpose.class);
     for (SubprocessingPurpose purpose : SubprocessingPurpose.values()) {
@@ -342,10 +348,10 @@ public class OfficeSubprocessingConsentService {
   }
 
   private void requireOwner(StaffPrincipal principal) {
-    if (principal.role() != StaffRole.OWNER) {
+    requireCurrentMember(principal);
+    if (!canManage(principal)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    requireCurrentMember(principal);
   }
 
   private void requireCurrentMember(StaffPrincipal principal) {
@@ -363,6 +369,19 @@ public class OfficeSubprocessingConsentService {
         principal.role().name())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+  }
+
+  private boolean canManage(StaffPrincipal principal) {
+    return principal.role() == StaffRole.OWNER
+        || (principal.role() == StaffRole.AGENT
+            && coOwners.allows(
+                principal.officeId(),
+                principal.membershipId(),
+                CoOwnerAuthority.Permission.CONSENT));
+  }
+
+  private static String recordedRole(StaffPrincipal principal) {
+    return principal.role() == StaffRole.OWNER ? "OWNER" : "CO_OWNER";
   }
 
   private static List<SubprocessingPurpose> parsePurposes(JsonNode body) {
