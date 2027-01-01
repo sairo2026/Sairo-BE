@@ -218,6 +218,15 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
             ErrorCode.INVALID_REQUEST)
         .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"))
         .andExpect(jsonPath("$.fieldErrors[0].code").value("NOT_ALLOWED"));
+    for (String missing :
+        new String[] {
+          "/api/contracts/" + Long.MAX_VALUE + "/documents", url + "/documents/1/revision"
+        }) {
+      assertError(
+              mockMvc.perform(upload(missing, ownerCookie, null, null, parted)),
+              ErrorCode.INVALID_REQUEST)
+          .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"));
+    }
     assertThat(longValue("SELECT count(*) FROM contract_document")).isZero();
     mockMvc
         .perform(upload(url + "/documents", ownerCookie, "a.pdf", PDF, params))

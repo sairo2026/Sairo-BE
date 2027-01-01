@@ -5,7 +5,7 @@ revision="${1:?revision required}"
 expected="${2:?package digest required}"
 [[ "$revision" =~ ^[0-9a-f]{40}$ && "$expected" =~ ^[0-9a-f]{64}$ ]]
 [[ "$(git rev-parse HEAD)" == "$revision" ]]
-[[ "$(git rev-parse HEAD:Dockerfile)" == a346331358abd4838f9233684ee0844593479f8b ]]
+[[ "$(git rev-parse HEAD:Dockerfile)" == bc22b642d8da22ae4d3a67473efa2a850470e1e3 ]]
 [[ "$(git rev-parse HEAD:.dockerignore)" == 5bf54725aa50f6f78f92ecf32e287c635403c184 ]]
 jdk=eclipse-temurin:21.0.13.1_2-jdk@sha256:cc9c4fb30bc63de16c227ac3c69f237a10537449ed7ab29fae21c6441470f69c
 work="$(mktemp -d)"

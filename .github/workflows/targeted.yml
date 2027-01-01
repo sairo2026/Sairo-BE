@@ -15,13 +15,112 @@ concurrency:
 
 jobs:
   targeted:
+    name: targeted (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: property
+            tests: |
+              *domain.property.*
+              *OpsPrivacyRecordIntegrationTest
+              *S3ObjectStorageTest
+              *ListSortTest
+              *DemandMatch*
+              *MatchScanTest
+              *FieldSearch*
+              *PropertyBuildingUnits*
+              *UnitAddressTest
+              *LaunchScenarioPropertyCustomerIntegrationTest
+              com.sairo.be.domain.property.controller.*
+              *ObjectStorage*
+          - name: migration
+            tests: |
+              *ExportColumnsIntegrationTest
+              *ExportGenerationIntegrationTest
+              *ExportIntegrationTest
+              *ImportExecuteIntegrationTest
+              *ImportRowNormalizerTest
+              *CountJobConditionKeyTest
+              *ImportPropertyActivationIntegrationTest
+              *GoogleSheet*
+              *GoogleDriveClientTest
+              com.sairo.be.domain.migration.*
+          - name: work
+            tests: |
+              *OfficeSubprocessing*
+              *OfficeDataPurger*
+              *OfficeWriteRestriction*
+              *RestrictedOfficeQueryIntegrationTest
+              *OfficeSubprocessingRestrictionIntegrationTest
+              *CustomerRelationIntegrationTest
+              *CustomerAccessMatrixIntegrationTest
+              *OfficeDataPurger*IntegrationTest
+              *OfficeCloseIntegrationTest
+              com.sairo.be.domain.task.*
+              *CustomerQuery*
+              com.sairo.be.domain.contract.*
+              com.sairo.be.domain.home.*
+              com.sairo.be.domain.settlement.*
+              *CustomerList*
+              *OfficeRegistrationIntegrationTest
+              *OfficeEvidenceUploadIntegrationTest
+              com.sairo.be.domain.office.*
+              com.sairo.be.domain.visit.*
+          - name: common
+            tests: |
+              *OpsConsentIntegrationTest
+              *OpsConsoleIntegrationTest
+              *domain.auth.*
+              *ResponseCacheControlIntegrationTest
+              *OpenApiDocumentationTest
+              *SecurityHeadersTest
+              *ArchitectureConventionTest
+              *global.security.*
+              *LaunchScenarioSignupIntegrationTest
+              *LegalNotice*
+              *PolicyDocument*
+              *PublicPricing*
+              *PublicCompanyInfo*
+              *V13UpgradeTest
+              *LateMigrationNumberTest
+              *OperatorIndependentPoolIntegrationTest
+              *TermsNoticeGuardCoverageTest
+              *ApiAccessDeclarationTest
+              *DatabaseRuntimePolicyTest
+              *SairoBeApplicationTests
+              *JdbcPlanPolicyIntegrationTest
+              *MigrateProfileContextTest
+              *RetentionGroupPurgerIntegrationTest
+              *LegalRetentionBatchIntegrationTest
+              *StoredFileRetentionIntegrationTest
+              *OpsDeletionQueueIntegrationTest
+              *RequestRateLimiter*
+              *IndependentTransactions*
+              *DatabaseCleanerRedisIntegrationTest
+              *Redis*
+              *RateLimit*
+              *Session*
+              *.domain.auth.*
+              com.sairo.be.architecture.*
+              com.sairo.be.SairoBeApplicationTests
+              com.sairo.be.schema.*
+              com.sairo.be.domain.legal.*
+              com.sairo.be.global.security.access.*
+              *ArchiveGrant*
+              *ReturnGrant*
+              *OpsDeletionQueue*
+              *LogMasking*
+              *StaffOwnerOnlyBoundary*
+              *ErrorCodeTest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Lint and test deploy script
+        if: matrix.name == 'common'
         run: |
           shellcheck deploy/deploy.sh
           python3 deploy/scripts/tests/test_deploy_script.py
@@ -50,90 +149,7 @@ jobs:
 
       - name: Run formatting checks and selected tests
         env:
-          TARGETED_TESTS: |
-            *OpsConsentIntegrationTest
-            *OpsConsoleIntegrationTest
-            *OfficeSubprocessing*
-            *domain.auth.*
-            *ResponseCacheControlIntegrationTest
-            *OpenApiDocumentationTest
-            *SecurityHeadersTest
-            *ArchitectureConventionTest
-            *global.security.*
-            *LaunchScenarioSignupIntegrationTest
-            *LegalNotice*
-            *PolicyDocument*
-            *PublicPricing*
-            *PublicCompanyInfo*
-            *ExportColumnsIntegrationTest
-            *ExportGenerationIntegrationTest
-            *ExportIntegrationTest
-            *domain.property.*
-            *OfficeDataPurger*
-            *OpsPrivacyRecordIntegrationTest
-            *S3ObjectStorageTest
-            *ListSortTest
-            *DemandMatch*
-            *MatchScanTest
-            *V13UpgradeTest
-            *LateMigrationNumberTest
-            *OfficeWriteRestriction*
-            *RestrictedOfficeQueryIntegrationTest
-            *OfficeSubprocessingRestrictionIntegrationTest
-            *OperatorIndependentPoolIntegrationTest
-            *TermsNoticeGuardCoverageTest
-            *FieldSearch*
-            *PropertyBuildingUnits*
-            *UnitAddressTest
-            *CustomerRelationIntegrationTest
-            *CustomerAccessMatrixIntegrationTest
-            *ApiAccessDeclarationTest
-            *DatabaseRuntimePolicyTest
-            *SairoBeApplicationTests
-            *LaunchScenarioPropertyCustomerIntegrationTest
-            *ImportExecuteIntegrationTest
-            *ImportRowNormalizerTest
-            *JdbcPlanPolicyIntegrationTest
-            *CountJobConditionKeyTest
-            *MigrateProfileContextTest
-            *ImportPropertyActivationIntegrationTest
-            *OfficeDataPurger*IntegrationTest
-            *RetentionGroupPurgerIntegrationTest
-            *LegalRetentionBatchIntegrationTest
-            *StoredFileRetentionIntegrationTest
-            *OpsDeletionQueueIntegrationTest
-            *OfficeCloseIntegrationTest
-            *RequestRateLimiter*
-            *IndependentTransactions*
-            *DatabaseCleanerRedisIntegrationTest
-            *Redis*
-            *RateLimit*
-            *Session*
-            *.domain.auth.*
-            *GoogleSheet*
-            *GoogleDriveClientTest
-            com.sairo.be.architecture.*
-            com.sairo.be.SairoBeApplicationTests
-            com.sairo.be.domain.migration.*
-            com.sairo.be.schema.*
-            com.sairo.be.domain.property.controller.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.*
-            com.sairo.be.global.security.access.*
-            *CustomerQuery*
-            com.sairo.be.domain.contract.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.settlement.*
-            *ArchiveGrant*
-            *ReturnGrant*
-            *OpsDeletionQueue*
-            *ObjectStorage*
-            *LogMasking*
-            *CustomerList*
-            *StaffOwnerOnlyBoundary*
-            *OfficeRegistrationIntegrationTest
-            *OfficeEvidenceUploadIntegrationTest
-            *ErrorCodeTest
+          TARGETED_TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
           args=()

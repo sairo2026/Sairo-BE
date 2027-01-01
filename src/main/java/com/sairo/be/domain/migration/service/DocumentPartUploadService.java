@@ -10,7 +10,6 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.AdvisoryLock;
-import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -27,7 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
-import lombok.extern.slf4j.Slf4j;
+import java.util.concurrent.Semaphore;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -35,12 +34,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
-@Slf4j
 @Profile("!migrate")
 @Service
 public class DocumentPartUploadService implements PartUploads {
 
   private static final int MAX_OPEN_PER_USER = 10;
+  private static final int RETRY_SECONDS = 2;
   private static final RateLimitRule PARTS =
       RateLimitRule.of("document-upload-part", 120, Duration.ofMinutes(1));
 
@@ -52,7 +51,9 @@ public class DocumentPartUploadService implements PartUploads {
   private final RequestRateLimiter limits;
   private final TransactionTemplate transaction;
   private final Clock clock;
-  private final boolean enabled;
+  private final boolean documentsEnabled;
+  private final boolean photosEnabled;
+  private final Semaphore receiving;
 
   public DocumentPartUploadService(
       PartUploadRepository documents,
@@ -63,7 +64,9 @@ public class DocumentPartUploadService implements PartUploads {
       RequestRateLimiter limits,
       TransactionTemplate transaction,
       Clock clock,
-      @Value("${sairo.document-part-upload-enabled:false}") boolean enabled) {
+      @Value("${sairo.document-part-upload-enabled:false}") boolean documentsEnabled,
+      @Value("${sairo.property-photo-part-upload-enabled:false}") boolean photosEnabled,
+      @Value("${sairo.part-upload-receive-slots:8}") int receiveSlots) {
     this.documents = documents;
     this.uploads = uploads;
     this.splitter = splitter;
@@ -72,13 +75,30 @@ public class DocumentPartUploadService implements PartUploads {
     this.limits = limits;
     this.transaction = transaction;
     this.clock = clock;
-    this.enabled = enabled;
+    this.documentsEnabled = documentsEnabled;
+    this.photosEnabled = photosEnabled;
+    this.receiving = new Semaphore(receiveSlots);
+  }
+
+  @Override
+  public void requireReceiving(Kind kind) {
+    if (!enabled(kind)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+  }
+
+  @Override
+  public void requireAssembling(Kind kind) {
+    if (!enabled(kind)) {
+      throw ImportRequestParser.invalid(
+          "uploadId", FieldErrorCode.NOT_ALLOWED, "지금은 나눠 올릴 수 없습니다. 파일을 한 번에 올려 주세요.");
+    }
   }
 
   @Override
   @Transactional
   public Progress start(Target target, Start request) {
-    requireEnabled();
+    requireReceiving(target.kind());
     String extension = extension(request.fileName());
     if (!target.kind().extensions().contains(extension)) {
       throw ImportRequestParser.invalid(
@@ -100,9 +120,9 @@ public class DocumentPartUploadService implements PartUploads {
     advisoryLock.lockForTransaction("document-upload:" + target.userId());
     Optional<DocumentUpload> resumable = documents.findResumable(target, size, sha256);
     if (resumable.isPresent()) {
-      return view(resumable.get());
+      return view(target, resumable.get());
     }
-    if (documents.countOpen(target.userId()) >= MAX_OPEN_PER_USER) {
+    if (documents.countOpen(target.kind(), target.userId()) >= MAX_OPEN_PER_USER) {
       throw new BusinessException(ErrorCode.RATE_LIMITED);
     }
     int partBytes = ImportLargeUploadPolicy.PART_BYTES;
@@ -115,24 +135,37 @@ public class DocumentPartUploadService implements PartUploads {
             partBytes,
             (int) ((size + partBytes - 1) / partBytes),
             clock.instant());
-    return view(own(target, id, false));
+    return view(target, own(target, id, false));
   }
 
   @Override
   @Transactional(readOnly = true)
   public Progress progress(Target target, long uploadId) {
-    return view(own(target, uploadId, false));
+    requireReceiving(target.kind());
+    return view(target, own(target, uploadId, false));
   }
 
   @Override
   public void receive(Target target, long uploadId, int index, InputStream body, long length) {
-    requireEnabled();
+    requireReceiving(target.kind());
     limits.hit(PARTS, String.valueOf(target.userId()));
     DocumentUpload upload = uploading(target, uploadId, false);
     if (index < 0 || index >= upload.partCount()) {
       throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
     }
-    byte[] content = ImportLargeUploadService.read(body, length, upload.sizeOf(index));
+    if (!receiving.tryAcquire()) {
+      throw BusinessException.rateLimited(RETRY_SECONDS);
+    }
+    try {
+      store(target, uploadId, index, body, length, upload.sizeOf(index));
+    } finally {
+      receiving.release();
+    }
+  }
+
+  private void store(
+      Target target, long uploadId, int index, InputStream body, long length, int expected) {
+    byte[] content = ImportLargeUploadService.read(body, length, expected);
     String sha256 = HmacSupport.sha256Hex(content);
     if (alreadyReceived(uploadId, index, sha256)) {
       return;
@@ -166,22 +199,22 @@ public class DocumentPartUploadService implements PartUploads {
   }
 
   @Override
-  @Transactional
   public void cancel(Target target, long uploadId) {
-    if ("COMPLETED".equals(own(target, uploadId, true).status())) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    uploads.cancel(uploadId, clock.instant());
-    AfterCommit.run(() -> deleteParts(uploadId));
+    requireReceiving(target.kind());
+    transaction.executeWithoutResult(
+        status -> {
+          if ("COMPLETED".equals(own(target, uploadId, true).status())) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          uploads.cancel(uploadId, clock.instant());
+        });
+    clearParts(uploadId);
   }
 
   @Override
   @Transactional(readOnly = true)
   public MultipartFile read(Target target, long uploadId) {
-    if (!enabled) {
-      throw ImportRequestParser.invalid(
-          "uploadId", FieldErrorCode.NOT_ALLOWED, "지금은 나눠 올릴 수 없습니다. 파일을 한 번에 올려 주세요.");
-    }
+    requireAssembling(target.kind());
     DocumentUpload upload = uploading(target, uploadId, false);
     List<Part> parts = uploads.parts(uploadId);
     if (parts.size() != upload.partCount()) {
@@ -207,24 +240,15 @@ public class DocumentPartUploadService implements PartUploads {
   public void finish(Target target, long uploadId) {
     uploading(target, uploadId, true);
     documents.complete(uploadId, clock.instant());
-    AfterCommit.run(() -> deleteParts(uploadId));
   }
 
-  private void deleteParts(long uploadId) {
-    try {
-      splitter.deleteParts(uploadId);
-    } catch (RuntimeException e) {
-      log.warn(
-          "나눠 올린 조각을 지우지 못했습니다. uploadId={} failureType={}",
-          uploadId,
-          e.getClass().getSimpleName());
-    }
+  @Override
+  public void clearParts(long uploadId) {
+    splitter.clearParts(uploadId);
   }
 
-  private void requireEnabled() {
-    if (!enabled) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
-    }
+  private boolean enabled(Kind kind) {
+    return kind == Kind.PROPERTY_PHOTO ? photosEnabled : documentsEnabled;
   }
 
   private DocumentUpload own(Target target, long uploadId, boolean lock) {
@@ -245,7 +269,7 @@ public class DocumentPartUploadService implements PartUploads {
     return ImportLargeUploadService.alreadyReceived(uploads.parts(uploadId), index, sha256);
   }
 
-  private Progress view(DocumentUpload upload) {
+  private Progress view(Target target, DocumentUpload upload) {
     return new Progress(
         upload.id(),
         upload.status(),
@@ -254,7 +278,7 @@ public class DocumentPartUploadService implements PartUploads {
         upload.partCount(),
         uploads.parts(upload.id()).stream().map(Part::partNo).toList(),
         upload.uploading()
-            ? TimeRules.toDisplayOffset(upload.updatedAt().plus(ImportLargeUploadPolicy.IDLE_LIMIT))
+            ? TimeRules.toDisplayOffset(upload.updatedAt().plus(target.kind().idleLimit()))
             : null);
   }
 

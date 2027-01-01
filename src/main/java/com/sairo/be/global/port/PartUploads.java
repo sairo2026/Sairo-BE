@@ -2,6 +2,7 @@ package com.sairo.be.global.port;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.io.InputStream;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
@@ -10,18 +11,24 @@ import org.springframework.web.multipart.MultipartFile;
 public interface PartUploads {
 
   enum Kind {
-    CONTRACT_DOCUMENT(20, "contracts/", Set.of("pdf", "jpg", "jpeg", "png")),
+    CONTRACT_DOCUMENT(20, "contracts/", Set.of("pdf", "jpg", "jpeg", "png"), Duration.ofHours(24)),
     REGISTRATION_EVIDENCE(
-        10, "office-registration/", Set.of("pdf", "jpg", "jpeg", "png", "gif", "webp"));
+        10,
+        "office-registration/",
+        Set.of("pdf", "jpg", "jpeg", "png", "gif", "webp"),
+        Duration.ofHours(24)),
+    PROPERTY_PHOTO(10, "properties/", Set.of("jpg", "jpeg", "png", "webp"), Duration.ofHours(1));
 
     private final int maxMegabytes;
     private final String keyPrefix;
     private final Set<String> extensions;
+    private final Duration idleLimit;
 
-    Kind(int maxMegabytes, String keyPrefix, Set<String> extensions) {
+    Kind(int maxMegabytes, String keyPrefix, Set<String> extensions, Duration idleLimit) {
       this.maxMegabytes = maxMegabytes;
       this.keyPrefix = keyPrefix;
       this.extensions = extensions;
+      this.idleLimit = idleLimit;
     }
 
     public int maxMegabytes() {
@@ -34,6 +41,10 @@ public interface PartUploads {
 
     public Set<String> extensions() {
       return extensions;
+    }
+
+    public Duration idleLimit() {
+      return idleLimit;
     }
   }
 
@@ -54,6 +65,10 @@ public interface PartUploads {
       @Schema(nullable = true, description = "이때까지 이어서 보내지 않으면 받은 조각을 지운다")
           OffsetDateTime expiresAt) {}
 
+  void requireReceiving(Kind kind);
+
+  void requireAssembling(Kind kind);
+
   Progress start(Target target, Start request);
 
   Progress progress(Target target, long uploadId);
@@ -65,4 +80,6 @@ public interface PartUploads {
   MultipartFile read(Target target, long uploadId);
 
   void finish(Target target, long uploadId);
+
+  void clearParts(long uploadId);
 }

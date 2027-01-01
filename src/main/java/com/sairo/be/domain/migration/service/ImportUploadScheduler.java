@@ -1,10 +1,15 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.global.port.PartUploads.Kind;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,39 +21,72 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "sairo.batch.enabled", havingValue = "true")
 public class ImportUploadScheduler {
 
-  private static final int LIMIT = 20;
+  private static final int MAX_PER_RUN = 200;
+  private static final Duration BUDGET = Duration.ofSeconds(40);
 
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;
   private final Clock clock;
+  private final Duration budget;
 
+  @Autowired
   public ImportUploadScheduler(
       ImportUploadRepository uploads, ImportUploadSplitter splitter, Clock clock) {
+    this(uploads, splitter, clock, BUDGET);
+  }
+
+  ImportUploadScheduler(
+      ImportUploadRepository uploads, ImportUploadSplitter splitter, Clock clock, Duration budget) {
     this.uploads = uploads;
     this.splitter = splitter;
     this.clock = clock;
+    this.budget = budget;
   }
 
   @Scheduled(initialDelayString = "PT10M", fixedDelayString = "PT30M")
   @SchedulerLock(name = "import-upload-purge", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
   public void purge() {
+    long started = System.nanoTime();
     Instant now = clock.instant();
     Instant idle = now.minus(ImportLargeUploadPolicy.IDLE_LIMIT);
-    int cancelled = uploads.cancelIdle(idle, now);
-    uploads.expireFailed(idle, now);
-    for (Long uploadId : uploads.findWithLeftoverParts(LIMIT)) {
+    int cancelled = step(() -> uploads.cancelIdle(idle, now));
+    for (Kind kind : Kind.values()) {
+      cancelled += step(() -> uploads.cancelIdle(kind, now.minus(kind.idleLimit()), now));
+    }
+    step(() -> uploads.expireFailed(idle, now));
+    step(() -> deleteLeftoverParts(() -> System.nanoTime() - started > budget.toNanos()));
+    step(() -> uploads.deleteFinishedDocuments(idle));
+    if (cancelled > 0) {
+      log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
+    }
+  }
+
+  private static int step(IntSupplier cleanup) {
+    try {
+      return cleanup.getAsInt();
+    } catch (RuntimeException exception) {
+      log.warn(
+          "큰 파일 올리기 정리 한 단계를 다음 차례로 미룹니다. failureType={}", exception.getClass().getSimpleName());
+      return 0;
+    }
+  }
+
+  private int deleteLeftoverParts(BooleanSupplier expired) {
+    int cleaned = 0;
+    for (long uploadId : uploads.findWithLeftoverParts(MAX_PER_RUN)) {
       try {
-        splitter.deleteParts(uploadId);
+        if (!splitter.deleteParts(uploadId, expired)) {
+          break;
+        }
+        cleaned++;
       } catch (RuntimeException exception) {
         log.warn(
             "큰 파일 조각을 지우지 못했습니다. uploadId={} failureType={}",
             uploadId,
             exception.getClass().getSimpleName());
+        uploads.postponeCleanup(uploadId, clock.instant());
       }
     }
-    uploads.deleteFinishedDocuments(idle);
-    if (cancelled > 0) {
-      log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
-    }
+    return cleaned;
   }
 }

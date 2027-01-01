@@ -3,10 +3,14 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.service.ImportUploadScheduler;
+import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.service.PhotoSanitizerTest;
 import com.sairo.be.global.error.ErrorCode;
@@ -15,14 +19,20 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 
 @IntegrationTest
 class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
+
+  @Autowired private ImportUploadRepository uploads;
+  @Autowired private ImportUploadSplitter splitter;
 
   private String photos(long propertyId) {
     return "/api/properties/" + propertyId + "/photos";
@@ -410,5 +420,78 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
     archive(id);
     assertError(
         mockMvc.perform(deleteAs(photos(id) + "/" + second, cookie)), ErrorCode.PROPERTY_ARCHIVED);
+  }
+
+  @Test
+  void 사진_나눠_올리기는_켜기_전에는_시작할_수_없다() throws Exception {
+    var cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "꺼진 기능", categoryIdOf("OFFICETEL"));
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/properties/" + id + "/photo-uploads",
+                "{\"fileName\":\"a.jpg\",\"size\":10,\"sha256\":\"" + "a".repeat(64) + "\"}",
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM import_upload", Integer.class))
+        .isZero();
+  }
+
+  @Test
+  void 사진_나눠_올리기를_끄면_조회와_취소까지_없는_주소가_되고_남은_조각은_정리_작업이_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var cookie = cookieOf(owner);
+    long id = createProperty(cookie, "도중에 끈 기능", categoryIdOf("OFFICETEL"));
+    long uploadId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_upload (kind, subject_id, user_id, office_id, membership_id,"
+                + " file_name, file_size, file_sha256, part_bytes, part_count, created_at,"
+                + " updated_at) VALUES ('PROPERTY_PHOTO', ?, ?, ?, ?, 'file.jpg', 1, ?, 1, 1,"
+                + " now(), now()) RETURNING id",
+            Long.class,
+            id,
+            owner.principal().userId(),
+            owner.principal().officeId(),
+            owner.principal().membershipId(),
+            "a".repeat(64));
+    objectStorage.put("properties/part", new byte[] {1}, "application/octet-stream");
+    jdbcTemplate.update(
+        "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256, created_at)"
+            + " VALUES (?, 0, 'properties/part', ?, now())",
+        uploadId,
+        "a".repeat(64));
+    archive(id);
+    String url = "/api/properties/" + id + "/photo-uploads";
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                url,
+                "{\"fileName\":\"a.jpg\",\"size\":10,\"sha256\":\"" + "a".repeat(64) + "\"}",
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(
+            withSession(
+                put(url + "/" + uploadId + "/parts/0")
+                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .content(new byte[] {1}),
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    for (long requested : new long[] {uploadId, Long.MAX_VALUE}) {
+      String one = url + "/" + requested;
+      for (var request :
+          List.of(
+              jsonPostAs(one + "/complete", "{}", cookie),
+              authedGet(one, cookie),
+              deleteAs(one, cookie))) {
+        assertError(mockMvc.perform(request), ErrorCode.RESOURCE_NOT_FOUND);
+      }
+    }
+    assertThat(objectStorage.find("properties/part")).isPresent();
+
+    jdbcTemplate.update("UPDATE import_upload SET updated_at = now() - interval '61 minutes'");
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+    assertThat(objectStorage.find("properties/part")).isEmpty();
   }
 }

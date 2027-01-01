@@ -15,11 +15,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
+import com.sairo.be.domain.property.service.PropertyPhotoDeletionScheduler;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoleDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
@@ -42,6 +45,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -54,6 +58,7 @@ import org.springframework.test.web.servlet.request.AbstractMockHttpServletReque
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
 @TestPropertySource(properties = "sairo.export.schedule-enabled=true")
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
@@ -69,11 +74,6 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     }
   }
 
-  @FunctionalInterface
-  private interface Work {
-    void run() throws Exception;
-  }
-
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
   @Autowired private Clock clock;
@@ -83,6 +83,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
+  @Autowired private PropertyPhotoDeletionRepository photos;
   @Autowired private ExportGenerationService exports;
   @Autowired private ExportScheduleRunner scheduleRunner;
 
@@ -210,7 +211,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 배포_검증은_이름이_같아도_내용이_다른_제약과_트리거를_거부한다() throws Exception {
-    for (int version : List.of(145, 146, 147, 149)) {
+    for (int version : List.of(145, 146, 147, 149, 166)) {
       assertThat(verifiedAfter(version, "SELECT 1")).as("V" + version).isTrue();
     }
     for (var target :
@@ -525,6 +526,43 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     return file;
   }
 
+  @Test
+  void 역할을_쓰는_동안과_끝난_뒤에도_공용_연결은_원래_계정을_쓴다() throws Exception {
+    HikariDataSource shared = dataSource.unwrap(HikariDataSource.class);
+    as(
+        MEMBER,
+        () -> {
+          shared.getHikariPoolMXBean().softEvictConnections();
+          assertThat(users(shared, 2)).containsOnly(postgres.getUsername());
+          assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+              .isEqualTo(MEMBER);
+        });
+    assertThat(users(shared, shared.getMaximumPoolSize())).containsOnly(postgres.getUsername());
+    assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+        .isEqualTo(postgres.getUsername());
+  }
+
+  private static List<String> users(DataSource pool, int count) throws SQLException {
+    List<Connection> held = new ArrayList<>();
+    List<String> users = new ArrayList<>();
+    try {
+      for (int i = 0; i < count; i++) {
+        Connection connection = pool.getConnection();
+        held.add(connection);
+        try (var statement = connection.createStatement();
+            var result = statement.executeQuery("SELECT current_user")) {
+          result.next();
+          users.add(result.getString(1));
+        }
+      }
+    } finally {
+      for (Connection connection : held) {
+        connection.close();
+      }
+    }
+    return users;
+  }
+
   private static int version(Path path) {
     String name = path.getFileName().toString();
     if ("apply-trusted-devices.sql".equals(name)) {
@@ -534,20 +572,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
   }
 
-  private void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
+  private void as(String role, RuntimeRoleDataSource.Work work) throws Exception {
+    RuntimeRoleDataSource.as(dataSource, role, work);
   }
 
   private static <T extends AbstractMockHttpServletRequestBuilder<T>> T signed(
@@ -728,6 +754,21 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("import_upload_part")).isZero();
     assertThat(jdbcTemplate.queryForList("SELECT status FROM export_job ORDER BY id", String.class))
         .containsOnly("COMPLETED");
+  }
+
+  @Test
+  void 사진_삭제_재시도는_운영_서버_권한으로_다른_표를_확인하고_지운다() throws Exception {
+    String key = "properties/1/00000000-0000-0000-0000-000000000001.jpg";
+    objectStorage.put(key, new byte[] {1}, "image/jpeg");
+    jdbcTemplate.update(
+        "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
+            + " VALUES ('PROPERTY_PHOTO', 1, ?)",
+        key);
+
+    as(OPERATOR, () -> new PropertyPhotoDeletionScheduler(photos, objectStorage).deletePending());
+
+    assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(count("deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'")).isZero();
   }
 
   @Test

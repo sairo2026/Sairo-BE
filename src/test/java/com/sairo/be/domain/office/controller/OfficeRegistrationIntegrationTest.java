@@ -444,6 +444,13 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
     assertError(mockMvc.perform(parted), ErrorCode.INVALID_REQUEST)
         .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"))
         .andExpect(jsonPath("$.fieldErrors[0].code").value("NOT_ALLOWED"));
+    assertError(
+            mockMvc.perform(
+                evidenceRequest(Long.MAX_VALUE, session, Map.of())
+                    .param("evidenceType", REQUIRED[0])
+                    .param("uploadId", "1")),
+            ErrorCode.INVALID_REQUEST)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"));
     submit(id, session, REQUIRED).andExpect(status().isOk());
   }
 

@@ -2,6 +2,8 @@ package com.sairo.be.domain.contract.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -21,15 +23,19 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -38,7 +44,7 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
 
   private static final int PART = ImportLargeUploadPolicy.PART_BYTES;
 
-  @Autowired private InMemoryObjectStorage storage;
+  @MockitoSpyBean private InMemoryObjectStorage storage;
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
 
@@ -129,6 +135,15 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
     assertThat(resumed.get("receivedParts").toString()).isEqualTo("[1]");
     part(ownerCookie, id, 0, content).andExpect(status().isNoContent());
     assertError(submit("/documents", id, content), ErrorCode.INVALID_REQUEST);
+    List<Boolean> deletedInTransaction = new ArrayList<>();
+    doAnswer(
+            call -> {
+              deletedInTransaction.add(
+                  TransactionSynchronizationManager.isActualTransactionActive());
+              return call.callRealMethod();
+            })
+        .when(storage)
+        .delete(anyString());
     long documentId =
         AuthFlowSupport.json(
                 submit("/documents", id, null).andExpect(status().isCreated()).andReturn())
@@ -150,6 +165,7 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
     part(ownerCookie, next, 0, revised).andExpect(status().isNoContent());
     submit("/documents/" + documentId + "/revision", next, null).andExpect(status().isCreated());
     assertThat(longValue("SELECT count(*) FROM contract_document")).isEqualTo(2);
+    assertThat(deletedInTransaction).containsExactly(false, false, false);
   }
 
   @Test

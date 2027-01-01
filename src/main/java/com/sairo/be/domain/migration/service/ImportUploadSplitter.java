@@ -11,6 +11,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import java.io.IOException;
@@ -22,6 +23,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +46,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private static final Duration BEAT = Duration.ofSeconds(5);
   private static final int MAX_ATTEMPTS = 3;
   private static final int FILE_NAME_MAX = 255;
+  private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
   private static final String TEMP_PREFIX = "sairo-import-";
 
   private static final class Abandoned extends RuntimeException {
@@ -134,10 +137,37 @@ public class ImportUploadSplitter implements DisposableBean {
   }
 
   public void deleteParts(long uploadId) {
-    for (Part part : uploads.parts(uploadId)) {
-      objectStorage.delete(part.objectKey());
+    deleteParts(uploadId, () -> false);
+  }
+
+  void clearParts(long uploadId) {
+    AfterCommit.run(
+        () -> {
+          try {
+            deleteParts(uploadId);
+          } catch (RuntimeException exception) {
+            log.warn(
+                "나눠 올린 조각을 지우지 못해 정리 작업에 맡깁니다. uploadId={} failureType={}",
+                uploadId,
+                exception.getClass().getSimpleName());
+          }
+        });
+  }
+
+  boolean deleteParts(long uploadId, BooleanSupplier expired) {
+    List<Integer> deleted = new ArrayList<>();
+    try {
+      for (Part part : uploads.leftoverParts(uploadId)) {
+        if (expired.getAsBoolean()) {
+          return false;
+        }
+        objectStorage.delete(part.objectKey(), DELETE_TIMEOUT);
+        deleted.add(part.partNo());
+      }
+      return true;
+    } finally {
+      uploads.deletePartRows(uploadId, deleted);
     }
-    uploads.deletePartRows(uploadId);
   }
 
   private void split(long uploadId) {
