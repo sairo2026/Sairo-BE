@@ -44,7 +44,8 @@ class ColdReadProbeTest {
           "property_offer",
           "customer",
           "property",
-          "visit_coordination");
+          "visit_coordination",
+          "task");
   private static final Map<String, String> SHIPPED =
       new TreeMap<>(
           Map.of(
@@ -58,7 +59,9 @@ class ColdReadProbeTest {
                   + " deposit_amount, monthly_rent_amount, premium_amount)"
                   + " WHERE status IN ('AVAILABLE','NEGOTIATING')",
               "ix_visit_coordination_visit_cover",
-              "visit_coordination (id) INCLUDE (office_id, status, customer_id)"));
+              "visit_coordination (id) INCLUDE (office_id, status, customer_id)",
+              "ix_task_related_property",
+              "task (related_property_id) WHERE related_property_id IS NOT NULL"));
   private static final Map<String, String> EXTRA = Map.of();
 
   @Autowired MockMvc mockMvc;
@@ -94,11 +97,10 @@ class ColdReadProbeTest {
             ((Number) other.get("first_member_id")).longValue());
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
-    buildIndexes();
-    writes();
+    unlimited("VACUUM (ANALYZE) " + String.join(", ", TABLES));
     requests();
-    importLinks();
-    propertyTasks();
+    partyNames();
+    buildIndexes();
   }
 
   private Cookie owner(long officeId, long member) {
@@ -158,9 +160,9 @@ class ColdReadProbeTest {
   }
 
   private void requests() throws Exception {
-    List<String> variants = new ArrayList<>(List.of("beside+index"));
+    List<String> variants = new ArrayList<>(List.of("beside+index", "inline+index"));
     String today = LocalDate.now(SEOUL).toString();
-    for (String target : List.of("home", "calendar", "property-last")) {
+    for (String target : List.of("home", "calendar", "property-last", "customer-last")) {
       for (int i = 0; i < 300; i++) {
         send(target, today, i % 2 == 0 ? large : mid);
       }
@@ -171,7 +173,7 @@ class ColdReadProbeTest {
         boolean index = variant.contains("index") || variant.equals("all");
         enable(SHIPPED.keySet(), index);
         enable(EXTRA.keySet(), variant.equals("all"));
-        for (String target : List.of("home", "calendar", "property-last")) {
+        for (String target : List.of("home", "calendar", "property-last", "customer-last")) {
           boolean beside = variant.contains("beside") || variant.equals("all");
           Semaphore readers =
               (Semaphore)
@@ -201,13 +203,61 @@ class ColdReadProbeTest {
           case "calendar" ->
               get("/api/home/calendar?date=" + today + "&visitLimit=20").cookie(cookie);
           default ->
-              post("/api/properties/slice")
+              post(target.startsWith("customer") ? "/api/customers/slice" : "/api/properties/slice")
                   .cookie(cookie, new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
                   .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
                   .contentType(MediaType.APPLICATION_JSON)
                   .content("{\"criteria\":{},\"edge\":\"LAST\",\"size\":25}");
         };
     assertThat(mockMvc.perform(request).andReturn().getResponse().getStatus()).isEqualTo(200);
+  }
+
+  private void partyNames() {
+    String condition =
+        " WHERE oo.property_id = ANY (?) AND oo.start_date <= current_date"
+            + " AND (oo.end_date IS NULL OR oo.end_date >= current_date)";
+    String before =
+        "SELECT oo.property_id, cu.name FROM property_owner_occupant oo JOIN customer cu"
+            + " ON cu.id = oo.customer_id AND cu.office_id = oo.office_id"
+            + condition
+            + " AND oo.role = 'OWNER' ORDER BY oo.start_date DESC, oo.id";
+    String after =
+        "SELECT oo.property_id, oo.role, COALESCE(visible.name, (SELECT cu.name FROM customer cu"
+            + " WHERE cu.id = oo.customer_id AND cu.office_id = oo.office_id))"
+            + " FROM property_owner_occupant oo LEFT JOIN customer visible ON visible.office_id = "
+            + office
+            + " AND visible.id = oo.customer_id AND visible.deleted_at IS NULL"
+            + condition
+            + " AND oo.office_id = "
+            + office
+            + " AND oo.role IN ('OWNER', 'OCCUPANT') ORDER BY oo.start_date DESC, oo.id";
+    Long[] ids =
+        jdbc.queryForList(
+                "SELECT id FROM property WHERE office_id = ? AND deleted_at IS NULL"
+                    + " AND registration_stage = 'ACTIVE' ORDER BY updated_at, id LIMIT 25",
+                Long.class,
+                office)
+            .toArray(Long[]::new);
+    StringBuilder rows = new StringBuilder("form,round,ms,pages_read,rows\n");
+    for (int round = 1; round <= 5; round++) {
+      for (String form : List.of("before-owner-25", "after-both-25", "after-both-13")) {
+        Long[] part = form.endsWith("13") ? java.util.Arrays.copyOf(ids, 13) : ids;
+        cold();
+        jdbc.queryForObject("SELECT count(*) FROM office WHERE id = ?", Long.class, office);
+        jdbc.execute("SELECT pg_stat_statements_reset()");
+        long start = System.nanoTime();
+        int found =
+            jdbc.queryForList(form.startsWith("before") ? before : after, (Object) part).size();
+        double elapsed = (System.nanoTime() - start) / 1e6;
+        long pages =
+            jdbc.queryForObject(
+                "SELECT coalesce(sum(shared_blks_read), 0)::bigint FROM pg_stat_statements"
+                    + " WHERE query LIKE 'SELECT oo.property_id%'",
+                Long.class);
+        rows.append(String.format("%s,%d,%.1f,%d,%d%n", form, round, elapsed, pages, found));
+      }
+    }
+    PerfReport.write("probe-party-names.csv", rows.toString());
   }
 
   private void record(String target, String variant, int round, double latency) {
