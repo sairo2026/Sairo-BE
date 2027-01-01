@@ -14,7 +14,7 @@ def arguments():
     if a.mode=='check':
         if a.route: refuse('check takes no route')
         return a
-    if not re.fullmatch('(8080|8081) (8082|8083) [0-9a-f]{40}',' '.join(a.route)): refuse('give the member port, the operator port and the full image SHA')
+    if len(a.route)!=3 or not re.fullmatch('(8080|8081) (8082|8083) [0-9a-f]{40}',' '.join(a.route)): refuse('give the member port, the operator port and the full image SHA')
     if not a.run_id or not re.fullmatch('[0-9a-f]{40}',a.sha or ''): refuse('--run-id and --sha are required')
     if a.rollback_sha is not None and (not re.fullmatch('[0-9a-f]{40}',a.rollback_sha) or a.rollback_sha==a.sha): refuse('--rollback-sha must be the full SHA of the image before the released one')
     if a.route[2] not in(a.sha,a.rollback_sha): refuse('another image than --sha needs --rollback-sha with the same full SHA')

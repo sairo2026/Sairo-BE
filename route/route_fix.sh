@@ -103,6 +103,12 @@ word() {
         printf -v "$name" %s "$found"
     done
 }
+floor_of() {
+    local text
+    { text=$(quick env cat "$1"); } 2>/dev/null && [[ "$text" =~ ^[1-9][0-9]{0,3}$ ]] || return 1
+    quick cmp -s - "$1" <<<"$text" || printf %s "$text" | quick cmp -s - "$1" || return 1
+    echo "$text"
+}
 cat() { quick env cat "$@" || { cat_failed=true; return 1; }; }
 rendered() {
     local IMAGE_TAG=$2 OPS_ROUTE_PORT=$4 NGINX_REVISION=$((10#$5 - 1)) cat_failed=false
@@ -181,6 +187,7 @@ on_disk() { same_pair "$1" "$UPSTREAM" "$ROUTE"; }
 install_pair() {
     timeout -k 1 5 bash -c 'cp "$1/upstream" "$2" && cp "$1/route" "$3" && chmod 644 "$2" "$3"' copy "$1" "$UPSTREAM.new" "$ROUTE.new" \
         && timeout -k 1 10 sync "$UPSTREAM.new" "$ROUTE.new" && same_pair "$1" "$UPSTREAM.new" "$ROUTE.new" || return 1
+    [ "$(marker)" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 1; }
     if [ "$route_exit_code" = 1 ]; then
         left 500 || { echo "[route] less than 500s left, the files were not replaced" >&2; return 1; }
         trap '' INT TERM HUP
@@ -344,7 +351,7 @@ import split_rollback_allows runtime_schema_allows runtime_schema_through consen
     || refuse "the deployed script does not have what this tool needs"
 HEALTH_WAIT_SECONDS=180
 HEALTH_ATTEMPTS=60
-RUNTIME_SCHEMA_FLOOR_FILE=$DIR/minimum-runtime-schema CONSENT_RULE_MARKER=$DIR/consent-rule-required
+CONSENT_RULE_MARKER=$DIR/consent-rule-required
 DEPLOY_NOW_EPOCH=$(date -u +%s) ALLOW_PRE_CONSENT_RULE_IMAGE=false SPLIT_FLOW=split FIRST_SPLIT=false
 ECR_REPOSITORY_URI=$ECR_REGISTRY/sairo-be IMAGE_TAG="" TARGET_SCHEMA=""
 route_member=$(container_of "$MEMBER") route_ops=$(container_of "$OPS")
@@ -360,12 +367,14 @@ for container in "$route_ops" "$route_member"; do
         || refuse "$container does not have the image $TAG of the official repository"
     same_build "$container" "$TAG" || refuse "$container is not confirmed to run the same build as the official image $TAG"
 done
+route_floor=$(floor_of "$DIR/minimum-runtime-schema") || refuse "the schema this database needs is not recorded or cannot be read"
+route_saved=$(quick mktemp -d "$DIR/route-fix.XXXXXX") && quick mkdir "$route_saved/next" "$route_saved/earlier" "$route_saved/return" || refuse "no place for the earlier files"
+RUNTIME_SCHEMA_FLOOR_FILE=$route_saved/floor
+printf '%s\n' "$route_floor" > "$RUNTIME_SCHEMA_FLOOR_FILE" && [ "$(floor_of "$RUNTIME_SCHEMA_FLOOR_FILE")" = "$route_floor" ] || refuse "the schema this database needs could not be kept for this run"
 split_rollback_allows "$TAG" || refuse "the image $TAG is not allowed on this database"
-[[ "$(noted "$RUNTIME_SCHEMA_FLOOR_FILE")" =~ ^[1-9][0-9]{0,3}$ ]] || refuse "the schema this database needs is not recorded or cannot be read"
 route_sites=$(timeout -k 1 10 grep -rlE 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${CONF%/conf.d}" | grep -vxF -e "$UPSTREAM" -e "$ROUTE" || true)
 [ -n "$route_sites" ] || refuse "no site uses the managed route"
 
-route_saved=$(quick mktemp -d "$DIR/route-fix.XXXXXX") && quick mkdir "$route_saved/next" "$route_saved/earlier" "$route_saved/return" || refuse "no place for the earlier files"
 route_before=$(marker)
 [ "$route_before" != none ] || refuse "nginx is not running or does not report its route. Run check: only if the files are a complete pair and accepted by nginx -t, a person starts nginx and runs check again"
 [[ "$route_before" =~ ^route-([0-9a-f]{12})-(808[01])-(808[23])-([0-9]+)$ ]] || refuse "the running route $route_before is not understood"

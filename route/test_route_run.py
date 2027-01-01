@@ -93,7 +93,7 @@ class Run(unittest.TestCase):
         self.assertEqual(self.run_tool(*base,'--rollback-sha',OLD),0); self.assertIn('before 22222222',self.sent[0][1]['Comment']); self.assertTrue(self.sent[0][1]['Parameters']['commands'][0].endswith(' route restore 8081 8083 '+OLD+' 1798840800 '+NEW+' '+OLD))
         self.assertEqual(self.run_tool(*self.restore,'--rollback-sha',OLD),0); self.assertTrue(self.sent[1][1]['Parameters']['commands'][0].endswith(' '+NEW+' '+OLD))
     def test_incomplete_arguments_send_nothing(self):
-        for a in (('restore',),('restore','8082','8083',NEW,'--run-id','r','--sha',NEW),('restore','8081','8083',NEW[:12],'--run-id','r','--sha',NEW),('restore','8081','8083',NEW,'--sha',NEW),('check','8081')):
+        for a in (('restore',),('restore','8082','8083',NEW,'--run-id','r','--sha',NEW),('restore','8081','8083',NEW[:12],'--run-id','r','--sha',NEW),('restore','8081','8083',NEW,'--sha',NEW),('restore','8081 8083',NEW,'--run-id','r','--sha',NEW),('restore','8081 8083 '+NEW,'--run-id','r','--sha',NEW),('restore','8081','8083 '+NEW,'--run-id','r','--sha',NEW),('check','8081')):
             self.assertIn('REFUSED',str(self.run_tool(*a)))
         self.assertEqual(self.sent,[])
     def test_lock_is_read_just_before_sending(self):

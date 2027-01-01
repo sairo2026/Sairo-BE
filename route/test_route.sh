@@ -103,6 +103,7 @@ curl() {
     if [ -f $B/skew ]; then n=$(<"$B/skew"); fi
     echo "Date: $(LC_ALL=C command date -u -d "@$(($(<"$B/now") + n))" '+%a, %d %b %Y %H:%M:%S GMT')" ;;
   *8099/route*)
+    if [ -f $B/floor-later ]; then command mv $B/floor-later $B/sairo/minimum-runtime-schema; fi
     if [ -f $B/down ]; then return 7; fi
     if [ -f $B/reads-left ]; then n=$(<"$B/reads-left"); if [ $n -le 1 ]; then rm $B/reads-left; load $B/read; if [ -f $B/dies-with-read ]; then for n in $(<"$B/dies-with-read"); do : > "$B/dead-$n"; done; fi; else echo $((n - 1)) > $B/reads-left; fi; fi
     if [ -f $B/marker-turn ]; then
@@ -408,10 +409,28 @@ if case_ 'files refused while the earlier image fits'; then touch "$B/reject"; r
 if case_ 'route changes before the first start'; then stopped; echo "1 route-${O:0:12}-8081-8083-9" > "$B/marker-turn"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'the running route changed or cannot be read, sairo-api-ops-alt-1 was not started' "$B/out" || bad "no reason"; unlogged '^start'; loads 0; fi
 if case_ 'route changes before the second start'; then stopped; echo "2 route-${O:0:12}-8081-8083-9" > "$B/marker-turn"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'the running route changed or cannot be read, sairo-api-alt-1 was not started' "$B/out" || bad "no reason"; logged 'start sairo-api-ops-alt-1'; unlogged 'start sairo-api-alt-1'; loads 0; fi
 if case_ 'route cannot be read before the start'; then stopped; echo '1 none' > "$B/marker-turn"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'the running route changed or cannot be read' "$B/out" || bad "no reason"; unlogged '^start'; loads 0; fi
-if case_ 'unreadable schema floor'; then echo x > "$B/sairo/minimum-runtime-schema"; restore_old; expect 1 "$NEWR" 'is not allowed on this database'; loads 0; fi
+if case_ 'unreadable schema floor'; then echo x > "$B/sairo/minimum-runtime-schema"; restore_old; expect 1 "$NEWR" 'is not recorded or cannot be read'; loads 0; fi
+for bytes in '1\0009\n' '169\000\n' '169\n\000' '\000169\n' '169\n\n' '169 \n' '0169\n' '169\r\n' ''; do
+  if case_ "damaged schema floor [$bytes]"; then printf "$bytes" > "$B/sairo/minimum-runtime-schema"; echo 132 v1 > "$B/labels-old"; stopped; restore_old; expect 1 "$NEWR" 'is not recorded or cannot be read'; unlogged '^start'; loads 0; fi
+done
+if case_ 'schema floor without its line end'; then printf 169 > "$B/sairo/minimum-runtime-schema"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
+if case_ 'the schema floor that was read first is used for the way back'; then echo 100 > "$B/floor-later"; echo 168 v1 > "$B/labels-new"; echo 8081 > "$B/dies"; restore_old; [ ! -f "$B/floor-later" ] || bad "not reached"; expect 2 "$OLDR" 'the earlier servers are not put back'; loads 1; fi
+late_reload() { conf "$O" 8081 8083; cp -r "$B/nginx/conf.d" "$B/read"; echo $1 > "$B/reads-left"; }
+disk_now() { sha256sum "$B"/nginx/conf.d/*.conf; }
+if case_ 'a late reload ends just before the files are replaced'; then late_reload 2; before=$(disk_now); restore_old; expect 1 "$OLDR" 'the running route is no longer route-1.*the files were not replaced'; [ "$before" = "$(disk_now)" ] || bad "files changed"; untouched; loads 0; fi
+for file in upstream route; do
+  if case_ "a late reload ends after replacing the $file file fails"; then
+    late_reload 3; before=$(disk_now); echo "sairo-api-$file.conf" > "$B/mv-fails"; restore_old; unseen 0; route $OLDR || bad route
+    grep -q 'the running route is no longer route-1' "$B/out" || bad "no reason"; ! grep -q "route-${N:0:12}" "$B/nginx/conf.d/sairo-api-upstream.conf" || bad "the former files were written"
+    [ $file = route ] || [ "$before" = "$(disk_now)" ] || bad "files changed"; ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+  fi
+done
+if case_ 'marker is silent once just before the files are replaced'; then echo '1 none once' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 1 "$NEWR" 'cannot be read, the files were not replaced'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
+if case_ 'marker stays silent just before the files are replaced'; then echo '1 none' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 2 "$NEWR" 'nothing was changed, but the files'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
+if case_ 'marker is silent once before the running pair is written again'; then : > "$B/nginx/conf.d/sairo-api-route.conf"; echo '2 none once' > "$B/marker-turn"; echo sairo-api-upstream.conf > "$B/mv-fails"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'what nginx has read cannot be confirmed, do not reload or restart nginx' "$B/out" || bad "no warning"; [ ! -s "$B/nginx/conf.d/sairo-api-route.conf" ] || bad written; route $NEWR || bad route; loads 0; fi
 if case_ 'schema floor breaks off while it is read'; then
   mkdir "$B/bin"; printf '#!/bin/bash\ncase "$*" in *minimum-runtime-schema*) echo 16; exit 1 ;; esac; exec %s "$@"\n' "$(command -v cat)" > "$B/bin/cat"; chmod +x "$B/bin/cat"
-  echo 168 v1 > "$B/labels-old"; restore_old; expect 1 "$NEWR" 'is not allowed on this database'; loads 0
+  echo 168 v1 > "$B/labels-old"; restore_old; expect 1 "$NEWR" 'is not recorded or cannot be read'; loads 0
 fi
 if case_ 'interrupted while a started server is asked'; then stopped; echo 1 > "$B/term-at-ask"; restore_old; expect 2 "$NEWR" "started by this run: sairo-api-alt-1 is now 'running"; loads 0; fi
 if case_ 'compatibility check missing from deploy.sh'; then sed -i s/^split_rollback_allows/x/ "$B/sairo/deploy.sh"; restore_old; expect 1 "$NEWR" 'is missing'; loads 0; fi
