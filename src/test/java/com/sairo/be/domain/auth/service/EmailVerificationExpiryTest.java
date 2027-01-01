@@ -63,7 +63,8 @@ class EmailVerificationExpiryTest {
     LaunchAccess launch = mock(LaunchAccess.class, RETURNS_DEEP_STUBS);
     when(launch.availability().memberSignup()).thenReturn(true);
     EmailVerificationTokenIssuer issuer = mock(EmailVerificationTokenIssuer.class);
-    when(issuer.issue(null, EMAIL, EmailVerificationPurpose.SIGNUP)).thenReturn(TOKEN);
+    when(issuer.issue(null, EMAIL, EmailVerificationPurpose.SIGNUP))
+        .thenReturn(new IssuedLink(TOKEN, ISSUED_AT.plus(EmailVerificationToken.VALIDITY)));
     SignedTicketService tickets = mock(SignedTicketService.class, RETURNS_DEEP_STUBS);
     when(tickets.issue(any(), anyString(), anyString(), eq(null), any()).token())
         .thenReturn("ticket");

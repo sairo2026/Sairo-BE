@@ -21,6 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class PasswordResetTokenIssuer {
 
+  private static final int LIMIT_SECONDS = 20;
+
   private final AppUserRepository appUserRepository;
   private final PasswordResetTokenRepository tokenRepository;
   private final AdvisoryLock advisoryLock;
@@ -40,8 +42,8 @@ public class PasswordResetTokenIssuer {
     this.clock = clock;
   }
 
-  @Transactional
-  public Optional<String> issueToken(String email, long latestIdWhenRequested) {
+  @Transactional(timeout = LIMIT_SECONDS)
+  public Optional<IssuedLink> issueToken(String email, long latestIdWhenRequested) {
     Optional<AppUser> user =
         appUserRepository
             .findByEmail(email)
@@ -65,8 +67,9 @@ public class PasswordResetTokenIssuer {
     Instant now = clock.instant();
     tokenRepository.supersedeActive(user.get().getId(), now);
     String token = tokenGenerator.randomToken();
-    tokenRepository.saveAndFlush(
-        PasswordResetToken.issue(user.get().getId(), HmacSupport.sha256Hex(token), now));
-    return Optional.of(token);
+    PasswordResetToken stored =
+        tokenRepository.saveAndFlush(
+            PasswordResetToken.issue(user.get().getId(), HmacSupport.sha256Hex(token), now));
+    return Optional.of(new IssuedLink(token, stored.getExpiresAt()));
   }
 }

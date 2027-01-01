@@ -73,7 +73,15 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
             + " RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp"
             + " AS 'BEGIN RETURN NEW; END;'");
 
+    changes.add("CREATE UNIQUE INDEX extra ON public.app_user (signup_privacy_version)");
+    changes.add("CREATE UNIQUE INDEX extra ON public.app_user (lower(signup_privacy_version))");
+    changes.add(
+        "CREATE UNIQUE INDEX extra ON public.app_user (account_status) WHERE kakao_linked_at IS NOT"
+            + " NULL");
+    changes.add("CREATE INDEX extra ON public.app_user (email_linked_at)");
+
     changes.add("ALTER TABLE public.app_user DISABLE TRIGGER " + TRIGGER);
+    changes.add("ALTER TABLE public.app_user ENABLE ALWAYS TRIGGER " + TRIGGER);
     changes.add("ALTER TABLE public.app_user ENABLE REPLICA TRIGGER " + TRIGGER);
     String when = "WHEN (OLD.email_linked_at IS NOT NULL OR OLD.kakao_linked_at IS NOT NULL)";
     String columns = "UPDATE OF email, password_hash, kakao_provider_key, kakao_unlinked_at";
