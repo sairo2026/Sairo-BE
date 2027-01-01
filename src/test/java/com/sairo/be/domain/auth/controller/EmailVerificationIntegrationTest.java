@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
 class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
@@ -37,7 +38,8 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
         .perform(jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + EMAIL + "\"}"))
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.accepted").value(true))
-        .andExpect(jsonPath("$.resendAfterSeconds").value(60));
+        .andExpect(jsonPath("$.resendAfterSeconds").value(60))
+        .andExpect(jsonPath("$.maskedEmail").value("ag***@example.com"));
 
     String token = flow.lastMailToken(EMAIL);
     String storedHash =
@@ -91,6 +93,7 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
               .andExpect(status().isOk())
               .andExpect(jsonPath("$.verifiedEmailTicket").isNotEmpty())
               .andExpect(jsonPath("$.existingAccountFound").value(EMAIL.equals(email)))
+              .andExpect(jsonPath("$.verifiedEmail").value(email))
               .andReturn();
       String ticket = AuthFlowSupport.json(verified).get("verifiedEmailTicket").asString();
       mockMvc
@@ -156,8 +159,11 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
 
     assertThat(second).isNotEqualTo(first);
     assertError(
-        mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + first + "\"}")),
-        ErrorCode.TOKEN_INVALID);
+            mockMvc.perform(
+                jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + first + "\"}")),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").value("REPLACED"))
+        .andExpect(jsonPath("$.verifiedEmail").doesNotExist());
     mockMvc
         .perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + second + "\"}"))
         .andExpect(status().isOk())
@@ -170,6 +176,83 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
     assertThat(active).isZero();
   }
 
+  private String statusTicketOf(String email) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPost(
+                        "/api/auth/signup/email/verification", "{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isAccepted())
+                .andReturn())
+        .get("statusTicket")
+        .asString();
+  }
+
+  private ResultActions statusBy(String field, String value) throws Exception {
+    return mockMvc.perform(
+        jsonPost("/api/auth/email-verification/status", "{\"" + field + "\":\"" + value + "\"}"));
+  }
+
+  @Test
+  void 원래_탭은_다른_탭의_인증_완료를_상태로_알지만_인증_티켓은_받지_못한다() throws Exception {
+    String statusTicket = statusTicketOf(EMAIL);
+    String token = flow.lastMailToken(EMAIL);
+    statusBy("statusTicket", statusTicket)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("PENDING"))
+        .andExpect(jsonPath("$.expiresAt").isNotEmpty());
+
+    mockMvc
+        .perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}"))
+        .andExpect(status().isOk());
+
+    statusBy("statusTicket", statusTicket)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("VERIFIED"))
+        .andExpect(jsonPath("$.verifiedEmailTicket").doesNotExist());
+    statusBy("token", token)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("VERIFIED"));
+  }
+
+  @Test
+  void 다시_보내면_이전_링크는_REPLACED이고_새_링크만_PENDING이다() throws Exception {
+    String firstStatus = statusTicketOf(EMAIL);
+    String first = flow.lastMailToken(EMAIL);
+    rateLimiter.reset(AuthRateLimits.EMAIL_SEND_INTERVAL, EMAIL);
+    String secondStatus = statusTicketOf(EMAIL);
+
+    statusBy("statusTicket", firstStatus).andExpect(jsonPath("$.state").value("REPLACED"));
+    statusBy("token", first).andExpect(jsonPath("$.state").value("REPLACED"));
+    statusBy("statusTicket", secondStatus).andExpect(jsonPath("$.state").value("PENDING"));
+
+    Timestamp past = Timestamp.from(Instant.now().minus(31, ChronoUnit.MINUTES));
+    jdbcTemplate.update(
+        "UPDATE email_verification_token SET issued_at = ?, expires_at = ?::timestamptz + interval"
+            + " '30 minutes'",
+        past,
+        past);
+    statusBy("statusTicket", secondStatus).andExpect(jsonPath("$.state").value("EXPIRED"));
+  }
+
+  @Test
+  void 상태_조회는_모르는_값과_인증_티켓을_거절하고_두_값을_함께_받지_않는다() throws Exception {
+    String verified = flow.sendAndVerifyEmail(EMAIL);
+
+    assertError(statusBy("token", "unknown-token"), ErrorCode.TOKEN_INVALID);
+    assertError(statusBy("statusTicket", verified), ErrorCode.TOKEN_INVALID);
+    assertFieldError(
+        mockMvc.perform(jsonPost("/api/auth/email-verification/status", "{}")),
+        "statusTicket",
+        "INVALID_VALUE");
+    assertFieldError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/auth/email-verification/status", "{\"statusTicket\":\"a\",\"token\":\"b\"}")),
+        "statusTicket",
+        "INVALID_VALUE");
+  }
+
   @Test
   void 같은_토큰을_두_번_쓰면_TOKEN_INVALID다() throws Exception {
     send(EMAIL);
@@ -177,8 +260,11 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
     mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}"));
 
     assertError(
-        mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}")),
-        ErrorCode.TOKEN_INVALID);
+            mockMvc.perform(
+                jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}")),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").value("ALREADY_USED"))
+        .andExpect(jsonPath("$.verifiedEmail").doesNotExist());
   }
 
   @Test
@@ -200,8 +286,10 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 없는_토큰은_TOKEN_INVALID다() throws Exception {
     assertError(
-        mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"unknown-token\"}")),
-        ErrorCode.TOKEN_INVALID);
+            mockMvc.perform(
+                jsonPost("/api/auth/signup/email/verify", "{\"token\":\"unknown-token\"}")),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").doesNotExist());
   }
 
   @Test

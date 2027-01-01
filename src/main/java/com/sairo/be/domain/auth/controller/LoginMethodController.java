@@ -56,7 +56,9 @@ public class LoginMethodController {
     this.authorizationService = authorizationService;
   }
 
-  @Operation(summary = "이메일 연결 인증 링크 발송", description = "기존 계정에 연결할 이메일의 인증 링크를 발송한다.")
+  @Operation(
+      summary = "이메일 연결 인증 링크 발송",
+      description = "기존 계정에 연결할 이메일의 인증 링크를 발송한다. 이미 가입된 주소인지는 이 단계에서 알리지 않고 연결 완료 단계에서 409로 알린다.")
   @PostMapping("/email/verification")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public VerificationSendResponse sendEmailVerification(

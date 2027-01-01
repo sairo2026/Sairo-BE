@@ -862,6 +862,7 @@ class OpenApiDocumentationTest {
           Map.entry("PATCH /api/tasks/{taskId}", Set.of("200")),
           Map.entry("DELETE /api/tasks/{taskId}", Set.of("204")),
           Map.entry("GET /api/notifications", Set.of("200")),
+          Map.entry("POST /api/auth/email-verification/status", Set.of("200")),
           Map.entry("POST /api/notifications/read-all", Set.of("204")),
           Map.entry("POST /api/notifications/{notificationId}/read", Set.of("204")),
           Map.entry("GET /api/settlements", Set.of("200")),
@@ -1026,6 +1027,15 @@ class OpenApiDocumentationTest {
                 .path("$ref")
                 .asString())
         .endsWith("/PropertyListRequest");
+  }
+
+  @Test
+  void 로그인_성공_응답의_모양이_문서에_있다() throws Exception {
+    JsonNode content =
+        objectMapper.readTree(apiDocs()).at("/paths/~1api~1auth~1login/post/responses/200/content");
+    assertThat(content.propertyNames()).hasSize(1);
+    assertThat(content.iterator().next().at("/schema/$ref").asString())
+        .endsWith("/AccessConditionResponse");
   }
 
   private Set<String> properties(JsonNode schemas, String name) {

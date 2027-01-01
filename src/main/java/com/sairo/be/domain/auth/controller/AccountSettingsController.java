@@ -82,7 +82,10 @@ public class AccountSettingsController {
         principal.userId(), request.channels());
   }
 
-  @Operation(summary = "이메일 변경 인증 링크 발송", description = "재인증을 마친 이메일 로그인 사용자가 새 주소로 인증 링크를 받는다.")
+  @Operation(
+      summary = "이메일 변경 인증 링크 발송",
+      description =
+          "재인증을 마친 이메일 로그인 사용자가 새 주소로 인증 링크를 받는다. 다른 계정이 쓰는 주소인지는 이 단계에서 알리지 않고 변경 요청에서 409로 알린다.")
   @PostMapping("/contact/email/verification")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public VerificationSendResponse sendContactEmailVerification(

@@ -34,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class TermsAgreementService {
 
   private static final String FIELD_AGREED_TERMS = "agreedTerms";
+  private static final String PRIVACY_TERMS_CODE = "PRIVACY";
 
   private final TermsCatalogService termsCatalogService;
   private final TermsAgreementRepository termsAgreementRepository;
@@ -105,6 +106,13 @@ public class TermsAgreementService {
       throw new BusinessException(ErrorCode.MARKETING_EMAIL_REQUIRED);
     }
     return accepted;
+  }
+
+  public String publishedPrivacyVersion() {
+    return termsCatalogService
+        .findInForceByCode(PRIVACY_TERMS_CODE)
+        .map(TermsVersionView::version)
+        .orElse(null);
   }
 
   public void recordSignupAgreements(

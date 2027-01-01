@@ -44,6 +44,7 @@ class PasswordResetServiceTest {
             mock(AuthMailComposer.class),
             mock(RequestRateLimiter.class),
             mock(PasswordAttemptGuard.class),
+            new AuthBackgroundTasks("sync"),
             Clock.fixed(now, ZoneOffset.UTC));
 
     assertThatThrownBy(() -> service.reset("test-link", "TestPass#123", "127.0.0.1"))

@@ -119,7 +119,7 @@ public class LoginMethodService {
       throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
     }
     try {
-      user.linkKakao(providerKey);
+      user.linkKakao(providerKey, clock.instant());
       appUserRepository.flush();
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);

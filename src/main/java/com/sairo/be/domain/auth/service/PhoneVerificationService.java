@@ -28,11 +28,13 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class PhoneVerificationService {
@@ -57,6 +59,7 @@ public class PhoneVerificationService {
   private final Clock clock;
   private final LaunchAccess launchAccess;
   private final AppUserRepository appUserRepository;
+  private final AuthBackgroundTasks backgroundTasks;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -68,7 +71,8 @@ public class PhoneVerificationService {
       SecurityProperties properties,
       Clock clock,
       LaunchAccess launchAccess,
-      AppUserRepository appUserRepository) {
+      AppUserRepository appUserRepository,
+      AuthBackgroundTasks backgroundTasks) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -79,6 +83,7 @@ public class PhoneVerificationService {
     this.clock = clock;
     this.launchAccess = launchAccess;
     this.appUserRepository = appUserRepository;
+    this.backgroundTasks = backgroundTasks;
   }
 
   public VerificationSendResponse send(
@@ -89,13 +94,6 @@ public class PhoneVerificationService {
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
-
-    if (purpose == PhoneVerificationPurpose.SIGNUP
-        && !launchAccess.availability().memberSignup()
-        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
-            phone, AccountStatus.ACTIVE)) {
-      return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
-    }
 
     String code = tokenGenerator.numericCode(6);
     String key = key(phone, purpose);
@@ -109,10 +107,46 @@ public class PhoneVerificationService {
     }
     redis.opsForHash().putAll(key, state);
     redis.expire(key, RETENTION);
+    if (purpose == PhoneVerificationPurpose.SIGNUP) {
+      boolean membersOnly = !launchAccess.availability().memberSignup();
+      backgroundTasks.run("signup-phone-code", () -> sendSignupCode(key, phone, code, membersOnly));
+    } else {
+      sendCode(phone, code);
+    }
+    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+  }
+
+  private void sendSignupCode(String key, String phone, String code, boolean membersOnly) {
+    if (membersOnly
+        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+            phone, AccountStatus.ACTIVE)) {
+      return;
+    }
+    if (!isCurrent(key, phone, code)) {
+      log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
+      return;
+    }
+    sendCode(phone, code);
+  }
+
+  private boolean isCurrent(String key, String phone, String code) {
+    List<Object> state =
+        redis.opsForHash().multiGet(key, List.of(FIELD_CODE_HASH, FIELD_ISSUED_AT));
+    return codeHash(phone, code).equals(state.get(0))
+        && state.get(1) instanceof String issuedAt
+        && !isExpired(issuedAt);
+  }
+
+  private boolean isExpired(String issuedAt) {
+    return !Instant.ofEpochSecond(Long.parseLong(issuedAt))
+        .plus(CODE_VALIDITY)
+        .isAfter(clock.instant());
+  }
+
+  private void sendCode(String phone, String code) {
     smsSender
         .getObject()
         .send(new SmsMessage(phone, "[사이로] 인증번호는 " + code + "입니다. 5분 안에 입력해 주세요."));
-    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
   }
 
   public PhoneVerifyResponse verify(
@@ -130,8 +164,7 @@ public class PhoneVerificationService {
     if (state.isEmpty()) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
-    Instant issuedAt = Instant.ofEpochSecond(Long.parseLong((String) state.get(FIELD_ISSUED_AT)));
-    if (!issuedAt.plus(CODE_VALIDITY).isAfter(clock.instant())) {
+    if (isExpired((String) state.get(FIELD_ISSUED_AT))) {
       throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
     }
     if (purpose == PhoneVerificationPurpose.CHANGE
