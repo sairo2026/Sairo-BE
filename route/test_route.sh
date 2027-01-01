@@ -362,7 +362,9 @@ if case_ 'killed between the two files'; then
   echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old
   [ "$rc" = 137 ] || bad "exit $rc"; route $NEWR || bad "the running route moved"; loads 0
   run check; grep -q 'running route: NO' "$B/out" && grep -q 'accepted by nginx -t' "$B/out" || bad "mixed files not shown"
-  before=$(disk_now); restore_old; waits 120; later 120; restore_old; expect 0 "$OLDR" serving; untouched
+  before=$(disk_now; sha256sum "$B"/nginx/conf.d/*.new); restore_old; [ "$rc" = 1 ] && grep -q 'Wait 120s, then run check first' "$B/out" && grep -q 'do not reload or restart nginx' "$B/out" || bad "did not wait"
+  [ "$before" = "$(disk_now; sha256sum "$B"/nginx/conf.d/*.new)" ] && [ "$(ls "$B"/nginx/conf.d/*.new)" = "$B/nginx/conf.d/sairo-api-route.conf.new" ] || bad "files changed"
+  later 120; restore_old; expect 0 "$OLDR" serving; untouched
 fi
 if case_ 'killed between the two files, same route again'; then echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old; later 120; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving; whole_disk; fi
 for reads in 10 11; do
@@ -631,7 +633,7 @@ if case_ 'the running route has the small number 3'; then
   conf "$O" 8081 8083; sed -i 's/-8081-8083-5"/-8081-8083-3"/' "$B/nginx/conf.d/sairo-api-upstream.conf"; ( . "$STUBS"; systemctl reload ); : > "$B/log"; [ "$(cat "$B/marker")" = "route-${O:0:12}-8081-8083-3" ] || bad "marker $(cat "$B/marker")"
   run check; grep -q 'running route: yes' "$B/out" || bad "the pair with the number 3 is not recognised"; : > "$B/nginx/conf.d/sairo-api-route.conf"
   echo 8080 > "$B/dies"; run restore 8080 8082 $N $LOCK_END $N $O; expect 3 "$OLDR" 'in place and serve'; loads 2; same=$(cat "$B/marker"); [ "${same##*-}" -gt 1000000000 ] || bad "marker $same"
-  rm "$B/dead-8080"; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving
+  rm "$B/dead-8080"; later 120; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving
 fi
 for extra in _more ^more '~' ^; do
   if case_ "marker with more text once while the new route is judged, $extra"; then echo "4 route-${O:0:12}-8081-8083-$START$extra once" > "$B/marker-later"; restore_old; expect 2 "$OLDR" '401 401 401 unreadable'; unseen 1; judged; fi
