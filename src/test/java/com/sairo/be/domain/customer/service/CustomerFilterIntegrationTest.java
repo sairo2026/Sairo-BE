@@ -235,7 +235,8 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
     jdbcTemplate.update(
         "UPDATE customer_demand_condition SET deleted_at = now() WHERE customer_id = ?", deleted);
     jdbcTemplate.update(
-        "UPDATE customer_demand_condition SET ended_at = now(), end_reason = 'OTHER' WHERE customer_id = ?",
+        "UPDATE customer_demand_condition SET ended_at = now(), end_reason = 'OTHER' WHERE"
+            + " customer_id = ?",
         ended);
 
     assertThat(names("{\"role\":\"DEMAND\"}", cookie))

@@ -54,12 +54,16 @@ public class CustomerFilterRepository {
       """
       WITH RECURSIVE m(id) AS (
           SELECT child.id FROM customer_merge_log l
-          JOIN customer child ON child.id = l.merged_customer_id AND child.office_id = :office
+          CROSS JOIN LATERAL (
+              SELECT c.id FROM customer c
+              WHERE c.id = l.merged_customer_id AND c.office_id = :office OFFSET 0) child
           WHERE l.primary_customer_id = s.id
           UNION
           SELECT child.id FROM m
           JOIN customer_merge_log l ON l.primary_customer_id = m.id
-          JOIN customer child ON child.id = l.merged_customer_id AND child.office_id = :office
+          CROSS JOIN LATERAL (
+              SELECT c.id FROM customer c
+              WHERE c.id = l.merged_customer_id AND c.office_id = :office OFFSET 0) child
       )
       """;
 
