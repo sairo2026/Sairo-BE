@@ -136,7 +136,7 @@ public class InvoiceIssuer {
                   period.startsAt(),
                   period.endsAt(),
                   null,
-                  command == null ? null : command.amount());
+                  context.overdueReissueEnabled() && command != null ? command.amount() : null);
             });
   }
 

@@ -7,6 +7,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
+import com.sairo.be.domain.billing.dto.response.SubscriptionCurrentResponse;
+import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
@@ -25,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.billing.overdue-reissue-enabled=true")
@@ -35,6 +38,7 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
 
   @Autowired private BillingJobService jobs;
   @Autowired private DirectPaymentService payments;
+  @Autowired private BillingContextService billingContext;
   @Autowired private PurchaseQuoteService quotes;
   @Autowired private SubscriptionCurrentService subscriptions;
   @Autowired private com.sairo.be.domain.billing.repository.SubscriptionRepository repository;
@@ -84,6 +88,74 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
                 ready.subscriptionId()))
         .containsEntry("current_period_end", Timestamp.from(nextEnd(end)))
         .containsEntry("cycle_anchor_at", Timestamp.from(BillingPeriods.boundary(end, -1)));
+  }
+
+  @Test
+  void 반환_기간에_청구서가_없으면_꺼져_있는_동안_금액만_비운다() throws Exception {
+    Ready ready = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-3)), true, true);
+
+    SubscriptionCurrentResponse on = shown(ready, true);
+    SubscriptionCurrentResponse off = shown(ready, false);
+
+    assertThat(off).usingRecursiveComparison().ignoringFields("retryPeriod").isEqualTo(on);
+    for (SubscriptionCurrentResponse shown : List.of(on, off)) {
+      assertThat(shown.canRetryPayment()).isTrue();
+      assertThat(shown.retryPeriod().invoiceId()).isNull();
+      assertThat(TimeRules.displayDate(shown.retryPeriod().startsAt().toInstant()))
+          .isEqualTo(TimeRules.displayDate(Instant.now()));
+      assertThat(shown.retryPeriod().nextChargeAt()).isEqualTo(shown.retryPeriod().endsAt());
+    }
+    assertThat(on.retryPeriod().amount()).isEqualTo(39_900);
+    assertThat(off.retryPeriod().amount()).isNull();
+
+    reissue(false);
+    try {
+      mockMvc
+          .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
+          .andExpect(jsonPath("$.canRetryPayment").value(true))
+          .andExpect(jsonPath("$.retryPeriod.invoiceId").value(nullValue()))
+          .andExpect(jsonPath("$.retryPeriod.amount").value(nullValue()));
+      assertError(
+          confirm(ready, 39_900, TimeRules.displayDate(Instant.now())), ErrorCode.FEATURE_NOT_OPEN);
+    } finally {
+      reissue(true);
+    }
+    assertThat(invoices(ready)).isEmpty();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 청구서가_있는_미납은_켜거나_끄거나_똑같이_보인다() throws Exception {
+    Instant end = daysFromNow(-2);
+    Ready ready = overdueWithoutInvoice(end);
+    consent(ready);
+    SubscriptionCurrentResponse withoutInvoice = shown(ready, false);
+    assertThat(withoutInvoice.canRetryPayment()).isFalse();
+    assertThat(withoutInvoice.retryPeriod()).isNull();
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    assertError(confirm(ready, 39_900, TimeRules.displayDate(end)), ErrorCode.PAYMENT_FAILED);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+
+    SubscriptionCurrentResponse on = shown(ready, true);
+    SubscriptionCurrentResponse off = shown(ready, false);
+
+    assertThat(off).isEqualTo(on);
+    assertThat(off.canRetryPayment()).isTrue();
+    assertThat(off.retryPeriod().invoiceId()).isNotNull();
+    assertThat(off.retryPeriod().amount()).isEqualTo(39_900);
+  }
+
+  private SubscriptionCurrentResponse shown(Ready ready, boolean enabled) {
+    reissue(enabled);
+    try {
+      return subscriptions.current(ready.owner().principal());
+    } finally {
+      reissue(true);
+    }
+  }
+
+  private void reissue(boolean enabled) {
+    ReflectionTestUtils.setField(billingContext, "overdueReissueEnabled", enabled);
   }
 
   @Test

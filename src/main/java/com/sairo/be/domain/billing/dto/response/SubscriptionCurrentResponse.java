@@ -57,7 +57,10 @@ public record SubscriptionCurrentResponse(
       OffsetDateTime endsAt,
       OffsetDateTime nextChargeAt,
       @Schema(nullable = true) Long invoiceId,
-      @Schema(nullable = true) Long amount) {}
+      @Schema(
+              description = "결제할 금액(원). invoiceId가 null인데 이 값도 null이면 지금은 화면에서 결제할 수 없어 고객센터로 안내한다",
+              nullable = true)
+          Long amount) {}
 
   public enum PlanBasis {
     MEMBER_COUNT,
