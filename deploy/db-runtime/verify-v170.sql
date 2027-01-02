@@ -92,6 +92,7 @@ AND (SELECT array_agg(attname::text) = ARRAY['user_id']
      FROM pg_attribute
      WHERE attrelid = to_regclass('public.app_user_push_preference') AND attnum > 0 AND NOT attisdropped
        AND has_column_privilege('sairo_operator_runtime', attrelid, attnum, 'SELECT'))
+AND has_column_privilege('sairo_operator_runtime', to_regclass('public.mobile_device'), 'session_hash', 'SELECT')
 AND NOT EXISTS (
     SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
     WHERE (acl.grantee = 0 OR (acl.is_grantable AND acl.grantee IN (

@@ -8,4 +8,5 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.app_user_push_preference TO sairo_m
 GRANT SELECT, INSERT, UPDATE ON TABLE public.notification_feed_state TO sairo_member_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE public.notification_event TO sairo_member_runtime;
 GRANT SELECT (user_id), DELETE ON TABLE public.app_user_push_preference TO sairo_operator_runtime;
+GRANT SELECT (session_hash) ON TABLE public.mobile_device TO sairo_operator_runtime;
 COMMIT;
