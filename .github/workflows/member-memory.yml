@@ -1,0 +1,46 @@
+name: Memory reader
+on:
+  push:
+    branches: ["tools-0104/member-memory"]
+permissions:
+  contents: read
+jobs:
+  judge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python -B -X utf8 -m unittest -v test_member_memory
+        working-directory: .github/member-memory
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: read containers
+        working-directory: .github/member-memory
+        run: |
+          set -euo pipefail
+          start() { docker run -d --name "$1" --restart unless-stopped -e JAVA_TOOL_OPTIONS="-Xmx$2m -XX:+ExitOnOutOfMemoryError" -e OTHER=hidden-value busybox sh -c "$3" > /dev/null; }
+          seen() { bash member-memory.sh > out.txt; status=0; python3 -I -B -X utf8 member_memory.py --from out.txt || status=$?; [ "$status" = "$1" ] || { echo "expected $1, seen $status"; exit 1; }; ! grep -q hidden out.txt; }
+          start sairo-api-1 1024 "sleep 900"
+          start sairo-api-ops-1 384 "sleep 900"
+          start store 64 "sleep 900"
+          seen 0
+          [ "$(grep -c '^S|' out.txt)" = 2 ]
+          docker create --name sairo-api-alt-1 busybox true > /dev/null
+          seen 0
+          docker rm -f sairo-api-1 > /dev/null
+          start sairo-api-1 1024 "sleep 5; exit 3"
+          for _ in $(seq 40); do [ "$(docker inspect -f '{{.RestartCount}}' sairo-api-1)" = 0 ] || break; sleep 1; done
+          seen 3
+          docker rm -f sairo-api-1 > /dev/null
+          seen 4
