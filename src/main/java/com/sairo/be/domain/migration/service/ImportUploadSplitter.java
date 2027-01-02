@@ -7,6 +7,7 @@ import com.sairo.be.domain.migration.repository.ImportUploadRepository.Part;
 import com.sairo.be.domain.migration.repository.ImportUploadRepository.Upload;
 import com.sairo.be.domain.migration.service.ImportPieceWriter.Piece;
 import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetTempFiles;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
@@ -51,7 +52,6 @@ public class ImportUploadSplitter implements DisposableBean {
   private static final int MAX_ATTEMPTS = 3;
   private static final int FILE_NAME_MAX = 255;
   private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
-  private static final String TEMP_PREFIX = "sairo-import-";
   private static final String XLSX_TOO_LARGE = "XLSX_TOO_LARGE";
 
   private static final class Abandoned extends RuntimeException {
@@ -239,8 +239,10 @@ public class ImportUploadSplitter implements DisposableBean {
             .orElseThrow(() -> new Rejected("PERMISSION_REVOKED"));
     requireAllowed(principal, upload);
     Progress progress = new Progress(upload.id(), token);
-    Path file = Files.createTempFile(TEMP_PREFIX, ".part");
+    Path file = SpreadsheetTempFiles.create(".part");
+    file.toFile().deleteOnExit();
     try {
+      SpreadsheetTempFiles.requireFree(file, upload.fileSize());
       assemble(upload, file, progress);
       String sheet =
           upload.totalFiles() == null

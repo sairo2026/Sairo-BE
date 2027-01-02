@@ -19,6 +19,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFClientAnchor;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -269,14 +272,68 @@ class XlsxArchiveTest {
   }
 
   @Test
-  void 시트_자리에_둔_서식과_두_번_가리킨_시트는_거절한다() throws Exception {
+  void 시트_자리에_둔_서식은_거절한다() throws Exception {
     Book styles = new Book();
     styles.stylesPath = "xl/worksheets/styles.xml";
-    assertRejected(write(styles), ErrorCode.UNSUPPORTED_FILE_TYPE);
 
+    assertRejected(write(styles), ErrorCode.UNSUPPORTED_FILE_TYPE);
+  }
+
+  @Test
+  void 같은_시트를_여러_번_가리키면_읽은_양을_모두_더해_한도를_본다() throws Exception {
     Book twice = new Book();
     twice.sheetPaths.add("xl/worksheets/sheet1.xml");
-    assertRejected(write(twice), ErrorCode.UNSUPPORTED_FILE_TYPE);
+    twice.part("xl/worksheets/sheet1.xml", sheet(20_000, 0));
+    Path file = write(twice);
+    assertThat(read(file).rows).isEqualTo(40_000);
+
+    byte[] buffer = new byte[8192];
+    try (XlsxArchive archive = XlsxArchive.open(file, () -> {}, 2L * MIB)) {
+      var entry = archive.getEntry("xl/worksheets/sheet1.xml");
+      archive.startSheets();
+      try (var first = archive.getInputStream(entry)) {
+        assertThat(first.transferTo(OutputStream.nullOutputStream())).isBetween(MIB + 1L, 2L * MIB);
+      }
+      try (var second = archive.getInputStream(entry)) {
+        assertThatThrownBy(
+                () -> {
+                  while (second.read(buffer) >= 0) {
+                    continue;
+                  }
+                })
+            .isInstanceOf(BusinessException.class);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"xl/sheets/data.xml", "xl/Worksheets/Sheet1.xml", "xl/worksheets/old/sheet.xml"})
+  void 표준과_다른_자리의_시트도_읽는다(String path) throws Exception {
+    Book book = new Book();
+    book.sheetPaths.set(0, path);
+
+    assertThat(read(write(book)).rows).isEqualTo(3);
+  }
+
+  @Test
+  void 그림을_붙인_통합_문서도_줄을_모두_읽는다() throws Exception {
+    Path file = directory.resolve("drawing.xlsx");
+    try (XSSFWorkbook workbook = new XSSFWorkbook();
+        OutputStream output = Files.newOutputStream(file)) {
+      var sheet = workbook.createSheet("매물");
+      for (int row = 0; row < 5; row++) {
+        sheet.createRow(row).createCell(0).setCellValue("매물" + row);
+      }
+      int picture = workbook.addPicture(new byte[] {1, 2, 3}, Workbook.PICTURE_TYPE_JPEG);
+      sheet.createDrawingPatriarch().createPicture(new XSSFClientAnchor(), picture);
+      workbook.write(output);
+    }
+
+    Counter counter = read(file);
+
+    assertThat(counter.rows).isEqualTo(5);
+    assertThat(counter.first).containsExactly("매물0");
   }
 
   @Test

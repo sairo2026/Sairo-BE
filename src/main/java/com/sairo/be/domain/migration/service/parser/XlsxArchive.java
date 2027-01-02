@@ -33,17 +33,25 @@ final class XlsxArchive implements ZipEntrySource {
   private final ZipFile file;
   private final Runnable progress;
   private final Map<String, ZipArchiveEntry> entries = new LinkedHashMap<>();
-  private final Set<String> opened = new HashSet<>();
+  private final long maxTotal;
+  private long sheetsRead;
+  private boolean sharedStringsOpened;
   private boolean sheetsStarted;
   private boolean closed;
 
-  private XlsxArchive(ZipFile file, Runnable progress) {
+  private XlsxArchive(ZipFile file, Runnable progress, long maxTotal) {
     this.file = file;
     this.progress = progress;
+    this.maxTotal = maxTotal;
   }
 
   static XlsxArchive open(Path path, Runnable progress) throws IOException {
-    XlsxArchive archive = new XlsxArchive(ZipFile.builder().setPath(path).get(), progress);
+    return open(path, progress, MAX_TOTAL_BYTES);
+  }
+
+  static XlsxArchive open(Path path, Runnable progress, long maxTotal) throws IOException {
+    XlsxArchive archive =
+        new XlsxArchive(ZipFile.builder().setPath(path).get(), progress, maxTotal);
     try {
       archive.index();
       archive.requireWithinBudget();
@@ -85,10 +93,11 @@ final class XlsxArchive implements ZipEntrySource {
     byte[] buffer = new byte[8192];
     long total = 0;
     for (ZipArchiveEntry entry : entries.values()) {
-      try (InputStream input = new Bounded(file.getInputStream(entry), limit(entry), false)) {
+      try (InputStream input =
+          new Bounded(file.getInputStream(entry), limit(entry), false, false)) {
         for (int read = input.read(buffer); read >= 0; read = input.read(buffer)) {
           total += read;
-          if (total > MAX_TOTAL_BYTES) {
+          if (total > maxTotal) {
             throw XlsxSheetReader.tooLarge();
           }
         }
@@ -111,13 +120,16 @@ final class XlsxArchive implements ZipEntrySource {
     if (getEntry(entry.getName()) != entry) {
       throw new ZipException("읽지 않는 항목입니다.");
     }
-    if (isSheet(entry) && (!sheetsStarted || !opened.add(entry.getName()))) {
-      throw new ZipException("시트로만, 한 번만 읽는 항목입니다.");
+    if (isSheet(entry) && !sheetsStarted) {
+      throw new ZipException("시트로만 읽는 항목입니다.");
     }
-    if (SHARED_STRINGS.equals(entry.getName()) && !opened.add(SHARED_STRINGS)) {
-      throw new ZipException("공유 문자열로만, 한 번만 읽는 항목입니다.");
+    if (SHARED_STRINGS.equals(entry.getName())) {
+      if (sharedStringsOpened) {
+        throw new ZipException("공유 문자열로만 읽는 항목입니다.");
+      }
+      sharedStringsOpened = true;
     }
-    return new Bounded(file.getInputStream(entry), limit(entry), true);
+    return new Bounded(file.getInputStream(entry), limit(entry), true, isSheet(entry));
   }
 
   private static boolean isSheet(ZipArchiveEntry entry) {
@@ -148,10 +160,12 @@ final class XlsxArchive implements ZipEntrySource {
 
     private final InputStreamStatistics statistics;
     private final long limit;
+    private final boolean sheet;
     private long size;
 
-    private Bounded(InputStream input, long limit, boolean ratio) {
+    private Bounded(InputStream input, long limit, boolean ratio, boolean sheet) {
       super(input);
+      this.sheet = sheet;
       this.statistics = ratio && input instanceof InputStreamStatistics counted ? counted : null;
       this.limit = limit;
     }
@@ -189,7 +203,11 @@ final class XlsxArchive implements ZipEntrySource {
     private void count(long read) {
       progress.run();
       size += read;
+      if (sheet) {
+        sheetsRead += read;
+      }
       if (size > limit
+          || sheetsRead > maxTotal
           || (size > RATIO_GRACE_BYTES
               && statistics != null
               && statistics.getCompressedCount() < size * SpreadsheetParser.MIN_INFLATE_RATIO)) {
