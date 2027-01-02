@@ -222,13 +222,20 @@ git worktree add --detach "$BASE_DIR" HEAD || exit 1
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 base_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$BASE_SHA:src/main")" || exit 1
 head_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$HEAD_SHA:src/main")" || exit 1
+PRODUCT_SHA=6b1874d709e0b98b48f36f21bfaef8125a47dc3c
+git fetch --no-tags --depth=1 origin "$PRODUCT_SHA" || exit 1
+git -C "$HEAD_DIR" diff --exit-code "$PRODUCT_SHA" -- . ':(exclude).github/scripts/overlap_trials.sh' || exit 1
+printf '후보 소스 %s, src/main %s, 측정 커밋 %s\n' \
+  "$PRODUCT_SHA" "$(git -C "$HEAD_DIR" rev-parse "$PRODUCT_SHA:src/main")" "$HEAD_SHA" \
+  | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
 if [[ "$PERF_ENFORCE" == true && "$base_tree" == "$head_tree" ]]; then
   echo '정식 판정의 비교 대상은 후보와 src/main이 달라야 한다.' >&2
   exit 1
 fi
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf \
-  && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java) || exit 1
+  && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java \
+    src/test/java/com/sairo/be/perf/LargeImportHeapIntegrationTest.java) || exit 1
 
 if [[ "$native_diagnostic" == true ]]; then
   git -C "$HEAD_DIR" diff --exit-code "$BASE_SHA" "$HEAD_SHA" -- src/main deploy Dockerfile || exit 1
