@@ -222,6 +222,9 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(uploadRequest(cookie, "a.csv", xlsxContent, "CUSTOMER")),
         ErrorCode.UNSUPPORTED_FILE_TYPE);
     assertError(
+        mockMvc.perform(uploadRequest(cookie, "a.csv", csv("a,b", "1,\"따옴표\"뒤 글자"), "CUSTOMER")),
+        ErrorCode.UNSUPPORTED_FILE_TYPE);
+    assertError(
         mockMvc.perform(uploadRequest(cookie, "a.xls", xlsxContent, "CUSTOMER")),
         ErrorCode.UNSUPPORTED_FILE_TYPE);
     assertThat(count("import_batch")).isZero();

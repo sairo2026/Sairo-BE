@@ -4,7 +4,6 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
-import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -57,14 +56,9 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
   private long windowStart;
   private int windowLength;
 
-  private SpooledSharedStrings(Path path) throws IOException {
+  SpooledSharedStrings(Path path, FileChannel file) {
     this.path = path;
-    this.file =
-        FileChannel.open(
-            path,
-            StandardOpenOption.READ,
-            StandardOpenOption.WRITE,
-            StandardOpenOption.DELETE_ON_CLOSE);
+    this.file = file;
     Arrays.fill(cachedItems, -1);
   }
 
@@ -75,13 +69,20 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
       path = SpreadsheetTempFiles.create(".strings");
       try {
         SpreadsheetTempFiles.requireFree(path, 0);
-        strings = new SpooledSharedStrings(path);
+        strings =
+            new SpooledSharedStrings(
+                path,
+                FileChannel.open(
+                    path,
+                    StandardOpenOption.READ,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.DELETE_ON_CLOSE));
       } catch (IOException | RuntimeException failure) {
         Files.deleteIfExists(path);
         throw failure;
       }
     } catch (IOException failure) {
-      throw new UncheckedIOException(failure);
+      throw new SpreadsheetTempFile.Failure(failure);
     }
     try {
       List<PackagePart> parts =
@@ -91,7 +92,11 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
       }
       return strings;
     } catch (Exception failure) {
-      strings.close();
+      try {
+        strings.close();
+      } catch (RuntimeException closing) {
+        failure.addSuppressed(closing);
+      }
       throw failure;
     }
   }
@@ -206,7 +211,7 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
       }
       buffered = 0;
     } catch (IOException failure) {
-      throw new UncheckedIOException(failure);
+      throw new SpreadsheetTempFile.Failure(failure);
     }
   }
 
@@ -266,7 +271,7 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
         }
       }
     } catch (IOException failure) {
-      throw new UncheckedIOException(failure);
+      throw new SpreadsheetTempFile.Failure(failure);
     }
   }
 
@@ -281,7 +286,11 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
   }
 
   @Override
-  public void close() throws IOException {
-    file.close();
+  public void close() {
+    try {
+      file.close();
+    } catch (IOException failure) {
+      throw new SpreadsheetTempFile.Failure(failure);
+    }
   }
 }

@@ -12,7 +12,6 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -74,7 +73,7 @@ final class CsvSheetReader {
   }
 
   private static RecordBoundedReader bounded(Path file, Charset charset) throws IOException {
-    InputStream input = new BufferedInputStream(Files.newInputStream(file));
+    InputStream input = new BufferedInputStream(SpreadsheetTempFile.input(file));
     try {
       if (charset.equals(StandardCharsets.UTF_8)) {
         input.mark(BOM_BYTES);
@@ -94,7 +93,7 @@ final class CsvSheetReader {
   private static Charset charsetOf(Path file) throws IOException {
     CharacterCodingException failure = null;
     boolean marked;
-    try (InputStream input = Files.newInputStream(file)) {
+    try (InputStream input = SpreadsheetTempFile.input(file)) {
       marked = hasBom(input.readNBytes(BOM_BYTES));
     }
     for (String name : marked ? List.of("UTF-8") : List.of("UTF-8", "x-windows-949", "EUC-KR")) {

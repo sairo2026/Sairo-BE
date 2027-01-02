@@ -34,6 +34,10 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
@@ -127,6 +131,66 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + previous + "/preview", cookieOf(owner)))
         .andExpect(status().isOk());
+  }
+
+  @Test
+  void 나누다_임시_파일을_읽지_못하면_조각을_두고_다시_나눈다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("S-1,합성자료,,,");
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    doAnswer(
+            invocation -> {
+              Object received = invocation.callRealMethod();
+              deleteTemporaryFiles();
+              return received;
+            })
+        .when(storage)
+        .find(anyString());
+
+    JsonNode failed = complete(cookie, id);
+    assertThat(failed.get("status").asString()).isEqualTo("FAILED");
+    assertThat(failed.get("failureCode").asString()).isEqualTo("INTERNAL_ERROR");
+    assertThat(failed.get("retryable").asBoolean()).isTrue();
+    assertThat(count("import_upload_part")).isOne();
+
+    reset(storage);
+    assertThat(complete(cookie, id).get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(count("import_batch")).isOne();
+  }
+
+  private static void deleteTemporaryFiles() throws IOException {
+    String prefix = "sairo-import-" + ProcessHandle.current().pid() + "-";
+    Path directory = Path.of(System.getProperty("java.io.tmpdir"));
+    try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, prefix + "*.part")) {
+      for (Path file : files) {
+        Files.deleteIfExists(file);
+      }
+    }
+  }
+
+  @Test
+  void 등록한_줄이나_파일_수가_잰_값과_다르면_완료하지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (String total : List.of("total_rows", "total_files")) {
+      byte[] content = customerCsv("S-1," + total + ",,,");
+      long id = started(cookie, content).get("uploadId").longValue();
+      mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+      doAnswer(
+              invocation -> {
+                jdbcTemplate.update(
+                    "UPDATE import_upload SET " + total + " = " + total + " + 1 WHERE id = ?", id);
+                return invocation.callRealMethod();
+              })
+          .when(storage)
+          .put(anyString(), any(), anyString());
+
+      JsonNode result = complete(cookie, id);
+      reset(storage);
+
+      assertThat(result.get("status").asString()).as(total).isEqualTo("FAILED");
+      assertThat(result.get("failureCode").asString()).as(total).isEqualTo("INTERNAL_ERROR");
+    }
   }
 
   @Test

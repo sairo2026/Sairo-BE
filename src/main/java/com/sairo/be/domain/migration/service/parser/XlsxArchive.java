@@ -50,14 +50,23 @@ final class XlsxArchive implements ZipEntrySource {
   }
 
   static XlsxArchive open(Path path, Runnable progress, long maxTotal) throws IOException {
-    XlsxArchive archive =
-        new XlsxArchive(ZipFile.builder().setPath(path).get(), progress, maxTotal);
+    XlsxArchive archive = new XlsxArchive(zip(path), progress, maxTotal);
     try {
       archive.index();
       archive.requireWithinBudget();
       return archive;
     } catch (IOException | RuntimeException failure) {
       archive.close();
+      throw failure;
+    }
+  }
+
+  private static ZipFile zip(Path path) throws IOException {
+    SpreadsheetTempFile content = SpreadsheetTempFile.open(path);
+    try {
+      return ZipFile.builder().setSeekableByteChannel(content).get();
+    } catch (IOException | RuntimeException failure) {
+      content.close();
       throw failure;
     }
   }

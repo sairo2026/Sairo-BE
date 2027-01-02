@@ -7,8 +7,6 @@ import com.sairo.be.global.error.FieldErrorItem;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -70,7 +68,7 @@ public final class SpreadsheetParser {
     Relay relay = new Relay(rows);
     try {
       byte[] head;
-      try (InputStream input = Files.newInputStream(file)) {
+      try (InputStream input = SpreadsheetTempFile.input(file)) {
         head = input.readNBytes(NUL_SCAN_LIMIT);
       }
       if (startsWith(head, OLE)) {
@@ -139,20 +137,17 @@ public final class SpreadsheetParser {
     if (error instanceof BusinessException business) {
       return business;
     }
-    if (error instanceof UncheckedIOException storage) {
-      return storage;
-    }
     if (error instanceof EncryptedDocumentException) {
       return new BusinessException(ErrorCode.ENCRYPTED_FILE_REJECTED);
     }
-    BusinessException cause = businessCause(error);
+    RuntimeException cause = knownCause(error);
     return cause != null ? cause : new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
   }
 
-  private static BusinessException businessCause(Throwable error) {
-    for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
-      if (cause instanceof BusinessException business) {
-        return business;
+  private static RuntimeException knownCause(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof BusinessException || cause instanceof SpreadsheetTempFile.Failure) {
+        return (RuntimeException) cause;
       }
       if (cause == cause.getCause()) {
         return null;
