@@ -66,12 +66,14 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
             .header("If-Match", "1"));
   }
 
-  private ResultActions consult(long id, Cookie cookie) throws Exception {
+  private ResultActions consult(long id, String type, Cookie cookie) throws Exception {
     return mockMvc.perform(
         jsonPostAs(
             "/api/customers/" + id + "/consultations",
-            "{\"occurredAt\":\"2026-09-01T10:00:00+09:00\",\"content\":\"후속\","
-                + "\"consultationType\":\"FOLLOWUP\"}",
+            "{\"occurredAt\":\"2026-09-01T10:00:00+09:00\",\"content\":\"상담\","
+                + "\"consultationType\":\""
+                + type
+                + "\"}",
             cookie));
   }
 
@@ -88,6 +90,14 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
         jsonPostAs(
             "/api/customers/" + id + "/property-interests",
             "{\"propertyId\":" + property + ",\"startDate\":\"2026-09-05\",\"note\":\"처음\"}",
+            cookie));
+  }
+
+  private ResultActions linkOwner(long id, long property, Cookie cookie) throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            "/api/properties/" + property + "/owner-occupants",
+            "{\"customerId\":" + id + ",\"role\":\"OWNER\",\"startDate\":\"2026-09-05\"}",
             cookie));
   }
 
@@ -163,7 +173,7 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
   void 고객을_고치는_사이에_남긴_상담은_저장되고_고친_값도_남는다() throws Exception {
     overlapped(
             () -> rename(customer, "먼저 저장", first).andExpect(status().isOk()),
-            () -> consult(customer, second))
+            () -> consult(customer, "FOLLOWUP", second))
         .andExpect(status().isCreated());
 
     assertThat(nameOf(customer)).isEqualTo("먼저 저장");
@@ -226,11 +236,69 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 희망_조건_더하기를_겹쳐_누르면_한_건만_저장되고_나중_요청은_충돌을_받는다() throws Exception {
+    ResultActions later =
+        overlapped(
+            () -> addCondition(customer, first).andExpect(status().isCreated()),
+            () -> addCondition(customer, first));
+
+    assertError(later, ErrorCode.VERSION_CONFLICT).andExpect(jsonPath("$.currentVersion").value(2));
+    assertThat(rows("customer_demand_condition")).isEqualTo(1);
+  }
+
+  @Test
+  void 관심_매물_더하기를_겹쳐_누르면_한_건만_저장되고_나중_요청은_충돌을_받는다() throws Exception {
+    long property = createProperty(first, "관심 매물", categoryIdOf("APARTMENT"));
+
+    ResultActions later =
+        overlapped(
+            () -> addInterest(customer, property, first).andExpect(status().isCreated()),
+            () -> addInterest(customer, property, first));
+
+    assertError(later, ErrorCode.VERSION_CONFLICT).andExpect(jsonPath("$.currentVersion").value(2));
+    assertThat(rows("customer_property_interest")).isEqualTo(1);
+  }
+
+  @Test
+  void 소유자_연결을_겹쳐_누르면_한_건만_저장되고_나중_요청은_충돌을_받는다() throws Exception {
+    long property = createProperty(first, "소유 매물", categoryIdOf("APARTMENT"));
+
+    ResultActions later =
+        overlapped(
+            () -> linkOwner(customer, property, first).andExpect(status().isCreated()),
+            () -> linkOwner(customer, property, first));
+
+    assertError(later, ErrorCode.VERSION_CONFLICT).andExpect(jsonPath("$.currentVersion").value(2));
+    assertThat(rows("property_owner_occupant")).isEqualTo(1);
+  }
+
+  @Test
+  void 첫_문의_상담을_겹쳐_누르면_한_건만_저장된다() throws Exception {
+    ResultActions later =
+        overlapped(
+            () -> consult(customer, "FIRST_INQUIRY", first).andExpect(status().isCreated()),
+            () -> consult(customer, "FIRST_INQUIRY", first));
+
+    assertError(later, ErrorCode.FIRST_INQUIRY_ALREADY_EXISTS);
+    assertThat(rows("customer_consultation")).isEqualTo(1);
+  }
+
+  @Test
+  void 후속_상담을_겹쳐_누르면_지금처럼_누른_만큼_저장된다() throws Exception {
+    overlapped(
+            () -> consult(customer, "FOLLOWUP", first).andExpect(status().isCreated()),
+            () -> consult(customer, "FOLLOWUP", first))
+        .andExpect(status().isCreated());
+
+    assertThat(rows("customer_consultation")).isEqualTo(2);
+  }
+
+  @Test
   void 병합하는_사이에_합쳐지는_고객에_남긴_상담은_충돌을_받고_저장되지_않는다() throws Exception {
     ResultActions later =
         overlapped(
             () -> merge(customer, duplicate, first).andExpect(status().isOk()),
-            () -> consult(duplicate, second));
+            () -> consult(duplicate, "FOLLOWUP", second));
 
     assertError(later, ErrorCode.VERSION_CONFLICT);
     assertThat(rows("customer_consultation")).isZero();
