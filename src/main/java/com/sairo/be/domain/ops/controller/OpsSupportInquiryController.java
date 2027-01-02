@@ -12,6 +12,9 @@ import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsSupportInquir
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsSupportInquiryNoteResponse;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsSupportInquiryPriorityResponse;
 import com.sairo.be.domain.ops.service.OpsSupportInquiryService;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -21,7 +24,9 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
@@ -31,10 +36,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -129,8 +136,69 @@ public class OpsSupportInquiryController {
       @PathVariable Long inquiryId,
       @RequestPart(value = "file", required = false) MultipartFile file,
       @RequestParam(value = "messageId", required = false) String messageId,
+      @RequestParam(value = "uploadId", required = false) Long uploadId,
+      @RequestParam(value = "fileName", required = false) String fileName,
       @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.upload(principal.operatorId(), inquiryId, file, messageId);
+    return uploadId == null
+        ? service.upload(principal.operatorId(), inquiryId, file, messageId)
+        : service.uploadParts(
+            principal.operatorId(), inquiryId, file, messageId, uploadId, fileName);
+  }
+
+  @Operation(
+      summary = "티켓 첨부 나눠 올리기 시작",
+      description =
+          "같은 사람이 같은 내용으로 다시 부르면 진행 중인 올리기를 돌려준다. 조각을 다 보낸 뒤 첨부 등록에 uploadId와 fileName을 보낸다.")
+  @PostMapping("/{inquiryId}/attachment-uploads")
+  @ResponseStatus(HttpStatus.CREATED)
+  public PartUploads.Progress startAttachmentUpload(
+      @PathVariable Long inquiryId,
+      @RequestBody PartUploads.Start request,
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.startUpload(principal.operatorId(), inquiryId, request);
+  }
+
+  @Operation(summary = "티켓 첨부 조각 하나 보내기", description = "0부터 시작하며 같은 조각을 다시 보내도 된다.")
+  @PutMapping(
+      path = "/{inquiryId}/attachment-uploads/{uploadId}/parts/{index}",
+      consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void putAttachmentPart(
+      @PathVariable Long inquiryId,
+      @PathVariable Long uploadId,
+      @PathVariable Integer index,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpServletRequest request) {
+    try {
+      service.uploadPart(
+          principal.operatorId(),
+          inquiryId,
+          uploadId,
+          index,
+          request.getInputStream(),
+          request.getContentLengthLong());
+    } catch (IOException e) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  @Operation(summary = "티켓 첨부 나눠 올리기 상태")
+  @GetMapping("/{inquiryId}/attachment-uploads/{uploadId}")
+  public PartUploads.Progress getAttachmentUpload(
+      @PathVariable Long inquiryId,
+      @PathVariable Long uploadId,
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.uploadProgress(principal.operatorId(), inquiryId, uploadId);
+  }
+
+  @Operation(summary = "티켓 첨부 나눠 올리기 취소")
+  @DeleteMapping("/{inquiryId}/attachment-uploads/{uploadId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void cancelAttachmentUpload(
+      @PathVariable Long inquiryId,
+      @PathVariable Long uploadId,
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    service.cancelUpload(principal.operatorId(), inquiryId, uploadId);
   }
 
   @Operation(

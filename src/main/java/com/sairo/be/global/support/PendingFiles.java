@@ -26,7 +26,8 @@ public class PendingFiles {
     UPLOAD_PART(
         "(contracts|office-registration|properties|import-batches)/[1-9][0-9]*/uploads/[1-9][0-9]*/"
             + UUID),
-    CONTRACT_DOCUMENT("contracts/[1-9][0-9]*/documents/" + UUID + "\\.(pdf|jpg|png)");
+    CONTRACT_DOCUMENT("contracts/[1-9][0-9]*/documents/" + UUID + "\\.(pdf|jpg|png)"),
+    SUPPORT_ATTACHMENT("support-inquiries/[1-9][0-9]*/" + UUID + "\\.(pdf|jpg|jpeg|png)");
 
     private final Pattern key;
 

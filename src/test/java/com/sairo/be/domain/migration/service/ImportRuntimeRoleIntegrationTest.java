@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.service.PropertyPhotoDeletionScheduler;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PendingFileCleaner;
@@ -27,7 +28,9 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoleDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -62,7 +65,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
 @Import(RuntimeRoleDataSource.Config.class)
-@TestPropertySource(properties = "sairo.export.schedule-enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.export.schedule-enabled=true",
+      "sairo.support-attachment-part-upload-enabled=true"
+    })
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String MEMBER = "sairo_member_runtime";
@@ -87,6 +94,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
   @Autowired private PendingFiles photos;
+  @Autowired private PartUploads partUploads;
   @Autowired private ExportGenerationService exports;
   @Autowired private ExportScheduleRunner scheduleRunner;
 
@@ -153,7 +161,19 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
     for (String name :
         List.of(
-            "139", "140", "141", "142", "143-index", "143", "144", "145", "151", "154", "161")) {
+            "139",
+            "140",
+            "141",
+            "142",
+            "143-index",
+            "143",
+            "144",
+            "145",
+            "151",
+            "154",
+            "161",
+            "166",
+            "180")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -387,6 +407,134 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(verifiedAfter(145, before + withoutDefault)).as("V166 전 기본값 없음").isFalse();
     assertThat(verifiedAfter(145, withoutDefault)).as("V166 뒤 기본값 없음").isFalse();
     assertThat(verifiedAfter(145, withoutFunction)).as("V166을 되돌렸는데 사진 종류가 남음").isFalse();
+  }
+
+  @Test
+  void 문의_첨부_올리기_검증은_종류와_운영_서버의_권한이_다르면_거부한다() throws Exception {
+    String start =
+        "public.sairo_start_operator_attachment_upload(bigint, bigint, text, bigint, text,"
+            + " integer, integer, timestamptz)";
+    String add =
+        "public.sairo_add_operator_attachment_part(bigint, integer, text, text, timestamptz)";
+    for (String change :
+        List.of(
+            "REVOKE EXECUTE ON FUNCTION " + start + " FROM " + OPERATOR,
+            "REVOKE EXECUTE ON FUNCTION " + add + " FROM " + OPERATOR,
+            "GRANT EXECUTE ON FUNCTION " + start + " TO " + MEMBER,
+            "GRANT EXECUTE ON FUNCTION " + add + " TO PUBLIC",
+            "ALTER FUNCTION " + add + " SECURITY INVOKER",
+            "ALTER FUNCTION " + start + " RESET search_path",
+            "GRANT INSERT ON TABLE public.import_upload TO " + OPERATOR,
+            "GRANT INSERT ON TABLE public.import_upload_part TO " + OPERATOR,
+            "ALTER TABLE public.import_upload DROP CONSTRAINT import_upload_kind_check,"
+                + " ADD CONSTRAINT import_upload_kind_check CHECK (kind <> 'OTHER')")) {
+      assertThat(verifiedAfter(180, change)).as(change).isFalse();
+    }
+    String withoutAttachments =
+        "ALTER TABLE public.import_upload DROP CONSTRAINT import_upload_kind_check,"
+            + " ADD CONSTRAINT import_upload_kind_check CHECK (kind IN ('IMPORT',"
+            + " 'CONTRACT_DOCUMENT', 'REGISTRATION_EVIDENCE', 'PROPERTY_PHOTO'))";
+    for (int version : List.of(142, 145, 166)) {
+      assertThat(verifiedAfter(version, "SELECT 1")).as("V180 뒤 V" + version).isTrue();
+      assertThat(verifiedAfter(version, withoutAttachments)).as("V180 전 V" + version).isTrue();
+    }
+  }
+
+  @Test
+  void 운영_서버는_문의_첨부가_아닌_올리기와_그_조각을_만들_수_없다() throws Exception {
+    byte[] content = "%PDF-1.4".getBytes(StandardCharsets.ISO_8859_1);
+    var start =
+        new PartUploads.Start("a.pdf", (long) content.length, HmacSupport.sha256Hex(content));
+    var member = new PartUploads.Target(PartUploads.Kind.SUPPORT_ATTACHMENT, 1, 1, null, null);
+    var operator =
+        new PartUploads.Target(PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT, 1, 1, null, null);
+    List<Long> ids = new ArrayList<>();
+    as(MEMBER, () -> ids.add(partUploads.start(member, start).uploadId()));
+    as(OPERATOR, () -> ids.add(partUploads.start(operator, start).uploadId()));
+    String add = "SELECT public.sairo_add_operator_attachment_part(?, 0, ?, 'a', now())";
+    String key = "import-batches/1/uploads/%d/00000000-0000-0000-0000-000000000001";
+    as(
+        OPERATOR,
+        () -> {
+          assertThat(
+                  jdbcTemplate.queryForObject(
+                      add, Integer.class, ids.getFirst(), key.formatted(ids.getFirst())))
+              .as("회원의 올리기")
+              .isNull();
+          assertThat(
+                  jdbcTemplate.queryForObject(
+                      add, Integer.class, ids.getLast(), key.formatted(ids.getFirst())))
+              .as("다른 올리기의 파일")
+              .isNull();
+          for (String insert :
+              List.of(
+                  "INSERT INTO import_upload (kind, subject_id, user_id, file_name, file_size,"
+                      + " file_sha256, part_bytes, part_count, created_at, updated_at) VALUES"
+                      + " ('OPERATOR_SUPPORT_ATTACHMENT', 1, 1, 'a', 1, 'a', 1, 1, now(), now())",
+                  "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256,"
+                      + " created_at) VALUES ("
+                      + ids.getLast()
+                      + ", 0, 'a', 'a', now())")) {
+            assertThatThrownBy(() -> jdbcTemplate.update(insert))
+                .isInstanceOf(DataAccessException.class)
+                .hasStackTraceContaining("permission denied");
+          }
+        });
+    as(
+        MEMBER,
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        jdbcTemplate.queryForObject(
+                            add, Integer.class, ids.getLast(), key.formatted(ids.getLast())))
+                .isInstanceOf(DataAccessException.class)
+                .hasStackTraceContaining("permission denied"));
+    assertThat(count("import_upload_part")).isZero();
+  }
+
+  @Test
+  void 문의_첨부의_조각은_회원_서버와_운영_서버의_권한으로_받고_합치고_취소한다() throws Exception {
+    byte[] content = "%PDF-1.4".getBytes(StandardCharsets.ISO_8859_1);
+    for (var server :
+        Map.of(
+                MEMBER,
+                PartUploads.Kind.SUPPORT_ATTACHMENT,
+                OPERATOR,
+                PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT)
+            .entrySet()) {
+      var target = new PartUploads.Target(server.getValue(), 1, 1, null, null);
+      var start =
+          new PartUploads.Start("a.pdf", (long) content.length, HmacSupport.sha256Hex(content));
+      as(
+          server.getKey(),
+          () -> {
+            long submitted = partUploads.start(target, start).uploadId();
+            partUploads.receive(
+                target, submitted, 0, new ByteArrayInputStream(content), content.length);
+            partUploads.assemble(
+                target,
+                List.of(submitted),
+                files -> {
+                  partUploads.finish(target, submitted);
+                  return files.size();
+                });
+            partUploads.clearParts(submitted);
+            long cancelled = partUploads.start(target, start).uploadId();
+            partUploads.receive(
+                target, cancelled, 0, new ByteArrayInputStream(content), content.length);
+            partUploads.cancel(target, cancelled);
+          });
+    }
+    assertThat(count("import_upload_part")).isZero();
+    assertThat(count("deletion_pending_object")).isZero();
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT kind || ' ' || status FROM import_upload", String.class))
+        .containsExactlyInAnyOrder(
+            "SUPPORT_ATTACHMENT COMPLETED",
+            "SUPPORT_ATTACHMENT CANCELLED",
+            "OPERATOR_SUPPORT_ATTACHMENT COMPLETED",
+            "OPERATOR_SUPPORT_ATTACHMENT CANCELLED");
   }
 
   private boolean verifiedAfter(int version, String change) throws Exception {

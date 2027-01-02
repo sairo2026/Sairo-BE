@@ -41,6 +41,15 @@ public class ReconsentInterceptor implements HandlerInterceptor {
           exempt(HttpMethod.GET, "/api/support-inquiries/{inquiryId}"),
           exempt(HttpMethod.POST, "/api/support-inquiries/{inquiryId}/replies"),
           exempt(HttpMethod.POST, "/api/support-inquiries/{inquiryId}/attachments"),
+          exempt(HttpMethod.POST, "/api/support-inquiries/{inquiryId}/attachment-uploads"),
+          exempt(
+              HttpMethod.PUT,
+              "/api/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}/parts/{index}"),
+          exempt(
+              HttpMethod.GET, "/api/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}"),
+          exempt(
+              HttpMethod.DELETE,
+              "/api/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}"),
           exempt(HttpMethod.GET, "/api/support-inquiries/{inquiryId}/attachments/{attachmentId}"));
 
   private final ReconsentStatusProvider reconsentStatusProvider;

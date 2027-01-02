@@ -26,7 +26,10 @@ public class ImportUploadScheduler {
   private static final int MAX_PER_RUN = 200;
   private static final Duration BUDGET = Duration.ofSeconds(40);
   private static final List<PendingFiles.Kind> PENDING =
-      List.of(PendingFiles.Kind.UPLOAD_PART, PendingFiles.Kind.CONTRACT_DOCUMENT);
+      List.of(
+          PendingFiles.Kind.UPLOAD_PART,
+          PendingFiles.Kind.CONTRACT_DOCUMENT,
+          PendingFiles.Kind.SUPPORT_ATTACHMENT);
 
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;

@@ -7,12 +7,17 @@ import com.sairo.be.domain.support.dto.response.SupportInquiryReplyResponse;
 import com.sairo.be.domain.support.dto.response.SupportInquiryResponse;
 import com.sairo.be.domain.support.service.SupportAttachmentService;
 import com.sairo.be.domain.support.service.SupportInquiryService;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -21,9 +26,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -94,7 +101,9 @@ public class SupportInquiryController {
 
   @Operation(
       summary = "티켓 첨부 등록",
-      description = "PDF·JPG·PNG, 파일당 20MB, 티켓당 10개. 등록 직후 검사 중(PENDING)이며 검사를 통과한 파일만 내려받을 수 있다.")
+      description =
+          "PDF·JPG·PNG, 파일당 20MB, 티켓당 10개. 등록 직후 검사 중(PENDING)이며 검사를 통과한 파일만 내려받을 수 있다. 나눠 올린 파일은"
+              + " file 대신 uploadId와 fileName을 보낸다.")
   @PostMapping(value = "/{inquiryId}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @ResponseStatus(HttpStatus.CREATED)
   @RequiresAccess(AccessPermission.AUTHENTICATED)
@@ -102,8 +111,72 @@ public class SupportInquiryController {
       @PathVariable Long inquiryId,
       @RequestPart(value = "file", required = false) MultipartFile file,
       @RequestParam(value = "messageId", required = false) String messageId,
+      @RequestParam(value = "uploadId", required = false) Long uploadId,
+      @RequestParam(value = "fileName", required = false) String fileName,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return attachmentService.upload(principal, inquiryId, file, messageId);
+    return uploadId == null
+        ? attachmentService.upload(principal, inquiryId, file, messageId)
+        : attachmentService.uploadParts(principal, inquiryId, file, messageId, uploadId, fileName);
+  }
+
+  @Operation(
+      summary = "티켓 첨부 나눠 올리기 시작",
+      description =
+          "같은 사람이 같은 내용으로 다시 부르면 진행 중인 올리기를 돌려준다. 조각을 다 보낸 뒤 첨부 등록에 uploadId와 fileName을 보낸다.")
+  @PostMapping("/{inquiryId}/attachment-uploads")
+  @ResponseStatus(HttpStatus.CREATED)
+  @RequiresAccess(AccessPermission.AUTHENTICATED)
+  public PartUploads.Progress startAttachmentUpload(
+      @PathVariable Long inquiryId,
+      @RequestBody PartUploads.Start request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return attachmentService.startUpload(principal, inquiryId, request);
+  }
+
+  @Operation(summary = "티켓 첨부 조각 하나 보내기", description = "0부터 시작하며 같은 조각을 다시 보내도 된다.")
+  @PutMapping(
+      path = "/{inquiryId}/attachment-uploads/{uploadId}/parts/{index}",
+      consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  @RequiresAccess(AccessPermission.AUTHENTICATED)
+  public void putAttachmentPart(
+      @PathVariable Long inquiryId,
+      @PathVariable Long uploadId,
+      @PathVariable Integer index,
+      @AuthenticationPrincipal StaffPrincipal principal,
+      HttpServletRequest request) {
+    try {
+      attachmentService.uploadPart(
+          principal,
+          inquiryId,
+          uploadId,
+          index,
+          request.getInputStream(),
+          request.getContentLengthLong());
+    } catch (IOException e) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  @Operation(summary = "티켓 첨부 나눠 올리기 상태")
+  @GetMapping("/{inquiryId}/attachment-uploads/{uploadId}")
+  @RequiresAccess(AccessPermission.AUTHENTICATED)
+  public PartUploads.Progress getAttachmentUpload(
+      @PathVariable Long inquiryId,
+      @PathVariable Long uploadId,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return attachmentService.uploadProgress(principal, inquiryId, uploadId);
+  }
+
+  @Operation(summary = "티켓 첨부 나눠 올리기 취소")
+  @DeleteMapping("/{inquiryId}/attachment-uploads/{uploadId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  @RequiresAccess(AccessPermission.AUTHENTICATED)
+  public void cancelAttachmentUpload(
+      @PathVariable Long inquiryId,
+      @PathVariable Long uploadId,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    attachmentService.cancelUpload(principal, inquiryId, uploadId);
   }
 
   @Operation(

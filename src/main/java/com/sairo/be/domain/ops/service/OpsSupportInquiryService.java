@@ -31,16 +31,20 @@ import com.sairo.be.domain.support.repository.SupportInquiryRepository;
 import com.sairo.be.domain.support.service.AttachmentRules;
 import com.sairo.be.domain.support.service.AttachmentScanDispatcher;
 import com.sairo.be.domain.support.service.ResponseDueCalculator;
+import com.sairo.be.domain.support.service.SupportAttachmentParts;
+import com.sairo.be.domain.support.service.SupportAttachmentParts.Stored;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
@@ -79,6 +83,8 @@ public class OpsSupportInquiryService {
   private final OpsAuditLogRepository auditLog;
   private final ObjectStorage objectStorage;
   private final AttachmentScanDispatcher scanDispatcher;
+  private final PartUploads partUploads;
+  private final SupportAttachmentParts parts;
   private final NotificationPublisher notifications;
   private final Clock clock;
 
@@ -92,6 +98,8 @@ public class OpsSupportInquiryService {
       OpsAuditLogRepository auditLog,
       ObjectStorage objectStorage,
       AttachmentScanDispatcher scanDispatcher,
+      PartUploads partUploads,
+      SupportAttachmentParts parts,
       NotificationPublisher notifications,
       Clock clock) {
     this.inquiries = inquiries;
@@ -103,6 +111,8 @@ public class OpsSupportInquiryService {
     this.auditLog = auditLog;
     this.objectStorage = objectStorage;
     this.scanDispatcher = scanDispatcher;
+    this.partUploads = partUploads;
+    this.parts = parts;
     this.notifications = notifications;
     this.clock = clock;
   }
@@ -298,26 +308,13 @@ public class OpsSupportInquiryService {
     }
     Long messageId = operatorMessage(inquiryId, messageIdInput);
     String fileName = AttachmentRules.fileName(file.getOriginalFilename());
-    String mediaType;
-    try {
-      mediaType = AttachmentRules.mediaTypeFor(fileName, file.getContentType());
-    } catch (BusinessException e) {
-      throw fileNotAllowed();
-    }
+    String mediaType = mediaType(fileName, file.getContentType());
     if (file.getSize() > AttachmentRules.MAX_BYTES) {
       throw OpsQueryParams.invalid("file", FieldErrorCode.OUT_OF_RANGE, "파일은 20MB 이하여야 합니다.");
     }
-    if (attachments.countByInquiryIdAndUploadedByOperatorIdIsNotNull(inquiryId)
-        >= OPERATOR_ATTACHMENT_MAX) {
-      throw OpsQueryParams.invalid("file", FieldErrorCode.OUT_OF_RANGE, "운영자 첨부는 문의당 5개까지입니다.");
-    }
+    requireRoom(inquiryId);
     byte[] content = read(file);
-    try {
-      AttachmentRules.requireSignatureMatches(mediaType, content);
-    } catch (BusinessException e) {
-      throw fileNotAllowed();
-    }
-    Instant now = clock.instant();
+    requireSignature(mediaType, content);
     String key =
         "support-inquiries/"
             + inquiryId
@@ -326,33 +323,131 @@ public class OpsSupportInquiryService {
             + AttachmentRules.extension(fileName);
     objectStorage.put(key, content, mediaType);
     try {
-      SupportInquiryAttachment saved =
-          attachments.saveAndFlush(
-              SupportInquiryAttachment.uploadedByOperator(
-                  inquiryId, messageId, operatorId, key, fileName, mediaType, content.length, now));
-      inquiry.touch(now);
-      inquiries.saveAndFlush(inquiry);
-      auditLog.insert(
+      return register(
           operatorId,
-          "SUPPORT_ATTACHMENT_UPLOADED",
-          TARGET,
-          inquiryId,
-          "attachmentId=" + saved.getId(),
-          now);
-      scanDispatcher.dispatch(saved.getId());
-      return new OpsSupportInquiryAttachmentResponse(
-          saved.getId(),
-          saved.getInquiryId(),
-          saved.getMessageId(),
-          saved.getScanStatus().name(),
-          saved.getFileName(),
-          saved.getMediaType(),
-          saved.getSizeBytes(),
-          toDisplayOffset(saved.getCreatedAt()));
+          new Place(inquiry, messageId),
+          new Stored(key, fileName, mediaType, content.length));
     } catch (RuntimeException e) {
       objectStorage.delete(key);
       throw e;
     }
+  }
+
+  private record Place(SupportInquiry inquiry, Long messageId) {}
+
+  public OpsSupportInquiryAttachmentResponse uploadParts(
+      long operatorId,
+      long inquiryId,
+      MultipartFile file,
+      String messageIdInput,
+      long uploadId,
+      String originalName) {
+    partUploads.requireAssembling(PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT);
+    find(inquiryId).requireOpenForOperator();
+    String fileName = SupportAttachmentParts.submittedName(file, originalName);
+    String mediaType = mediaType(fileName, null);
+    return parts.submit(
+        target(operatorId, inquiryId),
+        uploadId,
+        fileName,
+        mediaType,
+        content -> requireSignature(mediaType, content),
+        () -> lockPlace(inquiryId, messageIdInput),
+        (place, stored) -> register(operatorId, place, stored));
+  }
+
+  public PartUploads.Progress startUpload(
+      long operatorId, long inquiryId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT);
+    find(inquiryId).requireOpenForOperator();
+    return partUploads.start(target(operatorId, inquiryId), request);
+  }
+
+  public PartUploads.Progress uploadProgress(long operatorId, long inquiryId, long uploadId) {
+    return partUploads.progress(target(operatorId, inquiryId), uploadId);
+  }
+
+  public void uploadPart(
+      long operatorId, long inquiryId, long uploadId, int index, InputStream body, long length) {
+    partUploads.requireReceiving(PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT);
+    find(inquiryId).requireOpenForOperator();
+    partUploads.receive(target(operatorId, inquiryId), uploadId, index, body, length);
+  }
+
+  public void cancelUpload(long operatorId, long inquiryId, long uploadId) {
+    partUploads.cancel(target(operatorId, inquiryId), uploadId);
+  }
+
+  private static PartUploads.Target target(long operatorId, long inquiryId) {
+    return new PartUploads.Target(
+        PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT, inquiryId, operatorId, null, null);
+  }
+
+  private Place lockPlace(long inquiryId, String messageIdInput) {
+    SupportInquiry inquiry = lock(inquiryId);
+    inquiry.requireOpenForOperator();
+    Long messageId = operatorMessage(inquiryId, messageIdInput);
+    requireRoom(inquiryId);
+    return new Place(inquiry, messageId);
+  }
+
+  private void requireRoom(long inquiryId) {
+    if (attachments.countByInquiryIdAndUploadedByOperatorIdIsNotNull(inquiryId)
+        >= OPERATOR_ATTACHMENT_MAX) {
+      throw OpsQueryParams.invalid("file", FieldErrorCode.OUT_OF_RANGE, "운영자 첨부는 문의당 5개까지입니다.");
+    }
+  }
+
+  private static String mediaType(String fileName, String declaredContentType) {
+    try {
+      return AttachmentRules.mediaTypeFor(fileName, declaredContentType);
+    } catch (BusinessException e) {
+      throw fileNotAllowed();
+    }
+  }
+
+  private static void requireSignature(String mediaType, byte[] content) {
+    try {
+      AttachmentRules.requireSignatureMatches(mediaType, content);
+    } catch (BusinessException e) {
+      throw fileNotAllowed();
+    }
+  }
+
+  private OpsSupportInquiryAttachmentResponse register(
+      long operatorId, Place place, Stored stored) {
+    Instant now = clock.instant();
+    long inquiryId = place.inquiry().getId();
+    SupportInquiryAttachment saved =
+        attachments.saveAndFlush(
+            SupportInquiryAttachment.uploadedByOperator(
+                inquiryId,
+                place.messageId(),
+                operatorId,
+                stored.objectKey(),
+                stored.fileName(),
+                stored.mediaType(),
+                stored.size(),
+                now));
+    place.inquiry().touch(now);
+    inquiries.saveAndFlush(place.inquiry());
+    auditLog.insert(
+        operatorId,
+        "SUPPORT_ATTACHMENT_UPLOADED",
+        TARGET,
+        inquiryId,
+        "attachmentId=" + saved.getId(),
+        now);
+    scanDispatcher.dispatch(saved.getId());
+    return new OpsSupportInquiryAttachmentResponse(
+        saved.getId(),
+        saved.getInquiryId(),
+        saved.getMessageId(),
+        saved.getScanStatus().name(),
+        saved.getFileName(),
+        saved.getMediaType(),
+        saved.getSizeBytes(),
+        toDisplayOffset(saved.getCreatedAt()));
   }
 
   @Transactional

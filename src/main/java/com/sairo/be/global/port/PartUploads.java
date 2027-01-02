@@ -18,7 +18,11 @@ public interface PartUploads {
         "office-registration/",
         Set.of("pdf", "jpg", "jpeg", "png", "gif", "webp"),
         Duration.ofHours(24)),
-    PROPERTY_PHOTO(10, "properties/", Set.of("jpg", "jpeg", "png", "webp"), Duration.ofHours(1));
+    PROPERTY_PHOTO(10, "properties/", Set.of("jpg", "jpeg", "png", "webp"), Duration.ofHours(1)),
+    SUPPORT_ATTACHMENT(
+        20, "import-batches/", Set.of("pdf", "jpg", "jpeg", "png"), Duration.ofHours(24)),
+    OPERATOR_SUPPORT_ATTACHMENT(
+        20, "import-batches/", Set.of("pdf", "jpg", "jpeg", "png"), Duration.ofHours(24));
 
     private final int maxMegabytes;
     private final String keyPrefix;

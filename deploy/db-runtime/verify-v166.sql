@@ -34,7 +34,10 @@ AND EXISTS (
       AND regexp_replace(regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), '\s+', ' ', 'g'),
               '\(\(ARRAY\[([^]]*)\]\)::text\[\]\)', '(ARRAY[\1])', 'g'),
               '\((''[^'']*''::character varying)\)::text', '\1', 'g')
-          = $d$CHECK (((kind)::text = ANY (ARRAY['IMPORT'::character varying, 'CONTRACT_DOCUMENT'::character varying, 'REGISTRATION_EVIDENCE'::character varying, 'PROPERTY_PHOTO'::character varying])))$d$
+          = CASE WHEN EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '180')
+                   AND strpos(pg_get_constraintdef(c.oid), 'OPERATOR_SUPPORT_ATTACHMENT') > 0
+              THEN $d$CHECK (((kind)::text = ANY (ARRAY['IMPORT'::character varying, 'CONTRACT_DOCUMENT'::character varying, 'REGISTRATION_EVIDENCE'::character varying, 'PROPERTY_PHOTO'::character varying, 'SUPPORT_ATTACHMENT'::character varying, 'OPERATOR_SUPPORT_ATTACHMENT'::character varying])))$d$
+              ELSE $d$CHECK (((kind)::text = ANY (ARRAY['IMPORT'::character varying, 'CONTRACT_DOCUMENT'::character varying, 'REGISTRATION_EVIDENCE'::character varying, 'PROPERTY_PHOTO'::character varying])))$d$ END
 )
 AND EXISTS (
     SELECT FROM pg_proc p

@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -81,6 +82,31 @@ public class PartUploadRepository {
         .single();
   }
 
+  public long insertOperatorAttachment(
+      Target target,
+      String fileName,
+      long size,
+      String sha256,
+      int partBytes,
+      int partCount,
+      Instant now) {
+    return jdbc.sql(
+            """
+            SELECT public.sairo_start_operator_attachment_upload(
+                :subject, :user, :name, :size, :sha, :partBytes, :parts, :now)
+            """)
+        .param("subject", target.subjectId())
+        .param("user", target.userId())
+        .param("name", fileName)
+        .param("size", size)
+        .param("sha", sha256)
+        .param("partBytes", partBytes)
+        .param("parts", partCount)
+        .param("now", Timestamp.from(now))
+        .query(Long.class)
+        .single();
+  }
+
   public Optional<DocumentUpload> find(Target target, long id, boolean lock) {
     return with(target, SELECT + " AND id = :id" + (lock ? " FOR UPDATE" : ""))
         .param("id", id)
@@ -102,16 +128,22 @@ public class PartUploadRepository {
         .optional();
   }
 
-  public int countOpen(Kind kind, long userId, Instant aliveSince) {
+  public int countOpen(Set<Kind> kinds, long userId, Instant aliveSince) {
     return jdbc.sql(
             "SELECT count(*) FROM import_upload WHERE user_id = :user AND kind <> 'IMPORT'"
-                + " AND (kind = 'PROPERTY_PHOTO') = :photo AND status = 'UPLOADING'"
-                + " AND updated_at >= :alive")
-        .param("photo", kind == Kind.PROPERTY_PHOTO)
+                + " AND kind IN (:kinds) AND status = 'UPLOADING' AND updated_at >= :alive")
+        .param("kinds", kinds.stream().map(Kind::name).toList())
         .param("user", userId)
         .param("alive", Timestamp.from(aliveSince))
         .query(Integer.class)
         .single();
+  }
+
+  public void cancel(long id, Instant now) {
+    jdbc.sql("UPDATE import_upload SET status = 'CANCELLED', updated_at = :now WHERE id = :id")
+        .param("now", Timestamp.from(now))
+        .param("id", id)
+        .update();
   }
 
   public void complete(long id, Instant now) {

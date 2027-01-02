@@ -249,6 +249,26 @@ public class ImportUploadRepository {
         .param("sha", part.sha256())
         .param("now", Timestamp.from(now))
         .update();
+    touch(uploadId, now);
+  }
+
+  public void insertOperatorAttachmentPart(long uploadId, Part part, Instant now) {
+    boolean added =
+        jdbc.sql("SELECT public.sairo_add_operator_attachment_part(:id, :part, :key, :sha, :now)")
+            .param("id", uploadId)
+            .param("part", part.partNo())
+            .param("key", part.objectKey())
+            .param("sha", part.sha256())
+            .param("now", Timestamp.from(now))
+            .query((rs, n) -> rs.getObject(1) != null)
+            .single();
+    if (!added) {
+      throw new IllegalStateException("운영자 첨부의 조각을 기록하지 못했습니다.");
+    }
+    touch(uploadId, now);
+  }
+
+  private void touch(long uploadId, Instant now) {
     jdbc.sql("UPDATE import_upload SET updated_at = :now WHERE id = :id")
         .param("now", Timestamp.from(now))
         .param("id", uploadId)
@@ -278,10 +298,7 @@ public class ImportUploadRepository {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void postponeCleanup(long uploadId, Instant now) {
     CleanupTimeLimit.apply(jdbc);
-    jdbc.sql("UPDATE import_upload SET updated_at = :now WHERE id = :id")
-        .param("now", Timestamp.from(now))
-        .param("id", uploadId)
-        .update();
+    touch(uploadId, now);
   }
 
   public boolean selectSheet(long id, String sheetName) {
