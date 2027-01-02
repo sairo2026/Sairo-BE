@@ -1374,6 +1374,7 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
         self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_SUPPORT_ATTACHMENT_PART_UPLOAD_ENABLED=false", lines)
         self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=false", lines)
         self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=false", lines)
         self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
@@ -1405,6 +1406,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = self.read_env_lines()
         self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=true", lines)
+        self.assertIn("SAIRO_SUPPORT_ATTACHMENT_PART_UPLOAD_ENABLED=false", lines)
         self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
         self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
 
@@ -1467,6 +1469,8 @@ class DeployScriptTests(unittest.TestCase):
             ("propertyPhotoPartUploadEnabled", "true", "propertyPhotoPartUploadEnabled must be a boolean"),
             ("documentPartUploadEnabled", "true", "documentPartUploadEnabled must be a boolean"),
             ("documentPartUploadEnabled", "", "documentPartUploadEnabled must be a boolean"),
+            ("supportAttachmentPartUploadEnabled", "true",
+             "supportAttachmentPartUploadEnabled must be a boolean"),
             ("propertyPhotoDeletionRetryEnabled", 1, "propertyPhotoDeletionRetryEnabled must be a boolean"),
             ("migrationSessionsEnabled", "true", "migrationSessionsEnabled must be a boolean"),
             ("importLargeUploadEnabled", True, "importLargeUploadEnabled requires migrationSessionsEnabled"),
@@ -1528,7 +1532,7 @@ class DeployScriptTests(unittest.TestCase):
         self.mark_verified()
         self.enable_split(
             propertyPhotoPartUploadEnabled=True, documentPartUploadEnabled=True,
-            propertyPhotoDeletionRetryEnabled=True,
+            propertyPhotoDeletionRetryEnabled=True, supportAttachmentPartUploadEnabled=True,
             **{field: True for field in self.OFFICE_SWITCHES},
         )
 
@@ -1539,6 +1543,8 @@ class DeployScriptTests(unittest.TestCase):
         operator = "\n".join(self.env_lines("ops.env"))
         self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", member)
         self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", operator)
+        self.assertIn("SAIRO_SUPPORT_ATTACHMENT_PART_UPLOAD_ENABLED=true", member)
+        self.assertIn("SAIRO_SUPPORT_ATTACHMENT_PART_UPLOAD_ENABLED=true", operator)
         for name in (
             "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED",
             "SAIRO_DOCUMENT_PART_UPLOAD_ENABLED",
