@@ -18,7 +18,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Component
-class TimedReads {
+public class TimedReads {
 
   private static final String QUERY_CANCELED = "57014";
   private static final int RETRY_SECONDS = 2;
@@ -38,7 +38,7 @@ class TimedReads {
     this.timeoutMillis = timeoutMillis;
   }
 
-  final class Budget {
+  public final class Budget {
 
     private final long began = System.nanoTime();
 
@@ -46,7 +46,7 @@ class TimedReads {
       return spentMillis() > timeoutMillis / 2;
     }
 
-    void limitNext() {
+    public void limitNext() {
       repository.limitTime(Math.max(1, timeoutMillis - spentMillis()));
     }
 
@@ -55,7 +55,7 @@ class TimedReads {
     }
   }
 
-  <T> T require(Function<Budget, T> work) {
+  public <T> T require(Function<Budget, T> work) {
     Budget budget = new Budget();
     return within(timeoutMillis, () -> work.apply(budget))
         .orElseThrow(

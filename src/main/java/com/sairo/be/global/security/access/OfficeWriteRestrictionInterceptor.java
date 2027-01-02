@@ -46,6 +46,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/properties/count-jobs",
               "/api/customers/count-jobs",
               "/api/contracts/search",
+              "/api/contracts/slice",
               "/api/bulk-jobs/preview",
               "/api/bulk-jobs/*/cancel",
               "/api/import-batches/*/stop",
