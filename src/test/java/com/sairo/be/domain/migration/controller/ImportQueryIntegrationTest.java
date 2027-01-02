@@ -245,6 +245,7 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
             "monthlyLimitUnlimited",
             "targetTypes",
             "sessions",
+            "sessionMaxFiles",
             "largeUpload");
   }
 

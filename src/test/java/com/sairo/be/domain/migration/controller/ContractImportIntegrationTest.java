@@ -650,14 +650,12 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         .singleElement()
         .asString()
         .contains("특이사항: 합성 특약");
-    assertThat(
-            get(cookie, "/api/import-batches/" + batchId + "/rows?outcome=FAILED")
-                .get("rows")
-                .get(0)
-                .get("issues")
-                .get(0)
-                .get("code")
-                .asString())
+    JsonNode failed =
+        get(cookie, "/api/import-batches/" + batchId + "/rows?outcome=FAILED").get("rows");
+    assertThat(failed).hasSize(2);
+    assertThat(failed.get(0).get("issues").get(0).get("code").asString())
+        .isEqualTo("CUSTOMER_LINK_REQUIRED");
+    assertThat(failed.get(1).get("issues").get(0).get("code").asString())
         .isEqualTo("EXTRA_INFO_TOO_LONG");
   }
 }

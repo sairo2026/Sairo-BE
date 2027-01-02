@@ -268,7 +268,7 @@ class ImportSessionContinueIntegrationTest extends ImportIntegrationTestBase {
         add(
             cookie,
             sessionId,
-            csvWith("계약번호,매물번호,거래유형,계약일,매매가(만원),매수인", "K-1,없음,매매,2026-01-05,100,합성인"),
+            csvWith("계약번호,매물번호,거래유형,계약일,매매가(만원),매도인,매수인", "K-1,없음,매매,2026-01-05,100,합성주,합성인"),
             "CONTRACT");
     confirmMapping(
         cookie,
@@ -280,6 +280,7 @@ class ImportSessionContinueIntegrationTest extends ImportIntegrationTestBase {
           {"sourceColumn":"거래유형","targetField":"contractDealType"},
           {"sourceColumn":"계약일","targetField":"contractSignedDate"},
           {"sourceColumn":"매매가(만원)","targetField":"contractSalePrice"},
+          {"sourceColumn":"매도인","targetField":"contractSellerName"},
           {"sourceColumn":"매수인","targetField":"contractBuyerName"}]}
         """);
     return batchId;
