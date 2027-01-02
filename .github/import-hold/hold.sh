@@ -95,8 +95,8 @@ each_is() {
 held() { each_is "$1" "${BLOCKED[@]}" && each_is open "${OPEN[@]}"; }
 free() { [ -z "$(loaded)" ] || { told="nginx still runs a hold"; return 1; }; each_is closed "${BLOCKED[@]}" && each_is open "${OPEN[@]}"; }
 steady() {
-    local good=0 try
-    for try in {1..20}; do
+    local good=0
+    for _ in {1..20}; do
         if "$@"; then good=$((good + 1)); else good=0; fi
         [ "$good" -lt 3 ] || return 0
         sleep 1

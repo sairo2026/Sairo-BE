@@ -139,14 +139,18 @@ def until(check, seconds=20):
 
 
 def functions(*names):
-    text, out = (TESTS.parents[1] / "deploy.sh").read_text(encoding="utf-8"), []
+    lines, out = (TESTS.parents[1] / "deploy.sh").read_text(encoding="utf-8").split("\n"), []
     for name in names:
-        start = text.index(f"\n{name}() {{\n") + 1
-        end = text.index("\n}\n", start)
-        for marker in re.finditer(r"<<'?EOF'?\n", text[start:end]):
-            end = text.index("\n}\n", text.index("\nEOF\n", start + marker.end()))
-        out.append(text[start:end + 3])
-    return "\n".join(out)
+        quoted = False
+        for line in lines[lines.index(f"{name}() {{"):]:
+            out.append(line)
+            if quoted:
+                quoted = line != "EOF"
+            elif re.search(r"<<'?EOF'?$", line):
+                quoted = True
+            elif line == "}":
+                break
+    return "\n".join(out) + "\n"
 
 
 def write_routes(member, ops, tag, revision=3):
