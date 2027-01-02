@@ -14,42 +14,52 @@ class ImportNewFieldsTest {
           "propertyDealType",
           "propertySalePrice",
           "propertyDepositAmount",
-          "propertyMonthlyRentAmount",
-          "propertyManagerName");
+          "propertyMonthlyRentAmount");
 
   @Test
   void 아무것도_켜지_않으면_새_항목과_계약을_모두_막는다() {
-    expect(new ImportNewFields(false, false, false, false), false, false, false);
+    expect(new ImportNewFields(false, false, false, false, false), false, false, false, false);
   }
 
   @Test
-  void 세_설정은_서로_다른_것만_켠다() {
-    expect(new ImportNewFields(false, true, false, false), true, false, false);
-    expect(new ImportNewFields(false, false, true, false), false, true, false);
-    expect(new ImportNewFields(false, false, false, true), false, false, true);
+  void 네_설정은_서로_다른_것만_켠다() {
+    expect(new ImportNewFields(false, true, false, false, false), true, false, false, false);
+    expect(new ImportNewFields(false, false, true, false, false), false, true, false, false);
+    expect(new ImportNewFields(false, false, false, true, false), false, false, true, false);
+    expect(new ImportNewFields(false, false, false, false, true), false, false, false, true);
   }
 
   @Test
-  void 예전_설정은_지금처럼_셋을_함께_켠다() {
-    expect(new ImportNewFields(true, false, false, false), true, true, true);
+  void 예전_설정은_넷을_함께_켠다() {
+    expect(new ImportNewFields(true, false, false, false, false), true, true, true, true);
   }
 
   @Test
-  void 회수본은_매물과_계약을_모두_다시_가져올_수_있을_때만_만든다() {
-    assertThat(new ImportNewFields(true, false, false, false).allowsRecoveryBooks()).isTrue();
-    assertThat(new ImportNewFields(false, true, false, true).allowsRecoveryBooks()).isTrue();
-    assertThat(new ImportNewFields(false, true, false, false).allowsRecoveryBooks()).isFalse();
-    assertThat(new ImportNewFields(false, false, false, true).allowsRecoveryBooks()).isFalse();
+  void 회수본은_매물과_담당자와_계약을_모두_다시_가져올_수_있을_때만_만든다() {
+    assertThat(new ImportNewFields(true, false, false, false, false).allowsRecoveryBooks())
+        .isTrue();
+    assertThat(new ImportNewFields(false, true, true, false, true).allowsRecoveryBooks()).isTrue();
+    assertThat(new ImportNewFields(false, true, true, false, false).allowsRecoveryBooks())
+        .isFalse();
+    assertThat(new ImportNewFields(false, true, false, false, true).allowsRecoveryBooks())
+        .isFalse();
+    assertThat(new ImportNewFields(false, false, true, false, true).allowsRecoveryBooks())
+        .isFalse();
   }
 
   private static void expect(
-      ImportNewFields fields, boolean property, boolean customer, boolean contract) {
+      ImportNewFields fields,
+      boolean property,
+      boolean manager,
+      boolean customer,
+      boolean contract) {
     List<String> properties = names(fields, ImportTargetType.PROPERTY);
     if (property) {
       assertThat(properties).containsAll(PROPERTY_DEAL);
     } else {
       assertThat(properties).doesNotContainAnyElementsOf(PROPERTY_DEAL);
     }
+    assertThat(properties.contains("propertyManagerName")).isEqualTo(manager);
     assertThat(properties).contains("propertyName", "propertyAddress", "maintenanceFeeAmount");
     List<String> customers = names(fields, ImportTargetType.CUSTOMER);
     assertThat(customers.contains("customerRole")).isEqualTo(customer);

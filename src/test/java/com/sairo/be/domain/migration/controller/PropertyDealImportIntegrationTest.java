@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItems;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -127,6 +128,30 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.notCancelled.length()").value(1));
     assertThat(jdbcTemplate.queryForList("SELECT name FROM property", String.class))
         .containsExactly("둘째");
+  }
+
+  @Test
+  void 모두_켜면_거래_조건과_건물명과_담당자를_목록과_제안에_모두_넣는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch =
+        uploadBatch(
+            cookie,
+            "매물.csv",
+            csvWith(HEADER + ",건물명", "P1,가,서울 합성로 1,매매,50000,,,합성대표,합성빌딩"),
+            "PROPERTY");
+    String[] fields = {
+      "propertyBuildingName",
+      "propertyDealType",
+      "propertySalePrice",
+      "propertyDepositAmount",
+      "propertyMonthlyRentAmount",
+      "propertyManagerName"
+    };
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batch + "/mapping-suggestion", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.availableTargetFields[*].field", hasItems(fields)))
+        .andExpect(jsonPath("$.suggestedMappings[*].targetField", hasItems(fields)));
   }
 
   @Test

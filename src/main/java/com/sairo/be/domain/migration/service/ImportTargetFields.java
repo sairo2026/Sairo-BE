@@ -222,8 +222,7 @@ public final class ImportTargetFields {
           PROPERTY_DEAL_TYPE,
           PROPERTY_SALE_PRICE,
           PROPERTY_DEPOSIT,
-          PROPERTY_MONTHLY_RENT,
-          PROPERTY_MANAGER_NAME);
+          PROPERTY_MONTHLY_RENT);
 
   static final List<String> PROPERTY_OFFER =
       List.of(PROPERTY_DEAL_TYPE, PROPERTY_SALE_PRICE, PROPERTY_DEPOSIT, PROPERTY_MONTHLY_RENT);

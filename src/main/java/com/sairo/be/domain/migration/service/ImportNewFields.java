@@ -12,15 +12,18 @@ import org.springframework.stereotype.Component;
 public class ImportNewFields {
 
   private final boolean propertyDeals;
+  private final boolean propertyManagers;
   private final boolean customerDemands;
   private final boolean contracts;
 
   public ImportNewFields(
       @Value("${sairo.migration.new-fields-enabled:false}") boolean all,
       @Value("${sairo.migration.property-deal-fields-enabled:false}") boolean propertyDeals,
+      @Value("${sairo.migration.property-manager-field-enabled:false}") boolean propertyManagers,
       @Value("${sairo.migration.customer-demand-fields-enabled:false}") boolean customerDemands,
       @Value("${sairo.migration.contract-import-enabled:false}") boolean contracts) {
     this.propertyDeals = all || propertyDeals;
+    this.propertyManagers = all || propertyManagers;
     this.customerDemands = all || customerDemands;
     this.contracts = all || contracts;
   }
@@ -30,7 +33,7 @@ public class ImportNewFields {
   }
 
   public boolean allowsRecoveryBooks() {
-    return propertyDeals && contracts;
+    return propertyDeals && propertyManagers && contracts;
   }
 
   public void requireAllowed(ImportTargetType type) {
@@ -42,6 +45,9 @@ public class ImportNewFields {
   public List<ImportTargetField> fields(ImportTargetType type) {
     return ImportTargetFields.forType(type).stream()
         .filter(field -> propertyDeals || !ImportTargetFields.isPropertyDeal(field.field()))
+        .filter(
+            field ->
+                propertyManagers || !ImportTargetFields.PROPERTY_MANAGER_NAME.equals(field.field()))
         .filter(field -> customerDemands || !ImportTargetFields.isCustomerDemand(field.field()))
         .toList();
   }
