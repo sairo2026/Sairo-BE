@@ -1484,7 +1484,6 @@ class DeployScriptTests(unittest.TestCase):
         "migrationContractImportEnabled": "SAIRO_MIGRATION_CONTRACT_IMPORT_ENABLED",
         "propertyActivationEnabled": "SAIRO_PROPERTY_ACTIVATION_ENABLED",
         "importActivationUndoEnabled": "SAIRO_IMPORT_ACTIVATION_UNDO_ENABLED",
-        "notificationVisitEventsEnabled": "SAIRO_NOTIFICATION_VISIT_EVENTS_ENABLED",
         "notificationImportResultEnabled": "SAIRO_NOTIFICATION_IMPORT_RESULT_ENABLED",
         "demandConditionEndEnabled": "SAIRO_DEMAND_CONDITION_END_ENABLED",
         "taskSiteVisitKindEnabled": "SAIRO_TASK_SITE_VISIT_KIND_ENABLED",
@@ -1495,6 +1494,7 @@ class DeployScriptTests(unittest.TestCase):
     }
     MEMBER_LATER_SWITCHES = {
         "mobileDeviceRegistrationEnabled": "SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED",
+        "notificationVisitEventsEnabled": "SAIRO_NOTIFICATION_VISIT_EVENTS_ENABLED",
         "pushEnabled": "SAIRO_PUSH_ENABLED",
         "taskStoredViewsEnabled": "SAIRO_TASK_STORED_VIEWS_ENABLED",
     }
@@ -1533,16 +1533,17 @@ class DeployScriptTests(unittest.TestCase):
             self.assertEqual([line for line in operator if line.startswith(f"{name}=")], [f"{name}=false"])
         for name in self.MEMBER_LATER_SWITCHES.values():
             self.assertEqual([line for line in member if line.startswith(f"{name}=")], [f"{name}=false"])
-        self.assertIn("SAIRO_PUSH_FCM_PROJECT_ID=", member)
-        self.assertIn("SAIRO_PUSH_FCM_SERVICE_ACCOUNT=", member)
+        for line in ("SAIRO_PUSH_AUDIENCE=LISTED", "SAIRO_PUSH_OFFICE_IDS=", "SAIRO_PUSH_FCM_PROJECT_ID=",
+                     "SAIRO_PUSH_FCM_SERVICE_ACCOUNT="):
+            self.assertIn(line, member)
+        self.assertNotIn("SAIRO_NOTIFICATION_VISIT_", "\n".join(operator))
         self.assertNotIn("SAIRO_PUSH_", "\n".join(operator))
         self.assertNotIn("SAIRO_MOBILE_", "\n".join(operator))
         self.assertNotIn("SAIRO_TASK_STORED_VIEWS_", "\n".join(operator))
 
     def test_each_later_switch_opens_alone(self):
         names = self.SHARED_LATER_SWITCHES | {
-            "mobileDeviceRegistrationEnabled": "SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED",
-            "taskStoredViewsEnabled": "SAIRO_TASK_STORED_VIEWS_ENABLED"}
+            field: name for field, name in self.MEMBER_LATER_SWITCHES.items() if field != "pushEnabled"}
         for field, opened in names.items():
             with self.subTest(field=field):
                 self.reset_run_state()
@@ -1563,14 +1564,20 @@ class DeployScriptTests(unittest.TestCase):
 
         result = self.deploy_split_with(
             mobileDeviceRegistrationEnabled=True, pushEnabled=True, pushFcmProjectId=self.PUSH_PROJECT,
-            pushFcmServiceAccount=account, **{field: True for field in self.SHARED_LATER_SWITCHES})
+            pushFcmServiceAccount=account, notificationVisitEventsEnabled=True, pushOfficeIds=[900001, 900002],
+            **{field: True for field in self.SHARED_LATER_SWITCHES})
 
         self.assertEqual(result.returncode, 0, result.stderr)
         member, operator = self.env_lines("app.env"), "\n".join(self.env_lines("ops.env"))
         self.assertIn("SAIRO_PUSH_ENABLED=true", member)
         self.assertIn(f"SAIRO_PUSH_FCM_PROJECT_ID={self.PUSH_PROJECT}", member)
         self.assertEqual([line for line in member if account in line], [f"SAIRO_PUSH_FCM_SERVICE_ACCOUNT={account}"])
+        self.assertIn("SAIRO_PUSH_AUDIENCE=LISTED", member)
+        self.assertIn("SAIRO_PUSH_OFFICE_IDS=900001,900002", member)
+        self.assertIn("SAIRO_NOTIFICATION_VISIT_EVENTS_ENABLED=true", member)
         self.assertNotIn("SAIRO_PUSH_", operator)
+        self.assertNotIn("SAIRO_NOTIFICATION_VISIT_", operator)
+        self.assertNotIn("900001", result.stdout + result.stderr)
         self.assertNotIn(account, operator)
         for name in self.SHARED_LATER_SWITCHES.values():
             self.assertIn(f"{name}=true", member)
@@ -1593,6 +1600,22 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_PUSH_ENABLED=false", member)
         self.assertIn(f"SAIRO_PUSH_FCM_SERVICE_ACCOUNT={account}", member)
 
+    def test_push_audience_opens_to_everyone_only_when_it_is_named(self):
+        for value, ids, audience, listed in (
+            ("ALL", None, "ALL", ""), ("LISTED", [900001], "LISTED", "900001"), (None, [], "LISTED", ""),
+        ):
+            with self.subTest(value=value, ids=ids):
+                self.reset_run_state()
+
+                result = self.deploy_split_with(pushAudience=value, pushOfficeIds=ids)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                member, operator = self.env_lines("app.env"), "\n".join(self.env_lines("ops.env"))
+                self.assertIn(f"SAIRO_PUSH_AUDIENCE={audience}", member)
+                self.assertIn(f"SAIRO_PUSH_OFFICE_IDS={listed}", member)
+                self.assertIn("SAIRO_PUSH_ENABLED=false", member)
+                self.assertNotIn("SAIRO_PUSH_", operator)
+
     def test_wrong_push_values_stop_the_deployment_without_printing_them(self):
         account = self.push_account()
         mark = secrets.token_hex(16)
@@ -1605,6 +1628,12 @@ class DeployScriptTests(unittest.TestCase):
             ({"pushFcmServiceAccount": account}, shape),
             ({"pushFcmProjectId": self.PUSH_PROJECT + "\n"}, "pushFcmProjectId must be a Firebase project id"),
             ({"pushFcmProjectId": 1}, "pushFcmProjectId must be a Firebase project id"),
+        ] + [
+            ({"pushAudience": value}, "pushAudience must be LISTED or ALL")
+            for value in ("all", "", mark, "ALL\n", True, ["ALL"])
+        ] + [
+            ({"pushOfficeIds": value}, "pushOfficeIds must be at most 20 positive integers")
+            for value in ("900001", [0], [-1], [1.5], ["900001"], [mark], 900001, list(range(1, 22)))
         ] + [
             ({"pushFcmProjectId": self.PUSH_PROJECT, "pushFcmServiceAccount": value}, shape) for value in (
                 mark + "!", account + "\n", mark + "A" * 20000, base64.b64encode(mark.encode()).decode("ascii"),
