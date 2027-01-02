@@ -442,7 +442,7 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
                   batchStatus(batches.get(index)),
                   jdbcTemplate.queryForObject(
                       "SELECT count(*) FROM import_row_result WHERE batch_id = ?"
-                          + " AND outcome = 'SUCCEEDED'",
+                          + " AND result = 'SUCCEEDED'",
                       Long.class,
                       batches.get(index))));
     }
