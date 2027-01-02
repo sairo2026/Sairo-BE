@@ -2,9 +2,11 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.global.port.PartUploads.Kind;
+import com.sairo.be.global.support.PendingFiles;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +25,8 @@ public class ImportUploadScheduler {
 
   private static final int MAX_PER_RUN = 200;
   private static final Duration BUDGET = Duration.ofSeconds(40);
+  private static final List<PendingFiles.Kind> PENDING =
+      List.of(PendingFiles.Kind.UPLOAD_PART, PendingFiles.Kind.CONTRACT_DOCUMENT);
 
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;
@@ -53,12 +57,14 @@ public class ImportUploadScheduler {
       cancelled += step(() -> uploads.cancelIdle(kind, now.minus(kind.idleLimit()), now));
     }
     step(() -> uploads.expireFailed(idle, now));
-    step(() -> deleteLeftoverParts(limit()));
-    step(
-        () -> {
-          splitter.deleteUnregisteredParts(limit());
-          return 0;
-        });
+    step(() -> releaseLeftoverParts(limit()));
+    for (PendingFiles.Kind kind : PENDING) {
+      step(
+          () -> {
+            splitter.deletePending(kind, limit());
+            return 0;
+          });
+    }
     step(() -> uploads.deleteFinishedDocuments(idle));
     if (cancelled > 0) {
       log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
@@ -80,17 +86,18 @@ public class ImportUploadScheduler {
     }
   }
 
-  private int deleteLeftoverParts(BooleanSupplier expired) {
-    int cleaned = 0;
+  private int releaseLeftoverParts(BooleanSupplier expired) {
+    int released = 0;
     for (long uploadId : uploads.findWithLeftoverParts(MAX_PER_RUN)) {
+      if (expired.getAsBoolean()) {
+        break;
+      }
       try {
-        if (!splitter.deleteParts(uploadId, expired)) {
-          break;
-        }
-        cleaned++;
+        splitter.releaseParts(uploadId);
+        released++;
       } catch (RuntimeException exception) {
         log.warn(
-            "큰 파일 조각을 지우지 못했습니다. uploadId={} failureType={}",
+            "큰 파일 조각을 삭제 대기로 옮기지 못했습니다. uploadId={} failureType={}",
             uploadId,
             exception.getClass().getSimpleName());
         step(
@@ -100,6 +107,6 @@ public class ImportUploadScheduler {
             });
       }
     }
-    return cleaned;
+    return released;
   }
 }

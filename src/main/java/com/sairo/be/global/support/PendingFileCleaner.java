@@ -31,12 +31,25 @@ public final class PendingFileCleaner {
       byte[] content,
       TransactionTemplate transaction,
       BooleanSupplier save) {
-    PendingFile file = new PendingFile(Kind.UPLOAD_PART, uploadId, objectKey);
+    store(
+        new PendingFile(Kind.UPLOAD_PART, uploadId, objectKey),
+        content,
+        "application/octet-stream",
+        transaction,
+        save);
+  }
+
+  public void store(
+      PendingFile file,
+      byte[] content,
+      String contentType,
+      TransactionTemplate transaction,
+      BooleanSupplier save) {
     AtomicBoolean committing = new AtomicBoolean();
     boolean stored = false;
     files.reserve(file);
     try {
-      storage.put(objectKey, content, "application/octet-stream", ObjectStorage.PUT_LIMIT);
+      storage.put(file.objectKey(), content, contentType, ObjectStorage.PUT_LIMIT);
       stored = true;
       transaction.executeWithoutResult(
           status -> {
@@ -126,7 +139,7 @@ public final class PendingFileCleaner {
     }
   }
 
-  private void deleteNow(List<PendingFile> pending) {
+  public void deleteNow(List<PendingFile> pending) {
     long started = System.nanoTime();
     for (PendingFile file : pending) {
       if (System.nanoTime() - started > DELETE_TIMEOUT.toNanos()) {

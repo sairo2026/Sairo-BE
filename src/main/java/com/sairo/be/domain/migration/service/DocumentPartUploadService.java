@@ -17,10 +17,11 @@ import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,7 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.Semaphore;
+import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,7 @@ public class DocumentPartUploadService implements PartUploads {
 
   private static final int MAX_OPEN_PER_USER = 10;
   private static final int RETRY_SECONDS = 2;
+  private static final int ASSEMBLING_PER_OWNER = 1;
   private static final RateLimitRule PARTS =
       RateLimitRule.of("document-upload-part", 120, Duration.ofMinutes(1));
 
@@ -57,7 +59,8 @@ public class DocumentPartUploadService implements PartUploads {
   private final Clock clock;
   private final boolean documentsEnabled;
   private final boolean photosEnabled;
-  private final Semaphore receiving;
+  private final UploadCapacity receiving;
+  private final UploadCapacity assembling;
 
   public DocumentPartUploadService(
       PartUploadRepository documents,
@@ -71,7 +74,9 @@ public class DocumentPartUploadService implements PartUploads {
       Clock clock,
       @Value("${sairo.document-part-upload-enabled:false}") boolean documentsEnabled,
       @Value("${sairo.property-photo-part-upload-enabled:false}") boolean photosEnabled,
-      @Value("${sairo.part-upload-receive-slots:8}") int receiveSlots) {
+      @Value("${sairo.part-upload-receive-slots:8}") int receiveSlots,
+      @Value("${sairo.part-upload-receive-slots-per-office:3}") int receiveSlotsPerOffice,
+      @Value("${sairo.part-upload-assembly-megabytes:60}") int assemblyMegabytes) {
     this.documents = documents;
     this.uploads = uploads;
     this.splitter = splitter;
@@ -83,7 +88,8 @@ public class DocumentPartUploadService implements PartUploads {
     this.clock = clock;
     this.documentsEnabled = documentsEnabled;
     this.photosEnabled = photosEnabled;
-    this.receiving = new Semaphore(receiveSlots);
+    this.receiving = new UploadCapacity(receiveSlots, receiveSlotsPerOffice);
+    this.assembling = new UploadCapacity(assemblyMegabytes * 1024L * 1024L, ASSEMBLING_PER_OWNER);
   }
 
   @Override
@@ -160,13 +166,14 @@ public class DocumentPartUploadService implements PartUploads {
     if (index < 0 || index >= upload.partCount()) {
       throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
     }
-    if (!receiving.tryAcquire()) {
+    String owner = owner(target);
+    if (!receiving.tryAcquire(owner, 1)) {
       throw BusinessException.rateLimited(RETRY_SECONDS);
     }
     try {
       store(target, uploadId, index, body, length, upload.sizeOf(index));
     } finally {
-      receiving.release();
+      receiving.release(owner, 1);
     }
   }
 
@@ -216,24 +223,67 @@ public class DocumentPartUploadService implements PartUploads {
   @Transactional(readOnly = true)
   public MultipartFile read(Target target, long uploadId) {
     requireAssembling(target.kind());
-    DocumentUpload upload = uploading(target, uploadId, false);
-    List<Part> parts = uploads.parts(uploadId);
+    return assembled(uploading(target, uploadId, false));
+  }
+
+  @Override
+  public <T> T assemble(
+      Target target, List<Long> uploadIds, Function<List<MultipartFile>, T> work) {
+    requireAssembling(target.kind());
+    List<DocumentUpload> found =
+        uploadIds.stream().map(id -> uploading(target, id, false)).toList();
+    long bytes = found.stream().mapToLong(DocumentUpload::size).sum();
+    String owner = owner(target);
+    if (!assembling.tryAcquire(owner, bytes)) {
+      throw BusinessException.rateLimited(RETRY_SECONDS);
+    }
+    try {
+      return work.apply(found.stream().map(this::assembled).toList());
+    } finally {
+      assembling.release(owner, bytes);
+    }
+  }
+
+  private MultipartFile assembled(DocumentUpload upload) {
+    List<Part> parts = uploads.parts(upload.id());
     if (parts.size() != upload.partCount()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    ByteArrayOutputStream content = new ByteArrayOutputStream((int) upload.size());
+    byte[] content = new byte[(int) upload.size()];
     for (Part part : parts) {
-      content.writeBytes(
-          storage
-              .find(part.objectKey())
-              .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION)));
+      copy(part, content, part.partNo() * upload.partBytes(), upload.sizeOf(part.partNo()));
     }
-    byte[] bytes = content.toByteArray();
-    if (!HmacSupport.sha256Hex(bytes).equals(upload.sha256())) {
-      throw ImportRequestParser.invalid(
-          "uploadId", FieldErrorCode.INVALID_VALUE, "받은 파일이 보낸 파일과 다릅니다. 다시 올려 주세요.");
+    if (!HmacSupport.sha256Hex(content).equals(upload.sha256())) {
+      throw mismatched();
     }
-    return new AssembledFile(upload.fileName(), bytes);
+    return new AssembledFile(upload.fileName(), content);
+  }
+
+  private void copy(Part part, byte[] content, int offset, int size) {
+    boolean found;
+    try {
+      found =
+          storage.readContent(
+              part.objectKey(),
+              (input, length) -> {
+                if (length != size) {
+                  throw mismatched();
+                }
+                if (input.readNBytes(content, offset, size) != size) {
+                  throw new EOFException("저장된 조각이 알려진 크기보다 짧습니다.");
+                }
+              });
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    if (!found) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+  }
+
+  private static BusinessException mismatched() {
+    return ImportRequestParser.invalid(
+        "uploadId", FieldErrorCode.INVALID_VALUE, "받은 파일이 보낸 파일과 다릅니다. 다시 올려 주세요.");
   }
 
   @Override
@@ -250,6 +300,10 @@ public class DocumentPartUploadService implements PartUploads {
 
   private boolean enabled(Kind kind) {
     return kind == Kind.PROPERTY_PHOTO ? photosEnabled : documentsEnabled;
+  }
+
+  private static String owner(Target target) {
+    return target.officeId() == null ? "user:" + target.userId() : "office:" + target.officeId();
   }
 
   private DocumentUpload own(Target target, long uploadId, boolean lock) {

@@ -22,6 +22,9 @@ import com.sairo.be.global.port.OfficeReturnPeriod;
 import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import com.sairo.be.global.support.TimeRules;
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,7 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -75,6 +78,7 @@ public class ContractDocumentService {
   private final ObjectStorage storage;
   private final OfficeReturnPeriod returnPeriod;
   private final PartUploads partUploads;
+  private final PendingFileCleaner cleaner;
   private final TransactionTemplate transaction;
 
   private final OfficeConsentRestriction consentRestriction;
@@ -87,6 +91,7 @@ public class ContractDocumentService {
       ObjectStorage storage,
       OfficeReturnPeriod returnPeriod,
       PartUploads partUploads,
+      PendingFiles pendingFiles,
       TransactionTemplate transaction,
       OfficeConsentRestriction consentRestriction) {
     this.consentRestriction = consentRestriction;
@@ -97,38 +102,13 @@ public class ContractDocumentService {
     this.storage = storage;
     this.returnPeriod = returnPeriod;
     this.partUploads = partUploads;
+    this.cleaner = new PendingFileCleaner(pendingFiles, storage);
     this.transaction = transaction;
   }
 
   public ContractDocumentResponse upload(
       StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
-    return save(params, () -> create(principal, contractId, params, file));
-  }
-
-  private ContractDocumentResponse save(
-      Map<String, String> params, Supplier<ContractDocumentResponse> work) {
-    ContractDocumentResponse response = transaction.execute(status -> work.get());
-    if (blankToNull(params.get("uploadId")) != null) {
-      partUploads.clearParts(requiredLong(params, "uploadId"));
-    }
-    return response;
-  }
-
-  private ContractDocumentResponse create(
-      StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
-    requireAssembling(params);
-    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ContractRow row = support.lockRow(principal.officeId(), contractId);
-    Long uploadId = uploadId(params, file);
-    Upload upload = parse(params, content(principal, contractId, uploadId, file), null);
-    String type = upload.documentType();
-    requireLatestRevision(row, upload.contractRevisionId());
-    if (documents.versionExists(contractId, type, 1)) {
-      throw new BusinessException(ErrorCode.DOCUMENT_VERSION_CONFLICT);
-    }
-    ContractDocumentResponse response = store(principal, row, upload, 1, null);
-    finish(principal, contractId, uploadId);
-    return response;
+    return save(principal, contractId, null, params, file);
   }
 
   public ContractDocumentResponse revise(
@@ -137,33 +117,107 @@ public class ContractDocumentService {
       Long documentId,
       Map<String, String> params,
       MultipartFile file) {
-    return save(params, () -> replace(principal, contractId, documentId, params, file));
+    return save(principal, contractId, documentId, params, file);
   }
 
-  private ContractDocumentResponse replace(
+  private record Place(ContractRow contract, DocumentRow previous) {
+
+    private String documentType() {
+      return previous == null ? null : previous.documentType();
+    }
+
+    private int versionNo() {
+      return previous == null ? 1 : previous.versionNo() + 1;
+    }
+
+    private Long supersedes() {
+      return previous == null ? null : previous.id();
+    }
+  }
+
+  private ContractDocumentResponse save(
       StaffPrincipal principal,
       Long contractId,
       Long documentId,
       Map<String, String> params,
       MultipartFile file) {
-    requireAssembling(params);
+    if (blankToNull(params.get("uploadId")) != null) {
+      partUploads.requireAssembling(PartUploads.Kind.CONTRACT_DOCUMENT);
+      return saveParts(principal, contractId, documentId, params, file);
+    }
+    return transaction.execute(
+        status -> {
+          Place place = lockPlace(principal, contractId, documentId);
+          Upload upload = parse(params, file, place.documentType());
+          requireAvailable(place, upload);
+          String key = objectKey(contractId, upload);
+          storage.put(key, upload.content(), upload.contentType(), ObjectStorage.PUT_LIMIT);
+          return register(principal, place, upload, key);
+        });
+  }
+
+  private ContractDocumentResponse saveParts(
+      StaffPrincipal principal,
+      Long contractId,
+      Long documentId,
+      Map<String, String> params,
+      MultipartFile file) {
+    Place checked = transaction.execute(status -> lockPlace(principal, contractId, documentId));
+    if (file != null) {
+      throw CustomerInput.invalid(
+          "uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
+    }
+    long uploadId = requiredLong(params, "uploadId");
+    PartUploads.Target target = target(principal, contractId);
+    ContractDocumentResponse response =
+        partUploads.assemble(
+            target,
+            List.of(uploadId),
+            files -> {
+              Upload upload = parse(params, files.getFirst(), checked.documentType());
+              transaction.executeWithoutResult(
+                  status -> requireAvailable(lockPlace(principal, contractId, documentId), upload));
+              String key = objectKey(contractId, upload);
+              AtomicReference<ContractDocumentResponse> saved = new AtomicReference<>();
+              cleaner.store(
+                  new PendingFile(PendingFiles.Kind.CONTRACT_DOCUMENT, contractId, key),
+                  upload.content(),
+                  upload.contentType(),
+                  transaction,
+                  () -> {
+                    Place place = lockPlace(principal, contractId, documentId);
+                    requireAvailable(place, upload);
+                    saved.set(register(principal, place, upload, key));
+                    partUploads.finish(target, uploadId);
+                    return true;
+                  });
+              return saved.get();
+            });
+    partUploads.clearParts(uploadId);
+    return response;
+  }
+
+  private Place lockPlace(StaffPrincipal principal, Long contractId, Long documentId) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ContractRow row = support.lockRow(principal.officeId(), contractId);
-    DocumentRow previous =
-        documents
-            .find(contractId, documentId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Long uploadId = uploadId(params, file);
-    Upload upload =
-        parse(params, content(principal, contractId, uploadId, file), previous.documentType());
-    requireLatestRevision(row, upload.contractRevisionId());
-    int versionNo = previous.versionNo() + 1;
-    if (documents.versionExists(contractId, previous.documentType(), versionNo)) {
+    ContractRow contract = support.lockRow(principal.officeId(), contractId);
+    return new Place(
+        contract,
+        documentId == null
+            ? null
+            : documents
+                .find(contractId, documentId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND)));
+  }
+
+  private void requireAvailable(Place place, Upload upload) {
+    requireLatestRevision(place.contract(), upload.contractRevisionId());
+    if (documents.versionExists(place.contract().id(), upload.documentType(), place.versionNo())) {
       throw new BusinessException(ErrorCode.DOCUMENT_VERSION_CONFLICT);
     }
-    ContractDocumentResponse response = store(principal, row, upload, versionNo, previous.id());
-    finish(principal, contractId, uploadId);
-    return response;
+  }
+
+  private static String objectKey(Long contractId, Upload upload) {
+    return "contracts/" + contractId + "/documents/" + UUID.randomUUID() + "." + upload.extension();
   }
 
   public PartUploads.Progress startUpload(
@@ -209,34 +263,6 @@ public class ContractDocumentService {
         principal.membershipId());
   }
 
-  private void requireAssembling(Map<String, String> params) {
-    if (blankToNull(params.get("uploadId")) != null) {
-      partUploads.requireAssembling(PartUploads.Kind.CONTRACT_DOCUMENT);
-    }
-  }
-
-  private static Long uploadId(Map<String, String> params, MultipartFile file) {
-    if (blankToNull(params.get("uploadId")) == null) {
-      return null;
-    }
-    if (file != null) {
-      throw CustomerInput.invalid(
-          "uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
-    }
-    return requiredLong(params, "uploadId");
-  }
-
-  private MultipartFile content(
-      StaffPrincipal principal, Long contractId, Long uploadId, MultipartFile file) {
-    return uploadId == null ? file : partUploads.read(target(principal, contractId), uploadId);
-  }
-
-  private void finish(StaffPrincipal principal, Long contractId, Long uploadId) {
-    if (uploadId != null) {
-      partUploads.finish(target(principal, contractId), uploadId);
-    }
-  }
-
   @Transactional(readOnly = true)
   public ContractDocumentResponse.DocumentDownload download(
       StaffPrincipal principal, Long contractId, Long documentId) {
@@ -267,14 +293,14 @@ public class ContractDocumentService {
     }
   }
 
-  private ContractDocumentResponse store(
-      StaffPrincipal principal, ContractRow row, Upload upload, int versionNo, Long supersedes) {
+  private ContractDocumentResponse register(
+      StaffPrincipal principal, Place place, Upload upload, String key) {
+    ContractRow row = place.contract();
+    int versionNo = place.versionNo();
+    Long supersedes = place.supersedes();
     Instant now = support.now();
     int years = retentionYears(upload.documentType());
     LocalDate retentionEnd = retentionEnd(upload.writtenDate(), upload.deliveredDate(), years);
-    String key =
-        "contracts/" + row.id() + "/documents/" + UUID.randomUUID() + "." + upload.extension();
-    storage.put(key, upload.content(), upload.contentType(), ObjectStorage.PUT_LIMIT);
     Long id =
         documents.insert(
             new NewDocument(
