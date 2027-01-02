@@ -54,6 +54,7 @@ jobs:
           TARGETED_TESTS: |
             com.sairo.be.domain.customer.controller.CustomerEditConflictIntegrationTest
             com.sairo.be.domain.contract.controller.PropertyContractEditConflictIntegrationTest
+            com.sairo.be.domain.visit.controller.VisitManagerEditConflictIntegrationTest
         run: |
           set -euo pipefail
           args=()
