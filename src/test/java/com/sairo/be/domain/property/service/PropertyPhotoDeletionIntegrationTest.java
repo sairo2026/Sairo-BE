@@ -5,6 +5,7 @@ import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atMost;
@@ -411,9 +412,12 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
 
   @Test
   void 앞의_조각_정리가_계속_실패해도_뒤의_조각을_지운다() {
-    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete(startsWith("broken/"));
+    String last = partKey(21);
+    doThrow(new IllegalStateException("DELETE failed"))
+        .when(storage)
+        .delete(argThat(key -> !last.equals(key)));
     for (int upload = 1; upload <= 21; upload++) {
-      String key = upload == 21 ? "kept/part" : "broken/" + upload;
+      String key = partKey(upload);
       storage.put(key, FILE, "application/octet-stream");
       jdbcTemplate.update(
           "WITH cancelled AS (INSERT INTO import_upload (kind, subject_id, user_id, file_name,"
@@ -431,10 +435,18 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
 
     new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
 
-    assertThat(storage.find("kept/part")).isEmpty();
-    assertThat(
-            jdbcTemplate.queryForObject("SELECT count(*) FROM import_upload_part", Integer.class))
-        .isEqualTo(20);
+    assertThat(storage.find(last)).isEmpty();
+    assertThat(pendingParts()).hasSize(20).doesNotContain(last);
+  }
+
+  private static String partKey(int part) {
+    return "properties/1/uploads/1/" + new UUID(0, part);
+  }
+
+  private List<String> pendingParts() {
+    return jdbcTemplate.queryForList(
+        "SELECT object_key FROM deletion_pending_object WHERE target_type = 'UPLOAD_PART'",
+        String.class);
   }
 
   private long cancelledUpload(String... keys) {
@@ -465,30 +477,113 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
 
   @Test
   void 첫_조각을_계속_지우지_못해도_같은_올리기의_뒤_조각은_지운다() {
-    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete("broken/0");
-    cancelledUpload("broken/0", "kept/1", "kept/2");
+    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete(partKey(0));
+    cancelledUpload(partKey(0), partKey(1), partKey(2));
 
     new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
 
-    assertThat(storage.find("kept/1")).isEmpty();
-    assertThat(storage.find("kept/2")).isEmpty();
-    assertThat(jdbcTemplate.queryForList("SELECT object_key FROM import_upload_part", String.class))
-        .containsExactly("broken/0");
+    assertThat(storage.find(partKey(1))).isEmpty();
+    assertThat(storage.find(partKey(2))).isEmpty();
+    assertThat(pendingParts()).containsExactly(partKey(0));
   }
 
   @Test
-  void 정리를_미루는_기록까지_실패해도_다음_올리기의_조각을_지운다() {
-    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete("broken/0");
-    cancelledUpload("broken/0");
-    cancelledUpload("kept/0");
+  void 지우지_못한_조각만_한_시간_뒤로_미루고_그동안_다시_시도하지_않는다() {
+    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete(partKey(0));
+    cancelledUpload(partKey(0), partKey(1));
+    var scheduler = new ImportUploadScheduler(uploads, splitter, Clock.systemUTC());
+
+    scheduler.purge();
+    scheduler.purge();
+
+    verify(storage, times(1)).delete(partKey(0));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT attempt_count = 1 AND next_attempt_at > now() + interval '50 minutes'"
+                    + " FROM deletion_pending_object WHERE object_key = ?",
+                Boolean.class,
+                partKey(0)))
+        .isTrue();
+
+    doCallRealMethod().when(storage).delete(anyString());
+    jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+    scheduler.purge();
+    assertThat(storage.find(partKey(0))).isEmpty();
+    assertThat(pendingParts()).isEmpty();
+  }
+
+  @Test
+  void 등록된_사진이_같은_파일을_쓰면_조각_기록만_지우고_파일은_남긴다() {
+    cancelledUpload(partKey(0), partKey(1));
+    jdbcTemplate.update(
+        "INSERT INTO property_photo (property_id, object_key) VALUES (?, ?)",
+        propertyId,
+        partKey(0));
+
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+
+    assertThat(storage.find(partKey(0))).isPresent();
+    assertThat(storage.find(partKey(1))).isEmpty();
+    assertThat(pendingParts()).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT count(*) FROM import_upload_part", Integer.class))
+        .isZero();
+  }
+
+  @Test
+  void 한_올리기가_잠겨_있어도_기한이_지난_다른_올리기는_취소하고_조각을_지운다() throws Exception {
+    long busy = cancelledUpload(partKey(0));
+    long expired = cancelledUpload(partKey(1));
+    jdbcTemplate.update(
+        "UPDATE import_upload SET status = 'UPLOADING', updated_at = now() - interval '3 days'");
+    try (var worker = Executors.newSingleThreadExecutor();
+        var holder = jdbcTemplate.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (var statement = holder.createStatement()) {
+        statement.execute("SELECT 1 FROM import_upload WHERE id = " + busy + " FOR UPDATE");
+        worker
+            .submit(new ImportUploadScheduler(uploads, splitter, Clock.systemUTC())::purge)
+            .get(30, TimeUnit.SECONDS);
+      } finally {
+        holder.rollback();
+        holder.setAutoCommit(true);
+      }
+    }
+
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT id FROM import_upload WHERE status = 'CANCELLED'", Long.class))
+        .containsExactly(expired);
+    assertThat(storage.find(partKey(0))).isPresent();
+    assertThat(storage.find(partKey(1))).isEmpty();
+  }
+
+  @Test
+  void 한_올리기의_조각을_옮기지_못하고_미루는_기록까지_실패해도_다음_올리기의_조각을_지운다() throws Exception {
+    long first = cancelledUpload(partKey(0));
+    cancelledUpload(partKey(1));
     ImportUploadRepository locked = mock(ImportUploadRepository.class, delegatesTo(uploads));
     doThrow(new CannotAcquireLockException("lock timeout"))
         .when(locked)
         .postponeCleanup(anyLong(), any());
 
-    new ImportUploadScheduler(locked, splitter, Clock.systemUTC()).purge();
+    try (var worker = Executors.newSingleThreadExecutor();
+        var holder = jdbcTemplate.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (var statement = holder.createStatement()) {
+        statement.execute(
+            "SELECT 1 FROM import_upload_part WHERE upload_id = " + first + " FOR UPDATE");
+        worker
+            .submit(new ImportUploadScheduler(locked, splitter, Clock.systemUTC())::purge)
+            .get(30, TimeUnit.SECONDS);
+      } finally {
+        holder.rollback();
+        holder.setAutoCommit(true);
+      }
+    }
 
-    verify(locked).postponeCleanup(anyLong(), any());
-    assertThat(storage.find("kept/0")).isEmpty();
+    verify(locked).postponeCleanup(eq(first), any());
+    assertThat(storage.find(partKey(0))).isPresent();
+    assertThat(storage.find(partKey(1))).isEmpty();
   }
 }

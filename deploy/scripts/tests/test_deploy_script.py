@@ -1373,6 +1373,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = self.read_env_lines()
         self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=false", lines)
         self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=false", lines)
         self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=false", lines)
         self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
@@ -1392,6 +1393,20 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=true", lines)
         self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
+
+    def test_document_part_upload_opens_alone(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "documentPartUploadEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=true", lines)
+        self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
 
     def test_import_controls_are_delivered_when_configured(self):
         self.set_healthy(NEW_TAG)
@@ -1450,6 +1465,8 @@ class DeployScriptTests(unittest.TestCase):
     def test_photo_and_import_controls_reject_invalid_secret_fields(self):
         cases = (
             ("propertyPhotoPartUploadEnabled", "true", "propertyPhotoPartUploadEnabled must be a boolean"),
+            ("documentPartUploadEnabled", "true", "documentPartUploadEnabled must be a boolean"),
+            ("documentPartUploadEnabled", "", "documentPartUploadEnabled must be a boolean"),
             ("propertyPhotoDeletionRetryEnabled", 1, "propertyPhotoDeletionRetryEnabled must be a boolean"),
             ("migrationSessionsEnabled", "true", "migrationSessionsEnabled must be a boolean"),
             ("importLargeUploadEnabled", True, "importLargeUploadEnabled requires migrationSessionsEnabled"),
@@ -1510,7 +1527,8 @@ class DeployScriptTests(unittest.TestCase):
         self.set_healthy(NEW_TAG, OLD_TAG)
         self.mark_verified()
         self.enable_split(
-            propertyPhotoPartUploadEnabled=True, propertyPhotoDeletionRetryEnabled=True,
+            propertyPhotoPartUploadEnabled=True, documentPartUploadEnabled=True,
+            propertyPhotoDeletionRetryEnabled=True,
             **{field: True for field in self.OFFICE_SWITCHES},
         )
 
@@ -1523,6 +1541,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", operator)
         for name in (
             "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED",
+            "SAIRO_DOCUMENT_PART_UPLOAD_ENABLED",
             "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED",
             "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED",
             "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED",

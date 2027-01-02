@@ -4,12 +4,18 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -30,8 +36,10 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -57,6 +65,7 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
 
   @BeforeEach
   void createContract() throws Exception {
+    jdbcTemplate.update("DELETE FROM deletion_pending_object");
     contractId = createJeonse(property, today().minusDays(5), today().plusDays(60));
     url = "/api/contracts/" + contractId + "/document-uploads";
   }
@@ -234,5 +243,119 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
     jdbcTemplate.update("UPDATE import_upload SET updated_at = now() - interval '25 hours'");
     scheduler.purge();
     assertThat(longValue("SELECT count(*) FROM import_upload")).isZero();
+  }
+
+  private long uploaded(byte[] content) throws Exception {
+    long id = started(content, HmacSupport.sha256Hex(content)).get("uploadId").longValue();
+    part(ownerCookie, id, 0, content).andExpect(status().isNoContent());
+    return id;
+  }
+
+  private List<String> stored() {
+    var keys = ArgumentCaptor.forClass(String.class);
+    verify(storage, atLeast(0))
+        .put(keys.capture(), any(), anyString(), eq(ObjectStorage.PUT_LIMIT));
+    return keys.getAllValues().stream().filter(key -> key.contains("/documents/")).toList();
+  }
+
+  private void cancelWhileStoring() {
+    doAnswer(
+            call -> {
+              jdbcTemplate.update("UPDATE import_upload SET status = 'CANCELLED'");
+              return call.callRealMethod();
+            })
+        .when(storage)
+        .put(contains("/documents/"), any(), anyString(), eq(ObjectStorage.PUT_LIMIT));
+  }
+
+  @Test
+  void 나눠_올린_서류를_등록하지_못하면_합쳐_둔_파일도_지운다() throws Exception {
+    long id = uploaded(pdf(20));
+    cancelWhileStoring();
+
+    assertError(submit("/documents", id, null), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(stored()).hasSize(1);
+    assertThat(storage.find(stored().getFirst())).isEmpty();
+    assertThat(longValue("SELECT count(*) FROM contract_document")).isZero();
+    assertThat(longValue("SELECT count(*) FROM deletion_pending_object")).isZero();
+  }
+
+  @Test
+  void 합쳐_둔_파일을_바로_지우지_못하면_정리_작업이_지운다() throws Exception {
+    long id = uploaded(pdf(20));
+    cancelWhileStoring();
+    doThrow(new IllegalStateException("DELETE failed"))
+        .when(storage)
+        .delete(contains("/documents/"));
+
+    assertError(submit("/documents", id, null), ErrorCode.INVALID_TRANSITION);
+
+    String key = stored().getFirst();
+    assertThat(storage.find(key)).isPresent();
+    doCallRealMethod().when(storage).delete(anyString());
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+    assertThat(storage.find(key)).isEmpty();
+    assertThat(longValue("SELECT count(*) FROM deletion_pending_object")).isZero();
+  }
+
+  @Test
+  void 서버가_멈춰_남은_예약은_등록된_서류를_남기고_등록되지_않은_파일만_지운다() throws Exception {
+    long id = uploaded(pdf(20));
+    submit("/documents", id, null).andExpect(status().isCreated());
+    String registered =
+        jdbcTemplate.queryForObject("SELECT object_key FROM contract_document", String.class);
+    String lost = "contracts/" + contractId + "/documents/" + UUID.randomUUID() + ".pdf";
+    storage.put(lost, pdf(20), "application/pdf");
+    for (String key : List.of(registered, lost)) {
+      jdbcTemplate.update(
+          "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
+              + " VALUES ('CONTRACT_DOCUMENT', ?, ?)",
+          contractId,
+          key);
+    }
+
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+
+    assertThat(storage.find(registered)).isPresent();
+    assertThat(storage.find(lost)).isEmpty();
+    assertThat(longValue("SELECT count(*) FROM deletion_pending_object")).isZero();
+  }
+
+  @Test
+  void 이미_같은_서류가_있으면_합친_파일을_저장소에_보내지_않는다() throws Exception {
+    submit("/documents", uploaded(pdf(20)), null).andExpect(status().isCreated());
+    long second = uploaded(pdf(21));
+
+    assertError(submit("/documents", second, null), ErrorCode.DOCUMENT_VERSION_CONFLICT);
+
+    assertThat(stored()).hasSize(1);
+    assertThat(longValue("SELECT count(*) FROM import_upload WHERE status = 'UPLOADING'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 같은_사무소의_제출을_처리하는_동안에는_잠시_뒤에_다시_보내게_하고_조각은_남긴다() throws Exception {
+    long first = uploaded(pdf(20));
+    long second = uploaded(pdf(21));
+    List<ResultActions> meanwhile = new ArrayList<>();
+    doAnswer(
+            call -> {
+              if (meanwhile.isEmpty()) {
+                meanwhile.add(submit("/documents", second, null));
+              }
+              return call.callRealMethod();
+            })
+        .when(storage)
+        .find(contains("/uploads/" + first + "/"));
+
+    submit("/documents", first, null).andExpect(status().isCreated());
+
+    assertThat(meanwhile).hasSize(1);
+    assertError(meanwhile.getFirst(), ErrorCode.RATE_LIMITED)
+        .andExpect(header().string("Retry-After", "2"));
+    verify(storage, never()).find(contains("/uploads/" + second + "/"));
+    assertThat(longValue("SELECT count(*) FROM import_upload_part")).isEqualTo(1);
+    assertError(submit("/documents", second, null), ErrorCode.DOCUMENT_VERSION_CONFLICT);
   }
 }
