@@ -184,7 +184,7 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
     payments.confirmedRetry(
         ready.owner().principal(), new ConfirmedRetryRequest(shown.invoiceId(), 39_900, null));
 
-    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(subscriptionStatus(ready)).isEqualTo("ACTIVE");
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(invoices(ready)).hasSize(1);
   }
@@ -209,7 +209,7 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
     assertThat(paying.stream().filter(CompletableFuture::join)).hasSize(1);
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(invoices(ready)).hasSize(1);
-    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(subscriptionStatus(ready)).isEqualTo("ACTIVE");
   }
 
   @Test
@@ -309,7 +309,7 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
             TimeRules.displayDate(
                 ((Timestamp) invoices(ready).getLast().get("billing_period_start")).toInstant()))
         .isEqualTo(today);
-    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(subscriptionStatus(ready)).isEqualTo("ACTIVE");
   }
 
   private Ready overdueWithoutInvoice(Instant end) {
@@ -348,7 +348,7 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
         "SELECT * FROM billing_invoice WHERE office_id = ? ORDER BY id", officeId(ready));
   }
 
-  private String status(Ready ready) {
+  private String subscriptionStatus(Ready ready) {
     return jdbcTemplate.queryForObject(
         "SELECT status FROM subscription WHERE id = ?", String.class, ready.subscriptionId());
   }

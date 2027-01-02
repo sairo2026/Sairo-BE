@@ -11,8 +11,7 @@ public record ConfirmedRetryRequest(
     @Schema(
             description = "결제할 미납 청구서 번호. retryPeriod.invoiceId가 null이면 비우고 startsOn을 보낸다",
             nullable = true)
-        @Positive
-        Long invoiceId,
+        @Positive Long invoiceId,
     @Positive long amount,
     @Schema(description = "retryPeriod.startsAt의 한국 날짜. invoiceId를 비울 때만 쓰며 꼭 보낸다", nullable = true)
         LocalDate startsOn) {
