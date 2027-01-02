@@ -13,13 +13,13 @@ jobs:
         env:
           IMAGE: eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           lock='-XX:+UnlockDiagnosticVMOptions'
           try() {
             echo "### JAVA_TOOL_OPTIONS=$1"
             docker run --rm --cpus 2 --entrypoint java -e JAVA_TOOL_OPTIONS="$1" "$IMAGE" $2 -XX:+PrintFlagsFinal -version > out.txt 2>&1
             echo "exit $?"
-            grep -E 'GCLockerRetry|ExitOnOutOf|MaxHeapSize |UseG1GC |UseSerialGC |ActiveProcessorCount|version|Runtime|Error|Unrecognized|must be' out.txt || true
+            grep -E 'GCLockerRetry|ExitOnOutOf|MaxHeapSize |UseG1GC |UseSerialGC |ActiveProcessorCount|version|Runtime|Error|Unrecognized|must' out.txt || true
           }
           docker pull -q "$IMAGE"
           try '-Xmx640m -XX:+ExitOnOutOfMemoryError' "$lock"
