@@ -14,12 +14,22 @@ public class ImportSessionPolicy {
 
   private static final Duration WAIT_AT_MOST = Duration.ofHours(24);
 
+  public static final int DEFAULT_MAX_FILES = 200;
+  private static final int HIGHEST_MAX_FILES = 1_000;
+
   private final boolean enabled;
   private final boolean continueEnabled;
+  private final int maxFiles;
 
   public ImportSessionPolicy(
       @Value("${sairo.migration.sessions-enabled:false}") boolean enabled,
-      @Value("${sairo.migration.session-continue-enabled:false}") boolean continueEnabled) {
+      @Value("${sairo.migration.session-continue-enabled:false}") boolean continueEnabled,
+      @Value("${sairo.migration.session-max-files:" + DEFAULT_MAX_FILES + "}") int maxFiles) {
+    if (maxFiles < 1 || maxFiles > HIGHEST_MAX_FILES) {
+      throw new IllegalArgumentException(
+          "sairo.migration.session-max-files는 1부터 " + HIGHEST_MAX_FILES + "까지입니다.");
+    }
+    this.maxFiles = maxFiles;
     this.enabled = enabled;
     this.continueEnabled = enabled && continueEnabled;
   }
@@ -30,6 +40,10 @@ public class ImportSessionPolicy {
 
   public boolean continueEnabled() {
     return continueEnabled;
+  }
+
+  public int maxFiles() {
+    return maxFiles;
   }
 
   public Instant waitingSince(Instant now) {

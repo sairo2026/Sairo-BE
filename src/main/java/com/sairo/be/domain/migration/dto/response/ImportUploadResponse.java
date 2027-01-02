@@ -29,6 +29,7 @@ public record ImportUploadResponse(
               "UNSUPPORTED_FILE",
               "ENCRYPTED_FILE",
               "TOO_LARGE",
+              "SESSION_FULL",
               "XLSX_TOO_LARGE",
               "NO_ROWS",
               "PERMISSION_REVOKED",

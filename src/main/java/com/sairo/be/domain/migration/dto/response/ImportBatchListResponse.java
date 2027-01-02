@@ -22,6 +22,7 @@ public record ImportBatchListResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext,
     @Schema(description = "이 직원이 올릴 수 있는 자료 유형") List<String> targetTypes,
     @Schema(description = "가져오기 묶음(/api/import-sessions)을 쓸 수 있으면 true") boolean sessions,
+    @Schema(description = "한 묶음에 넣고 한 번에 실행할 수 있는 파일 수") int sessionMaxFiles,
     @Schema(nullable = true, description = "큰 파일 올리기(/api/import-uploads). 쓸 수 없으면 null")
         LargeUpload largeUpload,
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -34,6 +35,7 @@ public record ImportBatchListResponse(
       boolean monthlyLimitUnlimited,
       List<String> targetTypes,
       boolean sessions,
+      int sessionMaxFiles,
       LargeUpload largeUpload,
       GoogleSheets googleSheets) {
     this(
@@ -46,6 +48,7 @@ public record ImportBatchListResponse(
         null,
         targetTypes,
         sessions,
+        sessionMaxFiles,
         largeUpload,
         googleSheets);
   }

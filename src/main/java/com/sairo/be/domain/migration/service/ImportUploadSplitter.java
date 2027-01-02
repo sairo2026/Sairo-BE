@@ -94,6 +94,8 @@ public class ImportUploadSplitter implements DisposableBean {
   private final ImportUploadRepository uploads;
   private final ImportSessionRepository sessions;
   private final ImportSessionService sessionService;
+  private final ImportSessionPolicy sessionPolicy;
+  private final ImportLargeUploadPolicy uploadPolicy;
   private final ImportSupportJdbcRepository members;
   private final ImportGuard guard;
   private final ImportWriteGate gate;
@@ -109,6 +111,8 @@ public class ImportUploadSplitter implements DisposableBean {
       ImportUploadRepository uploads,
       ImportSessionRepository sessions,
       ImportSessionService sessionService,
+      ImportSessionPolicy sessionPolicy,
+      ImportLargeUploadPolicy uploadPolicy,
       ImportSupportJdbcRepository members,
       ImportGuard guard,
       ImportWriteGate gate,
@@ -122,6 +126,8 @@ public class ImportUploadSplitter implements DisposableBean {
     this.uploads = uploads;
     this.sessions = sessions;
     this.sessionService = sessionService;
+    this.sessionPolicy = sessionPolicy;
+    this.uploadPolicy = uploadPolicy;
     this.members = members;
     this.guard = guard;
     this.gate = gate;
@@ -268,6 +274,7 @@ public class ImportUploadSplitter implements DisposableBean {
           upload.fileName(),
           new ImportPieceWriter(
               sheet,
+              uploadPolicy.maxRows(),
               piece -> {
                 if (piece.number() > upload.createdFiles()) {
                   store(principal, upload, token, piece);
@@ -301,7 +308,8 @@ public class ImportUploadSplitter implements DisposableBean {
   private String measure(
       StaffPrincipal principal, Upload upload, int token, Path file, Progress progress) {
     ImportPieceWriter counter =
-        new ImportPieceWriter(upload.selectedSheet(), piece -> progress.tick());
+        new ImportPieceWriter(
+            upload.selectedSheet(), uploadPolicy.maxRows(), piece -> progress.tick());
     SpreadsheetParser.stream(file, upload.fileName(), counter, progress::tick);
     List<String> filled = counter.filledSheets();
     if (filled.isEmpty()) {
@@ -314,9 +322,11 @@ public class ImportUploadSplitter implements DisposableBean {
       throw new Rejected(ImportUploadRepository.SHEET_REQUIRED);
     }
     String chosen = sheet == null ? filled.get(0) : sheet;
-    if (sessions.countFiles(upload.sessionId()) + counter.pieces()
-        > ImportSessionService.MAX_FILES) {
-      throw new Rejected("TOO_LARGE");
+    if (sessions.countFiles(upload.sessionId()) + counter.pieces() > sessionPolicy.maxFiles()) {
+      throw new Rejected(
+          sessionPolicy.maxFiles() > ImportSessionPolicy.DEFAULT_MAX_FILES
+              ? "SESSION_FULL"
+              : "TOO_LARGE");
     }
     saveMeasurement(
         principal,

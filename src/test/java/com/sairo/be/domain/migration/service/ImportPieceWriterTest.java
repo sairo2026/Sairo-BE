@@ -79,7 +79,7 @@ class ImportPieceWriterTest {
   private List<Piece> split(String fileName, byte[] content) throws IOException {
     Path file = Files.write(directory.resolve("source"), content);
     List<Piece> pieces = new ArrayList<>();
-    SpreadsheetParser.stream(file, fileName, new ImportPieceWriter(null, pieces::add));
+    SpreadsheetParser.stream(file, fileName, new ImportPieceWriter(null, 1_000_000, pieces::add));
     return pieces;
   }
 
@@ -187,9 +187,26 @@ class ImportPieceWriterTest {
                     "자료.csv",
                     new ImportPieceWriter(
                         null,
+                        1_000_000,
                         piece -> {
                           throw new IllegalStateException("저장 실패");
                         })))
         .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void 정한_줄_수까지_받고_한_줄이라도_넘으면_거절한다() throws IOException {
+    Path file = Files.writeString(directory.resolve("limited"), "이름\n가람\n나래\n다온\n");
+    List<ImportPieceWriter.Piece> pieces = new ArrayList<>();
+    SpreadsheetParser.stream(file, "자료.csv", new ImportPieceWriter(null, 3, pieces::add));
+    assertThat(pieces).singleElement().extracting(ImportPieceWriter.Piece::rowCount).isEqualTo(3);
+    assertThatThrownBy(
+            () ->
+                SpreadsheetParser.stream(
+                    file, "자료.csv", new ImportPieceWriter(null, 2, piece -> {})))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            limited ->
+                assertThat(limited.getErrorCode()).isEqualTo(ErrorCode.IMPORT_LIMIT_EXCEEDED));
   }
 }

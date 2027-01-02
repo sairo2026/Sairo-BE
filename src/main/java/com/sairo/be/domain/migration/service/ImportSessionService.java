@@ -41,6 +41,7 @@ import java.util.Objects;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import org.springframework.context.annotation.Profile;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -54,7 +55,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Service
 public class ImportSessionService {
 
-  public static final int MAX_FILES = 200;
+  private static final int FILE_PAGE = 200;
   private static final int NAME_MAX = 100;
   private static final int UPLOAD_LIMIT = 20;
   private static final int WAITING_LIMIT = 20;
@@ -161,6 +162,7 @@ public class ImportSessionService {
                         hidden.contains(session.id()),
                         totals.getOrDefault(session.id(), Totals.EMPTY),
                         null,
+                        null,
                         null))
             .toList(),
         page.page(),
@@ -169,7 +171,20 @@ public class ImportSessionService {
   }
 
   public ImportSessionResponse get(StaffPrincipal principal, long sessionId) {
-    var result = snapshot.execute(status -> detail(principal, own(principal, sessionId, false)));
+    return get(principal, sessionId, null);
+  }
+
+  public ImportSessionResponse get(StaffPrincipal principal, long sessionId, Long fileAfter) {
+    if (fileAfter != null && fileAfter < 0) {
+      throw ImportRequestParser.invalid("fileAfter", FieldErrorCode.OUT_OF_RANGE, "0 이상이어야 합니다.");
+    }
+    var result =
+        snapshot.execute(
+            status ->
+                detail(
+                    principal,
+                    own(principal, sessionId, false),
+                    fileAfter == null ? 0 : fileAfter));
     // 읽기 전용 스냅샷 이후에 회수된 권한도 실행·재시도·중단 응답에 반영한다.
     guard.requirePermission(principal, null);
     return result;
@@ -205,16 +220,16 @@ public class ImportSessionService {
         transaction.execute(status -> confirmed(principal, sessionId, sourceBatchId));
     List<Long> applied = new ArrayList<>();
     List<Skipped> skipped = new ArrayList<>();
-    for (ImportBatch target : visibleFiles(principal, sessionId)) {
-      if (target.getId().equals(sourceBatchId)) {
+    for (Long target : sessions.fileIds(sessionId, principal.role() == StaffRole.DEPUTY)) {
+      if (target.equals(sourceBatchId)) {
         continue;
       }
       String reason =
-          transaction.execute(status -> applyTo(principal, sessionId, target.getId(), confirmed));
+          transaction.execute(status -> applyTo(principal, sessionId, target, confirmed));
       if (reason == null) {
-        applied.add(target.getId());
+        applied.add(target);
       } else {
-        skipped.add(new Skipped(target.getId(), reason));
+        skipped.add(new Skipped(target, reason));
       }
     }
     guard.requirePermission(principal, sourceBatchId);
@@ -376,13 +391,13 @@ public class ImportSessionService {
     return get(principal, sessionId);
   }
 
-  private static SortedMap<Long, Long> requireFiles(List<ImportSessionRequests.File> files) {
+  private SortedMap<Long, Long> requireFiles(List<ImportSessionRequests.File> files) {
     if (files == null || files.isEmpty()) {
       throw ImportRequestParser.invalid("files", FieldErrorCode.REQUIRED, "실행할 파일을 하나 이상 골라 주세요.");
     }
-    if (files.size() > MAX_FILES) {
+    if (files.size() > policy.maxFiles()) {
       throw ImportRequestParser.invalid(
-          "files", FieldErrorCode.OUT_OF_RANGE, "파일은 " + MAX_FILES + "개까지 보낼 수 있습니다.");
+          "files", FieldErrorCode.OUT_OF_RANGE, "파일은 " + policy.maxFiles() + "개까지 보낼 수 있습니다.");
     }
     SortedMap<Long, Long> versions = new TreeMap<>();
     for (ImportSessionRequests.File file : files) {
@@ -513,8 +528,9 @@ public class ImportSessionService {
     if (own(principal, sessionId, true).createdByMembershipId() != principal.membershipId()) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    if (sessions.countFiles(sessionId) >= MAX_FILES) {
-      throw SpreadsheetParser.limitExceeded("sessionId", "한 묶음에는 파일을 " + MAX_FILES + "개까지 넣습니다.");
+    if (sessions.countFiles(sessionId) >= policy.maxFiles()) {
+      throw SpreadsheetParser.limitExceeded(
+          "sessionId", "한 묶음에는 파일을 " + policy.maxFiles() + "개까지 넣습니다.");
     }
   }
 
@@ -540,19 +556,16 @@ public class ImportSessionService {
         .orElse(null);
   }
 
-  private List<ImportBatch> visibleFiles(StaffPrincipal principal, long sessionId) {
-    List<ImportBatch> files = batches.findBySessionIdOrderById(sessionId);
-    if (principal.role() != StaffRole.DEPUTY) {
-      return files;
-    }
-    return files.stream()
-        .filter(batch -> batch.getTargetType() != ImportTargetType.CONTRACT)
-        .toList();
-  }
-
-  private ImportSessionResponse detail(StaffPrincipal principal, Session session) {
+  private ImportSessionResponse detail(StaffPrincipal principal, Session session, long fileAfter) {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
-    List<ImportBatch> files = visibleFiles(principal, session.id());
+    Limit limit = Limit.of(FILE_PAGE + 1);
+    List<ImportBatch> found =
+        deputy
+            ? batches.findBySessionIdAndTargetTypeNotAndIdGreaterThanOrderById(
+                session.id(), ImportTargetType.CONTRACT, fileAfter, limit)
+            : batches.findBySessionIdAndIdGreaterThanOrderById(session.id(), fileAfter, limit);
+    List<ImportBatch> files = found.subList(0, Math.min(FILE_PAGE, found.size()));
+    Long next = found.size() > FILE_PAGE ? files.getLast().getId() : null;
     var items = queries.toItems(files);
     List<ImportSessionResponse.File> views = new ArrayList<>();
     for (int index = 0; index < files.size(); index++) {
@@ -576,7 +589,7 @@ public class ImportSessionService {
                     ImportUploadMapper.toResponse(upload, null, ImportLargeUploadPolicy.IDLE_LIMIT))
             .toList();
     boolean hidden = deputy && !sessions.withContracts(ids).isEmpty();
-    return view(principal, session, hidden, totals, views, large);
+    return view(principal, session, hidden, totals, views, large, next);
   }
 
   private ImportSessionResponse view(
@@ -585,7 +598,8 @@ public class ImportSessionService {
       boolean hidden,
       Totals totals,
       List<ImportSessionResponse.File> files,
-      List<ImportUploadResponse> uploads) {
+      List<ImportUploadResponse> uploads,
+      Long nextFileAfter) {
     return new ImportSessionResponse(
         session.id(),
         hidden ? null : session.name(),
@@ -594,7 +608,8 @@ public class ImportSessionService {
         session.runGeneration(),
         hidden ? null : session.stoppedReason(),
         hidden ? null : session.stoppedBatchId(),
-        session.createdByMembershipId() == principal.membershipId() && totals.files() < MAX_FILES,
+        session.createdByMembershipId() == principal.membershipId()
+            && totals.files() < policy.maxFiles(),
         TimeRules.toDisplayOffset(session.createdAt()),
         TimeRules.toDisplayOffset(session.updatedAt()),
         new ImportSessionResponse.Summary(
@@ -620,7 +635,9 @@ public class ImportSessionService {
                 .map(file -> new ImportSessionResponse.SkippedFile(file.batchId(), file.reason()))
                 .toList()
             : null,
-        policy.continueEnabled() && !hidden && files != null ? waitingFiles(session) : null);
+        policy.continueEnabled() && !hidden && files != null ? waitingFiles(session) : null,
+        policy.maxFiles(),
+        nextFileAfter);
   }
 
   private List<ImportSessionResponse.WaitingFile> waitingFiles(Session session) {

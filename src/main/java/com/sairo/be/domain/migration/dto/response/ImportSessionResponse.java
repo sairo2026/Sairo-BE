@@ -53,7 +53,15 @@ public record ImportSessionResponse(
             description =
                 "계약 파일이 끝나기를 기다리는 고객·매물 파일. 기다리는 중이 아니면 비어 있다. 하나를 조회할 때만 오고"
                     + " 지원하지 않는 서버는 보내지 않는다")
-        List<WaitingFile> waitingFiles) {
+        List<WaitingFile> waitingFiles,
+    @Schema(description = "한 묶음에 넣고 한 번에 실행할 수 있는 파일 수") int sessionMaxFiles,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            nullable = true,
+            description =
+                "files는 번호순으로 200개까지 온다. 더 있으면 이 값을 fileAfter로 보내 다음 파일을 읽는다."
+                    + " 더 없으면 필드가 없다. summary는 늘 묶음 전체의 합계다")
+        Long nextFileAfter) {
 
   @Schema(name = "ImportSessionWaitingFile", description = "batchId와 uploadId 가운데 하나만 온다.")
   public record WaitingFile(

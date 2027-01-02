@@ -15,7 +15,6 @@ import org.apache.commons.csv.QuoteMode;
 
 final class ImportPieceWriter implements SheetRows {
 
-  static final int MAX_ROWS = 1_000_000;
   private static final int PIECE_CHARACTERS = 3_000_000;
   private static final CSVFormat FORMAT =
       CSVFormat.DEFAULT
@@ -33,6 +32,7 @@ final class ImportPieceWriter implements SheetRows {
   }
 
   private final String keepSheet;
+  private final int maxRows;
   private final Consumer<Piece> sink;
   private final Set<String> filled = new LinkedHashSet<>();
   private int started;
@@ -47,8 +47,9 @@ final class ImportPieceWriter implements SheetRows {
   private int firstRow;
   private int lastRow;
 
-  ImportPieceWriter(String keepSheet, Consumer<Piece> sink) {
+  ImportPieceWriter(String keepSheet, int maxRows, Consumer<Piece> sink) {
     this.keepSheet = keepSheet;
+    this.maxRows = maxRows;
     this.sink = sink;
   }
 
@@ -99,8 +100,8 @@ final class ImportPieceWriter implements SheetRows {
       return;
     }
     filled.add(sheetName);
-    if (++rows > MAX_ROWS) {
-      throw SpreadsheetParser.limitExceeded("rows", "한 파일은 1,000,000줄까지입니다.");
+    if (++rows > maxRows) {
+      throw SpreadsheetParser.limitExceeded("rows", "한 파일은 %,d줄까지입니다.".formatted(maxRows));
     }
     if (pieceRows == 0) {
       buffer = new StringBuilder();

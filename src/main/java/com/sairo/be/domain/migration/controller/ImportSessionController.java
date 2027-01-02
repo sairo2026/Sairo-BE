@@ -66,12 +66,16 @@ public class ImportSessionController {
     return service.list(principal, PageQuery.of(page, size));
   }
 
-  @Operation(summary = "가져오기 묶음과 파일별 상태")
+  @Operation(
+      summary = "가져오기 묶음과 파일별 상태",
+      description = "파일은 번호순으로 200개까지 준다. nextFileAfter가 오면 fileAfter로 보내 다음 파일을 읽는다.")
   @GetMapping("/{sessionId}")
   public ImportSessionResponse get(
-      @PathVariable Long sessionId, @AuthenticationPrincipal StaffPrincipal principal) {
+      @PathVariable Long sessionId,
+      @RequestParam(required = false) Long fileAfter,
+      @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.get(principal, sessionId);
+    return service.get(principal, sessionId, fileAfter);
   }
 
   @Operation(summary = "실행 전 파일을 묶음에서 빼기", description = "올린 이전 건은 이전 목록에 남는다.")

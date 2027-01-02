@@ -250,6 +250,16 @@ public class ImportSessionRepository {
     return totals;
   }
 
+  public List<Long> fileIds(long sessionId, boolean excludeContracts) {
+    return jdbc.sql(
+            "SELECT id FROM import_batch WHERE session_id = :id"
+                + (excludeContracts ? " AND target_type <> 'CONTRACT'" : "")
+                + " ORDER BY id")
+        .param("id", sessionId)
+        .query(Long.class)
+        .list();
+  }
+
   public int countFiles(long sessionId) {
     return jdbc.sql("SELECT count(*) FROM import_batch WHERE session_id = :id")
         .param("id", sessionId)

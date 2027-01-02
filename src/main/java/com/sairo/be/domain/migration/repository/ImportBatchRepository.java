@@ -5,6 +5,7 @@ import com.sairo.be.domain.migration.entity.ImportTargetType;
 import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -29,7 +30,11 @@ public interface ImportBatchRepository extends JpaRepository<ImportBatch, Long> 
   @Query("select b from ImportBatch b where b.officeId = :officeId order by b.id desc")
   List<ImportBatch> findRecent(@Param("officeId") Long officeId, Pageable pageable);
 
-  List<ImportBatch> findBySessionIdOrderById(Long sessionId);
+  List<ImportBatch> findBySessionIdAndIdGreaterThanOrderById(
+      Long sessionId, Long after, Limit limit);
+
+  List<ImportBatch> findBySessionIdAndTargetTypeNotAndIdGreaterThanOrderById(
+      Long sessionId, ImportTargetType excluded, Long after, Limit limit);
 
   long countByOfficeId(Long officeId);
 
