@@ -82,6 +82,22 @@ public class ScheduleItemRepository {
         .optional();
   }
 
+  public List<Long> findConfirmedWithRevokedApproval(Instant now, long afterId, int limit) {
+    return jdbcClient
+        .sql(
+            "SELECT DISTINCT c.id FROM visit_schedule_item si JOIN visit_request r ON r.id ="
+                + " si.confirmed_request_id JOIN property_access_approval a ON a.id ="
+                + " r.approval_id JOIN visit_coordination c ON c.id = si.coordination_id WHERE"
+                + " si.result = 'SCHEDULED' AND si.scheduled_end_at > :now AND a.revoked_at IS"
+                + " NOT NULL AND c.status = 'CONFIRMED' AND c.id > :after ORDER BY c.id LIMIT"
+                + " :limit")
+        .param("now", Timestamp.from(now))
+        .param("after", afterId)
+        .param("limit", limit)
+        .query(Long.class)
+        .list();
+  }
+
   public List<ItemRow> listByCoordination(Long coordinationId) {
     return jdbcClient
         .sql(

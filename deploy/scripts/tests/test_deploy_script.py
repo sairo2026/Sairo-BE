@@ -1482,6 +1482,7 @@ class DeployScriptTests(unittest.TestCase):
         "membershipResultNoticeEnabled": "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED",
         "officeRegistrationResultNoticeEnabled": "SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED",
         "officePrivateInvitationsEnabled": "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED",
+        "visitRevocationSpreadEnabled": "SAIRO_VISIT_REVOCATION_SPREAD_ENABLED",
     }
 
     def test_office_controls_default_to_closed(self):
@@ -1532,6 +1533,7 @@ class DeployScriptTests(unittest.TestCase):
         for name in (
             "SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED",
             "SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED",
+            "SAIRO_VISIT_REVOCATION_SPREAD_ENABLED",
         ):
             self.assertIn(f"{name}=true", operator)
             self.assertNotIn(name, member)
