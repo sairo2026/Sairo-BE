@@ -94,6 +94,7 @@ public class ImportUploadScheduler {
       }
       try {
         splitter.releaseParts(uploadId);
+        splitter.deleteOtherParts(uploadId, expired);
         released++;
       } catch (RuntimeException exception) {
         log.warn(
