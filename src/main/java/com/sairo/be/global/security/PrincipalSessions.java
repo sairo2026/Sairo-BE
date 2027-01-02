@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.context.SecurityContext;
@@ -54,6 +55,24 @@ public class PrincipalSessions {
                     opaqueId(id), session.getCreationTime(), session.getLastAccessedTime())));
     result.sort(Comparator.comparing(SessionInfo::createdAt).reversed());
     return result;
+  }
+
+  public boolean memberActiveSince(long userId, long officeId, Instant since) {
+    Map<String, Session> sessions =
+        sessionRepository.findByPrincipalName(memberPrincipalName(userId));
+    return sessions.values().stream()
+        .anyMatch(
+            session ->
+                !session.getLastAccessedTime().isBefore(since) && belongsTo(session, officeId));
+  }
+
+  private static boolean belongsTo(Session session, long officeId) {
+    Object stored =
+        session.getAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
+    return stored instanceof SecurityContext context
+        && context.getAuthentication() != null
+        && context.getAuthentication().getPrincipal() instanceof StaffPrincipal principal
+        && Objects.equals(principal.officeId(), officeId);
   }
 
   /** 불투명 식별자에 해당하는 세션을 끝낸다. 없으면 빈 값을 돌려준다. */
