@@ -1539,9 +1539,10 @@ class DeployScriptTests(unittest.TestCase):
         operator = "\n".join(self.env_lines("ops.env"))
         self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", member)
         self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", operator)
+        self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=true", member)
+        self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=true", operator)
         for name in (
             "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED",
-            "SAIRO_DOCUMENT_PART_UPLOAD_ENABLED",
             "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED",
             "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED",
             "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED",

@@ -41,6 +41,15 @@ class SignedDownloadTest {
     assertThat(noStore.headers().allValues("Cache-Control")).containsExactly("private, no-store");
     assertThat(noStore.headers().allValues("Content-Type")).containsExactly("application/pdf");
     assertThat(comparable(noStore)).isEqualTo(comparable(plain));
+
+    HttpResponse<byte[]> attachment =
+        open(
+            storage.issueAttachmentDownloadUrl("contracts/1/document.pdf", TEN_MINUTES).toString());
+    assertThat(attachment.statusCode()).isEqualTo(200);
+    assertThat(attachment.body()).isEqualTo(content);
+    assertThat(attachment.headers().allValues("Content-Disposition")).containsExactly("attachment");
+    assertThat(attachment.headers().allValues("Cache-Control"))
+        .containsExactly("private, no-store");
   }
 
   @Test

@@ -2,6 +2,7 @@ package com.sairo.be.domain.contract.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
@@ -168,6 +169,16 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
             "SELECT object_key FROM contract_document WHERE id = ?", String.class, documentId);
     assertThat(storage.find(key)).hasValueSatisfying(saved -> assertThat(saved).isEqualTo(content));
     verify(storage).put(eq(key), any(), anyString(), eq(ObjectStorage.PUT_LIMIT));
+    String document = "/api/contracts/" + contractId + "/documents/" + documentId;
+    mockMvc
+        .perform(authedGet(document, ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.downloadUrl")
+                .value(containsString("response-content-disposition=attachment")));
+    assertError(
+        mockMvc.perform(authedGet(document, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(longValue("SELECT count(*) FROM import_upload_part")).isZero();
     mockMvc
         .perform(authedGet(url + "/" + id, ownerCookie))

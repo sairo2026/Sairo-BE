@@ -161,12 +161,29 @@ class S3ObjectStorage implements ObjectStorage {
     return presignUntil(noStore(key), notAfter);
   }
 
+  @Override
+  public URI issueAttachmentDownloadUrl(String key, Duration timeToLive) {
+    return URI.create(presign(attachment(key), timeToLive).url().toString());
+  }
+
+  @Override
+  public URI issueAttachmentDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {
+    return presignUntil(attachment(key), notAfter);
+  }
+
   private GetObjectRequest.Builder object(String key) {
     return GetObjectRequest.builder().bucket(bucket).key(key);
   }
 
   private GetObjectRequest noStore(String key) {
     return object(key).responseCacheControl(NO_STORE).build();
+  }
+
+  private GetObjectRequest attachment(String key) {
+    return object(key)
+        .responseCacheControl(NO_STORE)
+        .responseContentDisposition("attachment")
+        .build();
   }
 
   private URI presignUntil(GetObjectRequest request, Instant notAfter) {
