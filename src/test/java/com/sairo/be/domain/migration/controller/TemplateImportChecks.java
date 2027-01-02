@@ -14,10 +14,17 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -123,6 +130,71 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
                 row("EX-C003", "예시고객 셋", "010-0000-0003")),
             "매물",
             properties));
+  }
+
+  private static List<List<Object>> cells(String csv) {
+    return csv.lines()
+        .map(
+            line -> {
+              List<Object> cells = new ArrayList<>();
+              for (String cell : line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)", -1)) {
+                String value = cell.replace("\"", "");
+                cells.add(value.matches("\\d+(\\.\\d+)?") ? Double.valueOf(value) : value);
+              }
+              return cells;
+            })
+        .toList();
+  }
+
+  protected static byte[] oneSheetForm(String form, boolean inline) throws IOException {
+    String sheet = form.startsWith("매물") ? "매물" : "고객";
+    List<List<Object>> rows =
+        cells(
+            switch (form) {
+              case "고객6" -> CUSTOMER_CSV;
+              case "고객7" -> CORPORATION_CSV;
+              default -> PROPERTY_CSV;
+            });
+    return inline
+        ? inlineForm(sheet, rows)
+        : splitForm(form.equals("고객7") ? "standard" : "simple", sheet, rows);
+  }
+
+  private static byte[] splitForm(String variant, String sheet, List<List<Object>> rows)
+      throws IOException {
+    List<List<Object>> data = rows.subList(1, rows.size());
+    byte[] both =
+        filled(
+            variant, sheet.equals("고객") ? data : List.of(), sheet.equals("매물") ? data : List.of());
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(both))) {
+      book.removeSheetAt(book.getSheetIndex(sheet.equals("고객") ? "매물" : "고객"));
+      return bytes(book);
+    }
+  }
+
+  private static byte[] inlineForm(String sheet, List<List<Object>> rows) throws IOException {
+    try (var book = new SXSSFWorkbook()) {
+      var target = book.createSheet(sheet);
+      int index = 0;
+      for (List<Object> values : rows) {
+        var line = target.createRow(index++);
+        for (int i = 0; i < values.size(); i++) {
+          Cell cell = line.createCell(i);
+          if (values.get(i) instanceof Number number) {
+            cell.setCellValue(number.doubleValue());
+          } else {
+            cell.setCellValue((String) values.get(i));
+          }
+        }
+      }
+      return bytes(book);
+    }
+  }
+
+  private static byte[] bytes(Workbook book) throws IOException {
+    var out = new ByteArrayOutputStream();
+    book.write(out);
+    return out.toByteArray();
   }
 
   protected void mapByHeaders(Cookie cookie, long batch, int columns) throws Exception {
@@ -248,6 +320,75 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
     assertThat(texts(house))
         .containsExactly(
             "서울특별시 중구 예시로 3", null, "2027-03-15", "false", null, "OWNER_OCCUPIED", null, null);
+  }
+
+  protected void assertFormSaved(Cookie cookie, long batch, String form) throws Exception {
+    if (form.startsWith("매물")) {
+      assertCounts(cookie, batch, 3, 0, 0);
+      assertExampleProperties(cookie);
+      assertThat(count("customer")).isZero();
+      return;
+    }
+    List<String> expected =
+        form.equals("고객6")
+            ? List.of(
+                "예시고객 하나 010-0000-0001 false",
+                "예시고객 둘 010-0000-0002 false",
+                "예시고객 셋 010-0000-0003 false")
+            : List.of("예시법인 02-000-0101 true", "예시개인 010-0000-0102 false");
+    assertCounts(cookie, batch, expected.size(), 0, 0);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT concat_ws(' ', name, phone, is_corporation::text) FROM customer"
+                    + " ORDER BY id",
+                String.class))
+        .isEqualTo(expected);
+    assertThat(count("property")).isZero();
+  }
+
+  protected static int columns(String form) {
+    return form.startsWith("매물") ? 16 : form.equals("고객7") ? 7 : 6;
+  }
+
+  protected static String type(String form) {
+    return form.startsWith("매물") ? "PROPERTY" : "CUSTOMER";
+  }
+
+  @ParameterizedTest
+  @CsvSource({"고객6,false", "고객6,true", "고객7,false", "고객7,true", "매물16,false", "매물16,true"})
+  void 고객과_매물을_나눈_양식은_열이_저절로_연결되고_그대로_들어간다(String form, boolean inline) throws Exception {
+    Cookie cookie = owner();
+    long batch =
+        imported(cookie, "나눈 양식.xlsx", oneSheetForm(form, inline), type(form), columns(form));
+    assertFormSaved(cookie, batch, form);
+  }
+
+  private String chosenSheet(
+      Cookie cookie, String type, String first, String second, String customerName)
+      throws Exception {
+    List<Object> customers = row("고객번호", customerName);
+    List<Object> properties = row("매물번호", "매물명");
+    byte[] book =
+        xlsx(
+            sheets(
+                first,
+                List.of(first.startsWith("고객") ? customers : properties, row("EX-1", "예시 하나")),
+                second,
+                List.of(second.startsWith("고객") ? customers : properties, row("EX-2", "예시 둘"))));
+    long batch = uploadBatch(cookie, "두 시트.xlsx", book, type);
+    return detail(cookie, batch).get("selectedSheetName").asString();
+  }
+
+  @Test
+  void 두_시트는_이름과_이름_열이_양식과_같을_때만_종류로_고르고_아니면_앞_시트를_고른다() throws Exception {
+    Cookie cookie = owner();
+    assertThat(chosenSheet(cookie, "CUSTOMER", "고객", "매물", "고객명")).isEqualTo("고객");
+    assertThat(chosenSheet(cookie, "PROPERTY", "고객", "매물", "고객명")).isEqualTo("매물");
+    assertThat(chosenSheet(cookie, "CUSTOMER", "매물", "고객", "고객명")).isEqualTo("고객");
+    assertThat(chosenSheet(cookie, "PROPERTY", "매물", "고객", "고객명")).isEqualTo("매물");
+    assertThat(chosenSheet(cookie, "PROPERTY", "고객목록", "매물", "고객명")).isEqualTo("고객목록");
+    assertThat(chosenSheet(cookie, "PROPERTY", "고객", "매물", "성명")).isEqualTo("고객");
+    assertThat(chosenSheet(cookie, "CUSTOMER", "매물", "고객", "성명")).isEqualTo("매물");
   }
 
   protected void assertWrongSheetStops(Cookie cookie, long batch) throws Exception {
