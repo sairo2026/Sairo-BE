@@ -756,6 +756,60 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     assertThat(task(type, later)).containsEntry("status", "TODO");
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 잠겨서_못_보낸_당일_일정만_같은_날_풀린_뒤에_한_번_보낸다(boolean wholeOffice) throws Exception {
+    long dueToday = createJeonse(property, today(), today().plusYears(2));
+    long dueLater =
+        create(
+                addressedProperty(ownerCookie, "다음 주 매물", "서울시 마포구 합정동 8"),
+                jeonse(
+                    owner.membership().getId(),
+                    today(),
+                    today().plusDays(7),
+                    today().plusYears(2),
+                    ""),
+                ownerCookie)
+            .get("contractId")
+            .longValue();
+    assertThat(noticeService.retryDueToday()).isZero();
+    assertThat(notices(dueToday, "")).isZero();
+
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      new TransactionTemplate(transactionManager)
+          .executeWithoutResult(
+              tx -> {
+                if (wholeOffice) {
+                  holdOffice();
+                } else {
+                  jdbcTemplate.queryForList(
+                      "SELECT id FROM contract WHERE id IN (?, ?) FOR UPDATE", dueToday, dueLater);
+                }
+                assertThat(finished(pool.submit(() -> noticeService.publishDue()))).isZero();
+                assertThat(finished(pool.submit(() -> noticeService.retryDueToday()))).isZero();
+              });
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(notices(dueToday, "")).isZero();
+
+    String failed = "UPDATE system_job_run SET started_at = started_at %s interval '2 days'";
+    jdbcTemplate.update(failed.formatted("-"));
+    assertThat(noticeService.retryDueToday()).isZero();
+    jdbcTemplate.update(failed.formatted("+"));
+
+    assertThat(noticeService.retryDueToday()).isEqualTo(2);
+    assertThat(notices(dueToday, "잔금 예정일이 오늘입니다")).isEqualTo(1);
+    assertThat(notices(dueToday, "입주 예정일이 오늘입니다")).isEqualTo(1);
+    assertThat(notices(dueLater, "")).isZero();
+    assertThat(noticeService.retryDueToday()).isZero();
+
+    assertThat(noticeService.publishDue()).isEqualTo(2);
+    assertThat(notices(dueLater, "7일 남았습니다")).isEqualTo(2);
+    assertThat(notices(dueToday, "")).isEqualTo(2);
+  }
+
   private boolean writesTask(Future<?> other) {
     boolean waiting = false;
     for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {

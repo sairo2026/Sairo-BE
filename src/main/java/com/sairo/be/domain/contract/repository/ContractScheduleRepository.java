@@ -8,10 +8,13 @@ import com.sairo.be.global.support.ContractDues.Step;
 import com.sairo.be.global.support.ContractDues.Work;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -212,8 +215,46 @@ public class ContractScheduleRepository {
         .isPresent();
   }
 
+  public List<Long> officesWithFailedJobs(
+      String jobName, Collection<String> errorCodes, Instant since) {
+    return jdbcClient
+        .sql(
+            "SELECT DISTINCT office_id FROM system_job_run WHERE job_name = :job AND status ="
+                + " 'FAILED' AND error_code IN (:codes) AND started_at >= :since ORDER BY"
+                + " office_id")
+        .param("job", jobName)
+        .param("codes", errorCodes)
+        .param("since", Timestamp.from(since))
+        .query(Long.class)
+        .list();
+  }
+
   public List<NoticeTarget> noticeTargets(
       long after, long last, LocalDate today, boolean officeTimings, int defaultLeadDays) {
+    return noticeTargets(
+        "c.id > :after AND c.id <= :last",
+        Map.of("after", after, "last", last),
+        today,
+        officeTimings,
+        defaultLeadDays);
+  }
+
+  public List<NoticeTarget> noticeTargetsDueOn(
+      Long officeId, LocalDate today, boolean officeTimings, int defaultLeadDays) {
+    return noticeTargets(
+        "c.office_id = :office AND d.due_date = CAST(:today AS date)",
+        Map.of("office", officeId),
+        today,
+        officeTimings,
+        defaultLeadDays);
+  }
+
+  private List<NoticeTarget> noticeTargets(
+      String scope,
+      Map<String, ?> params,
+      LocalDate today,
+      boolean officeTimings,
+      int defaultLeadDays) {
     return jdbcClient
         .sql(
             "SELECT c.id AS contract_id, c.office_id, p.name AS property_name,"
@@ -228,14 +269,15 @@ public class ContractScheduleRepository {
                 + " step.move_in_date, CAST(NULL AS timestamptz))) AS d (kind, state,"
                 + " sequence_no, due_date, schedule_created_at) LEFT JOIN contract_notice_timing n"
                 + " ON CAST(:timings AS boolean) AND n.office_id = c.office_id AND n.notice_kind"
-                + " = d.kind WHERE c.id > :after AND c.id <= :last AND"
+                + " = d.kind WHERE "
+                + scope
+                + " AND"
                 + ContractDues.ACTIVE
                 + " AND d.state = 'OPEN' AND d.due_date >= CAST(:today AS date)"
                 + " AND d.due_date <= CAST(:today AS date) + CASE WHEN n.lead_days IS NULL THEN"
                 + " CAST(:lead AS integer) ELSE (SELECT max(l.days) FROM unnest(n.lead_days) AS"
                 + " l(days)) END ORDER BY c.id, d.kind")
-        .param("after", after)
-        .param("last", last)
+        .params(params)
         .param("from", settings.from())
         .param("today", today)
         .param("timings", officeTimings)

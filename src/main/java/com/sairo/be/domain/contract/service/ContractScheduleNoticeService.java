@@ -11,6 +11,7 @@ import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -33,6 +34,8 @@ public class ContractScheduleNoticeService {
   static final Duration STALE_JOB_AFTER = Duration.ofMinutes(30);
   static final int PAGE = 1_000;
   private static final int DEFAULT_LONGEST_LEAD = 7;
+  private static final String OFFICE_LOCKED = "OFFICE_LOCKED";
+  private static final String CONTRACT_LOCKED = "CONTRACT_LOCKED";
 
   private final ContractScheduleRepository schedules;
   private final ContractExpiryNoticeRepository recipients;
@@ -84,15 +87,39 @@ public class ContractScheduleNoticeService {
     long after = 0;
     Optional<Long> last = schedules.pageEnd(after, pageSize);
     while (last.isPresent()) {
-      done += publishPage(after, last.get(), today, now, busy);
+      done += publishUnfinished(targets(after, last.get(), today), today, now, busy);
       after = last.get();
       last = schedules.pageEnd(after, pageSize);
     }
     return done + publish(busy.dues(), today, now, new Busy());
   }
 
-  private int publishPage(long after, long last, LocalDate today, Instant now, Busy busy) {
-    List<Due> candidates = current(targets(after, last, today), today);
+  public int retryDueToday() {
+    if (!support.extendedFollowups()) {
+      return 0;
+    }
+    Instant now = support.now();
+    LocalDate today = ContractSupport.today(now);
+    int done = 0;
+    for (Long officeId :
+        schedules.officesWithFailedJobs(
+            JOB_NAME,
+            List.of(OFFICE_LOCKED, CONTRACT_LOCKED),
+            TimeRules.startOfDisplayDay(today))) {
+      done +=
+          publishUnfinished(
+              schedules.noticeTargetsDueOn(
+                  officeId, today, timings.enabled(), DEFAULT_LONGEST_LEAD),
+              today,
+              now,
+              new Busy());
+    }
+    return done;
+  }
+
+  private int publishUnfinished(
+      List<NoticeTarget> targets, LocalDate today, Instant now, Busy busy) {
+    List<Due> candidates = current(targets, today);
     Set<String> finished =
         jobRunService.succeededKeys(
             candidates.stream().map(due -> key(due.target(), due.stage())).toList());
@@ -187,12 +214,12 @@ public class ContractScheduleNoticeService {
     if (!support.tryLockOffice(target.officeId())) {
       busy.offices().add(target.officeId());
       busy.dues().add(candidate);
-      throw new SystemJobFailure("OFFICE_LOCKED");
+      throw new SystemJobFailure(OFFICE_LOCKED);
     }
     boolean locked = schedules.tryLockContract(id);
     if (!locked && schedules.officeOf(id).isPresent()) {
       busy.dues().add(candidate);
-      throw new SystemJobFailure("CONTRACT_LOCKED");
+      throw new SystemJobFailure(CONTRACT_LOCKED);
     }
     return (locked ? targets(id - 1, id, today) : List.<NoticeTarget>of())
         .stream()

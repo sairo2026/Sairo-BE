@@ -14,6 +14,8 @@ import com.sairo.be.domain.billing.service.PriceScheduleActivationService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.TaxDocumentPendingScanService;
 import com.sairo.be.domain.billing.service.TaxDocumentScheduler;
+import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
+import com.sairo.be.domain.contract.service.ContractScheduleRetryScheduler;
 import com.sairo.be.domain.office.service.MembershipExpiryScheduler;
 import com.sairo.be.domain.office.service.MembershipExpiryService;
 import com.sairo.be.domain.office.service.OwnerTransferService;
@@ -25,6 +27,7 @@ import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.scheduling.annotation.Scheduled;
 
 class BatchSchedulerWiringTest {
@@ -101,5 +104,30 @@ class BatchSchedulerWiringTest {
     assertThat(scanMethod.getAnnotation(SchedulerLock.class).name())
         .isEqualTo("tax-document-pending-scan");
     assertBatchSwitch(TaxDocumentScheduler.class);
+  }
+
+  @Test
+  void 당일_일정_다시_보내기는_배치와_계약_일정_기능을_모두_켰을_때만_돈다() {
+    ApplicationContextRunner runner =
+        new ApplicationContextRunner()
+            .withBean(
+                ContractScheduleNoticeService.class,
+                () -> mock(ContractScheduleNoticeService.class))
+            .withUserConfiguration(ContractScheduleRetryScheduler.class);
+    for (String closed :
+        new String[] {"sairo.batch.enabled", "sairo.contract.followup-extended-enabled"}) {
+      runner
+          .withPropertyValues(closed + "=true")
+          .run(
+              context -> assertThat(context).doesNotHaveBean(ContractScheduleRetryScheduler.class));
+    }
+    runner
+        .withPropertyValues(
+            "sairo.batch.enabled=true", "sairo.contract.followup-extended-enabled=true")
+        .run(
+            context -> {
+              context.getBean(ContractScheduleRetryScheduler.class).run();
+              verify(context.getBean(ContractScheduleNoticeService.class)).retryDueToday();
+            });
   }
 }
