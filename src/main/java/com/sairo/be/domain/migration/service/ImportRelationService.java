@@ -217,11 +217,11 @@ public class ImportRelationService {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       }
     }
+    var targetCustomer = customers.lock(office, customer.getTargetEntityId());
     var targetProperty = properties.lockProperty(office, property.getTargetEntityId());
     properties.requireNotArchived(targetProperty);
     if (!targetProperty.isActive())
       throw new BusinessException(ErrorCode.INCOMPLETE_FOR_ACTIVATION);
-    var targetCustomer = customers.lock(office, customer.getTargetEntityId());
     customers.requireNotMerged(targetCustomer.getId());
     customers.requireNotArchived(targetCustomer);
     edits.requireEditor(

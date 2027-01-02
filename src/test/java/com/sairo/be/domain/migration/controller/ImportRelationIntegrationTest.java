@@ -11,9 +11,17 @@ import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -25,6 +33,8 @@ class ImportRelationIntegrationTest extends ImportIntegrationTestBase {
       {"sourceSystem":"양셀","relationSourceId":"0009","propertySourceId":"0017",
        "customerSourceId":"0011","role":"OWNER","startDate":"2024-01-01","endDate":"2024-05-01"}
       """;
+
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private void bringBack(Cookie cookie) throws Exception {
     executeBatch(cookie, readyCustomerBatch(cookie, "0011,합성고객,,,", "0012,다른합성고객,,,"));
@@ -49,6 +59,81 @@ class ImportRelationIntegrationTest extends ImportIntegrationTestBase {
     return mockMvc.perform(
         jsonPostAs(ROOT + "/confirm", body, cookie)
             .header("If-Match", ticket.get("customerVersion").longValue()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 고객과_매물의_담당을_함께_바꾸는_동안_관계를_복원해도_서로_기다리다_멈추지_않는다(boolean confirming) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long agent = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
+    bringBack(cookie);
+    var ticket = ok(preview(cookie, ROW));
+    String reassign =
+        """
+        {"toMembershipId":%d,"items":[
+          {"targetType":"PROPERTY","targetId":%d,"version":%d},
+          {"targetType":"CUSTOMER","targetId":%d,"version":%d}]}
+        """
+            .formatted(
+                agent,
+                ticket.get("propertyId").longValue(),
+                ticket.get("propertyVersion").longValue(),
+                ticket.get("customerId").longValue(),
+                ticket.get("customerVersion").longValue());
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      List<Future<Integer>> running =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM customer WHERE id = ? FOR UPDATE",
+                        ticket.get("customerId").longValue());
+                    var change =
+                        pool.submit(
+                            () ->
+                                statusOf(
+                                    mockMvc.perform(
+                                        jsonPostAs("/api/work/reassign", reassign, cookie)
+                                            .header("Idempotency-Key", "relation-reassign"))));
+                    awaitWaiting(1);
+                    var relation =
+                        pool.submit(
+                            () ->
+                                statusOf(
+                                    confirming
+                                        ? confirm(cookie, ROW, ticket, true)
+                                        : preview(cookie, ROW)));
+                    awaitWaiting(2);
+                    return List.of(change, relation);
+                  });
+      assertThat(running.get(0).get(60, TimeUnit.SECONDS)).isEqualTo(200);
+      assertThat(running.get(1).get(60, TimeUnit.SECONDS)).isEqualTo(confirming ? 409 : 200);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(relationCount()).isZero();
+    assertThat(ok(confirm(cookie, ROW, ok(preview(cookie, ROW)), true)).get("status").asString())
+        .isEqualTo("RESTORED");
+  }
+
+  private static int statusOf(ResultActions result) {
+    return result.andReturn().getResponse().getStatus();
+  }
+
+  private void awaitWaiting(int sessions) {
+    boolean waiting = false;
+    for (int i = 0; i < 100 && !waiting; i++) {
+      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+      waiting =
+          Boolean.TRUE.equals(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(DISTINCT pid) >= ? FROM pg_locks WHERE NOT granted",
+                  Boolean.class,
+                  sessions));
+    }
+    assertThat(waiting).isTrue();
   }
 
   private long relationCount() {
