@@ -264,6 +264,9 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
   private static String sheetRow(int row, int strings) {
     StringBuilder text = new StringBuilder("<row r=\"").append(row).append("\">");
     for (int column = 0; column < 5; column++) {
+      if (row > 1 && (column == 2 || column == 3)) {
+        continue;
+      }
       char name = (char) ('A' + column);
       boolean number = column == 0 && row > 1;
       text.append("<c r=\"").append(name).append(row);
@@ -405,6 +408,10 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
                 System.getenv("SAIRO_MIGRATION_PREVIEW_SLOTS"),
                 UPLOADERS));
     Cookie busy = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    List<Cookie> runners = new ArrayList<>();
+    for (int round = 0; round < ROUNDS; round++) {
+      runners.add(cookieOf(newStaff(OfficeMembershipRole.OWNER)));
+    }
     List<Path> files = new ArrayList<>();
     List<Long> batches = new ArrayList<>();
     for (int index = 0; index < ROUNDS * 2 + VIEWED; index++) {
@@ -414,9 +421,10 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
               : csv("direct" + index + ".csv", 3_900_000L, 395 + 3 * index);
       files.add(file);
       assertThat(Files.size(file)).isBetween(3_000_000L, 4L * MIB);
+      Cookie office = index < ROUNDS * 2 ? runners.get(index / 2) : busy;
       batches.add(
-          uploadBatch(busy, file.getFileName().toString(), Files.readAllBytes(file), "CUSTOMER"));
-      confirmMapping(busy, batches.getLast(), CUSTOMER_MAPPING);
+          uploadBatch(office, file.getFileName().toString(), Files.readAllBytes(file), "CUSTOMER"));
+      confirmMapping(office, batches.getLast(), CUSTOMER_MAPPING);
     }
     PerfReport.line(
         "- XLSX %,d바이트, CSV %,d바이트.".formatted(Files.size(files.get(0)), Files.size(files.get(1))));
@@ -427,8 +435,10 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
     for (int round = 0; round < ROUNDS; round++) {
       List<Long> running = batches.subList(round * 2, round * 2 + 2);
       List<Long> viewed = batches.subList(ROUNDS * 2, batches.size());
+      Cookie runner = runners.get(round);
       String name = "%d번째".formatted(round + 1);
-      latency(name, busy, () -> measured(name, () -> overlap(busy, running, viewed, files)));
+      latency(
+          name, busy, () -> measured(name, () -> overlap(busy, runner, running, viewed, files)));
     }
     PerfReport.line("");
     PerfReport.line(
@@ -442,20 +452,21 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
                   batchStatus(batches.get(index)),
                   jdbcTemplate.queryForObject(
                       "SELECT count(*) FROM import_row_result WHERE batch_id = ?"
-                          + " AND outcome = 'SUCCEEDED'",
+                          + " AND result = 'SUCCEEDED'",
                       Long.class,
                       batches.get(index))));
     }
     assertThat(ballast).hasSize(BALLAST_MB * 64);
   }
 
-  private Void overlap(Cookie busy, List<Long> running, List<Long> viewed, List<Path> files)
+  private Void overlap(
+      Cookie busy, Cookie runner, List<Long> running, List<Long> viewed, List<Path> files)
       throws Exception {
     AtomicBoolean working = new AtomicBoolean(true);
     long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
     List<Callable<Void>> jobs = new ArrayList<>();
     for (long batchId : running) {
-      executeBatch(busy, batchId);
+      executeBatch(runner, batchId);
     }
     jobs.add(
         () -> {
