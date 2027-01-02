@@ -106,6 +106,12 @@ public final class TaskViewCheck {
     if ("STALE".equals(state(jdbc))) {
       return;
     }
+    if ("EMPTY".equals(state(jdbc))) {
+      assertThat(jdbc.queryForList("SELECT id FROM task WHERE view_kind IS NOT NULL")).isEmpty();
+      assertThat(jdbc.queryForList("SELECT * FROM task_view_count")).isEmpty();
+      assertThat(jdbc.queryForList("SELECT * FROM task_view_delta")).isEmpty();
+      return;
+    }
     List<String> kinds = jdbc.queryForList(WRONG_KINDS, String.class);
     List<String> counts = jdbc.queryForList(WRONG_COUNTS, String.class);
     assertThat(kinds).as("업무 보기 구분이 공유와 배정 이력에 맞아야 한다").isEmpty();
