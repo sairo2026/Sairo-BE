@@ -162,7 +162,11 @@ public class ContractWorkHookService implements ContractWorkHooks {
     Optional<TaskRow> existing =
         taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
     String title = title(prefix, source.propertyName());
-    Action action = step.next(existing.map(this::work).orElse(null), before, settings.from());
+    Action action =
+        step.next(
+            existing.map(row -> work(source.contractId(), type, row, step)).orElse(null),
+            before,
+            settings.from());
     switch (action) {
       case CREATE -> insert(source, type, title, step.date(), now);
       case OPEN -> update(source, existing.get(), title, step.date(), TaskStatus.TODO.name(), now);
@@ -180,12 +184,16 @@ public class ContractWorkHookService implements ContractWorkHooks {
     }
   }
 
-  private Work work(TaskRow row) {
+  private Work work(Long contractId, TaskSourceType type, TaskRow row, Step step) {
     return new Work(
         row.status(),
         row.dueDate(),
         row.completedAt(),
-        taskRepository.completedAutomatically(row.id()));
+        taskRepository.completedAutomatically(row.id()),
+        step.state() == State.OPEN && step.sequence() != null && row.completedAt() != null
+            ? dues.sequenceAt(
+                contractId, type.name().substring("CONTRACT_".length()), row.completedAt())
+            : null);
   }
 
   static String balancePrefix(Due due) {

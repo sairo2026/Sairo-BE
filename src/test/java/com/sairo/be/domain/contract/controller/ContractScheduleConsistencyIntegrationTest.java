@@ -355,6 +355,36 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
             finishedByHand("INTERIM"),
             round("INTERIM", 1, 3)),
         after(
+            "손으로 끝낸 2차까지 낸 뒤 1차를 미납으로 정정하면 1차로 다시 열린다",
+            "BALANCE=TODO+10 INTERIM=TODO+3 MOVE_IN=TODO+10",
+            lease(10),
+            round("INTERIM", 1, 3),
+            round("INTERIM", 2, 5),
+            pay("INTERIM1", 50_000_000),
+            finishedByHand("INTERIM"),
+            pay("INTERIM2", 50_000_000),
+            fix("INTERIM1", 10_000_000)),
+        after(
+            "날짜가 같은 두 회차도 손으로 끝낸 회차가 아니면 다시 열린다",
+            "BALANCE=TODO+10 INTERIM=TODO+3 MOVE_IN=TODO+10",
+            lease(10),
+            round("INTERIM", 1, 3),
+            round("INTERIM", 2, 3),
+            pay("INTERIM1", 50_000_000),
+            finishedByHand("INTERIM"),
+            pay("INTERIM2", 50_000_000),
+            fix("INTERIM1", 10_000_000)),
+        after(
+            "잔금도 손으로 끝낸 2차까지 낸 뒤 1차를 정정하면 1차로 다시 열린다",
+            "BALANCE=TODO+7 MOVE_IN=TODO+30",
+            lease(30),
+            round("BALANCE", 1, 7),
+            round("BALANCE", 2, 30),
+            pay("BALANCE1", 50_000_000),
+            finishedByHand("BALANCE"),
+            pay("BALANCE2", 50_000_000),
+            fix("BALANCE1", 10_000_000)),
+        after(
             "날짜를 정정하면 잔금과 입주가 함께 옮겨 간다",
             "BALANCE=TODO+20 MOVE_IN=TODO+21",
             lease(10),
@@ -613,6 +643,77 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
 
     assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=TODO+30");
     assertThat(completedAt("BALANCE")).isEqualTo(completed);
+  }
+
+  @Test
+  void 정정할_때_업무를_열지_못했어도_배치가_미납으로_풀린_회차의_업무를_연다() throws Exception {
+    lease(10).run(this);
+    round("INTERIM", 1, 3).run(this);
+    round("INTERIM", 2, 5).run(this);
+    pay("INTERIM1", 50_000_000).run(this);
+    completeByHand("INTERIM");
+    pay("INTERIM2", 50_000_000).run(this);
+    jdbcTemplate.update(
+        "INSERT INTO contract_payment_transaction (schedule_id, actual_amount, actual_date,"
+            + " supersedes_transaction_id, confirmed_by_membership_id, confirmed_at,"
+            + " correction_reason) VALUES (?, 10000000, ?, ?, ?, now(), '금액 오기록')",
+        scheduleIds.get("INTERIM1"),
+        Date.valueOf(today()),
+        payments.get("INTERIM1"),
+        ownerMembership);
+    assertThat(tasks()).isEqualTo("BALANCE=TODO+10 INTERIM=DONE MOVE_IN=TODO+10");
+
+    assertThat(followupService.createExtendedDue()).isEqualTo(1);
+
+    assertThat(tasks()).isEqualTo("BALANCE=TODO+10 INTERIM=TODO+3 MOVE_IN=TODO+10");
+    assertThat(noticeTargets()).isEqualTo(openTasksFromToday());
+    completeByHand("INTERIM");
+    assertThat(followupService.createExtendedDue()).isZero();
+    assertThat(tasks()).isEqualTo("BALANCE=TODO+10 INTERIM=DONE MOVE_IN=TODO+10");
+  }
+
+  @Test
+  void 손으로_끝낸_회차만_미납으로_정정하면_업무를_끝난_채로_둔다() throws Exception {
+    lease(10).run(this);
+    round("INTERIM", 1, 3).run(this);
+    round("INTERIM", 2, 5).run(this);
+    pay("INTERIM1", 50_000_000).run(this);
+    completeByHand("INTERIM");
+    String completed = completedAt("INTERIM");
+
+    pay("INTERIM2", 50_000_000).run(this);
+    fix("INTERIM2", 10_000_000).run(this);
+    assertThat(followupService.createExtendedDue()).isZero();
+
+    assertThat(tasks()).isEqualTo("BALANCE=TODO+10 INTERIM=DONE MOVE_IN=TODO+10");
+    assertThat(completedAt("INTERIM")).isEqualTo(completed);
+  }
+
+  @Test
+  void 켜기_전에_사람이_끝낸_업무는_그때의_회차를_모르므로_다시_열지_않는다() throws Exception {
+    lease(30).run(this);
+    withoutTasks().run(this);
+    stored("BALANCE", 1, 7, 0).run(this);
+    stored("BALANCE", 2, 9, 0).run(this);
+    balanceTask("DONE", 30).run(this);
+    jdbcTemplate.update(
+        "UPDATE contract_payment_schedule SET created_at = now() - interval '3 days' WHERE"
+            + " contract_id = ?",
+        contractId);
+    jdbcTemplate.update(
+        "UPDATE task SET completed_at = now() - interval '2 days' WHERE source_id = ? AND"
+            + " source_type = 'CONTRACT_BALANCE'",
+        contractId);
+    jdbcTemplate.update(
+        "INSERT INTO contract_payment_transaction (schedule_id, actual_amount, actual_date,"
+            + " confirmed_by_membership_id, confirmed_at) VALUES (?, 50000000, ?, ?, now())",
+        scheduleIds.get("BALANCE1"),
+        Date.valueOf(today()),
+        ownerMembership);
+
+    followupService.createExtendedDue();
+
+    assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=TODO+30");
   }
 
   private String tasks() {

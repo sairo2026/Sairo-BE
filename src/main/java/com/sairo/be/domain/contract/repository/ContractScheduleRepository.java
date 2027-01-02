@@ -111,9 +111,9 @@ public class ContractScheduleRepository {
     return jdbcClient
         .sql(
             "SELECT c.id, "
-                + taskColumns("b", "balance")
-                + taskColumns("i", "interim")
-                + taskColumns("m", "move_in")
+                + taskColumns("b", "balance", "BALANCE")
+                + taskColumns("i", "interim", "INTERIM")
+                + taskColumns("m", "move_in", null)
                 + "settlement.outdated AS settlement_outdated, "
                 + ContractDues.COLUMNS
                 + " FROM contract c"
@@ -168,14 +168,25 @@ public class ContractScheduleRepository {
             status,
             rs.getObject(kind + "_task_date", LocalDate.class),
             ContractDues.instant(rs, kind + "_task_completed_at"),
-            rs.getBoolean(kind + "_task_automatic"));
+            rs.getBoolean(kind + "_task_automatic"),
+            rs.getObject(kind + "_task_sequence", Integer.class));
   }
 
-  private static String taskColumns(String alias, String kind) {
+  private static String taskColumns(String alias, String kind, String installmentType) {
+    String sequence =
+        installmentType == null
+            ? "CAST(NULL AS integer)"
+            : "CASE WHEN "
+                + alias
+                + ".status = 'DONE' AND step."
+                + kind
+                + "_state = 'OPEN' THEN "
+                + ContractDues.sequenceAt(installmentType, alias + ".completed_at")
+                + " END";
     return "%1$s.status AS %2$s_task, %1$s.due_date AS %2$s_task_date, %1$s.completed_at AS"
         .concat(" %2$s_task_completed_at, COALESCE(%1$s.completed_at = %1$s.auto_completed_at,")
-        .concat(" false) AS %2$s_task_automatic, ")
-        .formatted(alias, kind);
+        .concat(" false) AS %2$s_task_automatic, %3$s AS %2$s_task_sequence, ")
+        .formatted(alias, kind, sequence);
   }
 
   private static String task(String alias, String sourceType) {

@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -30,7 +31,11 @@ public class ContractDues {
   }
 
   public record Work(
-      String status, LocalDate dueDate, Instant completedAt, boolean completedAutomatically) {}
+      String status,
+      LocalDate dueDate,
+      Instant completedAt,
+      boolean completedAutomatically,
+      Integer completedSequence) {}
 
   public record Step(
       State state, LocalDate date, Integer sequence, Instant registeredAt, boolean creatable) {
@@ -65,7 +70,9 @@ public class ContractDues {
       }
       boolean moved =
           before != null && before.sequence != null && !before.sequence.equals(sequence);
-      return moved || (work.completedAt() != null && registeredAt.isAfter(work.completedAt()));
+      return moved
+          || (work.completedAt() != null && registeredAt.isAfter(work.completedAt()))
+          || (work.completedSequence() != null && !work.completedSequence().equals(sequence));
     }
   }
 
@@ -85,7 +92,7 @@ public class ContractDues {
           + " t.schedule_id = s.id AND NOT EXISTS (SELECT 1 FROM contract_payment_transaction x"
           + " WHERE x.supersedes_transaction_id = t.id)), 0)";
 
-  public static final String LATERAL =
+  private static final String OPENING =
       " "
           + """
           CROSS JOIN LATERAL (
@@ -93,6 +100,11 @@ public class ContractDues {
                 CAST(c.created_at AT TIME ZONE 'Asia/Seoul' AS date))
               ELSE CAST(:from AS date) END AS since
           ) opening
+          """;
+
+  public static final String LATERAL =
+      OPENING
+          + """
           CROSS JOIN LATERAL (
            SELECT count(*) FILTER (WHERE i.kind = 'BALANCE') AS balances,
              count(*) FILTER (WHERE i.kind = 'BALANCE' AND i.unpaid) AS unpaid_balances,
@@ -209,6 +221,22 @@ public class ContractDues {
           + " step.interim_state, step.interim_date, step.interim_sequence, pay.interim_created_at,"
           + " step.move_in_state, step.move_in_date, step.move_in_creatable";
 
+  private static final String SEQUENCE_AT =
+      """
+      CASE WHEN %1$s >= CAST(CAST(:from AS date) AS timestamp) AT TIME ZONE 'Asia/Seoul'
+        THEN COALESCE((
+          SELECT s.sequence_no FROM contract_payment_schedule s
+          WHERE s.contract_id = c.id AND s.installment_type = '%2$s'
+            AND s.scheduled_date IS NOT NULL AND s.created_at <= %1$s
+            AND s.scheduled_amount > COALESCE((
+              SELECT sum(t.actual_amount) FROM contract_payment_transaction t
+              WHERE t.schedule_id = s.id AND t.confirmed_at <= %1$s AND NOT EXISTS (
+                SELECT 1 FROM contract_payment_transaction x
+                WHERE x.supersedes_transaction_id = t.id AND x.confirmed_at <= %1$s)), 0)
+          ORDER BY s.scheduled_date < opening.since, s.scheduled_date, s.sequence_no
+          LIMIT 1), 0) END\
+      """;
+
   private final JdbcClient jdbcClient;
   private final ContractFollowupSettings settings;
 
@@ -225,6 +253,26 @@ public class ContractDues {
         .param("today", today)
         .query((rs, rowNum) -> due(rs))
         .single();
+  }
+
+  public static String sequenceAt(String installmentType, String at) {
+    return SEQUENCE_AT.formatted(at, installmentType);
+  }
+
+  public Integer sequenceAt(Long contractId, String installmentType, Instant at) {
+    return jdbcClient
+        .sql(
+            "SELECT "
+                + sequenceAt(installmentType, "CAST(:at AS timestamptz)")
+                + " AS sequence FROM contract c"
+                + OPENING
+                + " WHERE c.id = :contract")
+        .param("contract", contractId)
+        .param("from", settings.from())
+        .param("at", Timestamp.from(at))
+        .query((rs, rowNum) -> Optional.ofNullable(rs.getObject("sequence", Integer.class)))
+        .single()
+        .orElse(null);
   }
 
   public static Due due(ResultSet rs) throws SQLException {
