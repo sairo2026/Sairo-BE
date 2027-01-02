@@ -63,10 +63,11 @@ def register_card(client, auth_key):
               {"authKey": auth_key, "customerKey": session["customerKey"], "cardNoticeVersion": notice})
 
 
-def agree(client):
+def agree(client, with_card=True):
     status = client.ok("GET", PROMOTION)
     contract, consent = status["contract"], status["consent"]
-    return client.send("POST", PROMOTION + "/consent", {
+    card = {"expectedCardRegisteredAt": consent["cardRegisteredAt"]} if with_card and consent.get("cardRegisteredAt") else {}
+    return client.send("POST", PROMOTION + "/consent", card | {
         "contractId": contract["contractId"], "termsVersion": consent["termsVersion"],
         "monthlyAmountWon": contract["monthlyAmountWon"], "firstPaymentAmountWon": contract["firstPaymentAmountWon"],
         "statementHash": consent["statementHash"], "confirmed": True, "refundTermsAcknowledged": True})
@@ -150,6 +151,18 @@ def refunds(host, target):
     save(target, seen)
 
 
+def consent_without_card(host, name):
+    client = Client(host, PEOPLE[name][0])
+    before = client.ok("GET", PROMOTION)
+    status, body = agree(client, with_card=False)
+    after = client.ok("GET", PROMOTION)
+    print(name, "consent without the card time", status, (body or {}).get("code"), "card time offered",
+          before["consent"].get("cardRegisteredAt"), "last digits",
+          client.ok("GET", "/api/subscriptions/current")["paymentMethod"]["cardLast4"])
+    refused = status == 409 and body["code"] == "CONSENT_TERMS_MISMATCH"
+    sys.exit(0 if refused and before == after and before["consent"].get("cardRegisteredAt") else 1)
+
+
 def finished(seen, problems, target, label):
     save(target, seen)
     print("CHECK_FAIL" if problems else "CHECK_PASS", label, "; ".join(problems) or "all accepted")
@@ -219,7 +232,7 @@ def change(host, target):
     after = recorded(second, answers, "current after the new card", "GET", "/api/subscriptions/current")[1]
     promotion = recorded(second, answers, "promotion after the new card", "GET", PROMOTION)[1]
     print("CARD", json.dumps(before), "->", json.dumps(after["paymentMethod"]), after["status"], promotion["state"])
-    if after["status"] != "ACTIVE" or after["paymentMethod"]["cardLast4"] == before["cardLast4"]:
+    if after["status"] != "ACTIVE" or after["paymentMethod"]["registeredAt"] == before["registeredAt"]:
         problems.append("card")
     finished(seen, problems, target, "cancellation and card")
 
@@ -297,5 +310,5 @@ def check(source, label, ended):
 
 
 if __name__ == "__main__":
-    {"pay": pay, "capture": capture, "consent": consent, "compare": compare, "check": check,
+    {"pay": pay, "capture": capture, "consent": consent, "consent-without-card": consent_without_card, "compare": compare, "check": check,
      "refunds": refunds, "staff": staff, "change": change}[sys.argv[1]](*sys.argv[2:])

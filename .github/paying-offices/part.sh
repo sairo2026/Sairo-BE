@@ -50,8 +50,13 @@ look() {
   offices capture "$(address "$member")" "$out/$1.json" || { fail "$1 was not read"; return 0; }
   offices check "$out/$1.json" "$1" "$2" || failures+=("$1")
 }
+records() {
+  admin "$version" -c "SELECT (SELECT count(*) FROM billing_flat_rate_paid_consent) || ' ' || (SELECT count(*) FROM subscription_purchase_consent)
+    || ' ' || (SELECT count(*) FROM terms_agreement) || ' ' || (SELECT count(*) FROM notification)
+    || ' ' || (SELECT md5(string_agg(s::text, ',' ORDER BY s.id)) FROM subscription s)"
+}
 phase() {
-  local label=$1 at=$2 ended=$3 person
+  local label=$1 at=$2 ended=$3 person before
   shift 3
   clock "$at"
   echo "== $label, clock $(admin postgres -c "SELECT to_char(now() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI')")"
@@ -60,6 +65,11 @@ phase() {
   gone=$ended
   look "$label" "$ended"
   for person in "$@"; do
+    if [ "$version" != prod ]; then
+      before=$(records)
+      if offices consent-without-card "$(address "$member")" "$person"; then pass "$label consent without the card time is refused"; else fail "$label consent without the card time"; fi
+      expect "$label: nothing was recorded by the refused consent" "$(records)" "$before"
+    fi
     if offices consent "$(address "$member")" "$person"; then pass "$label consent of $person"; else fail "$label consent of $person"; fi
   done
   rows "$version" | tee "$out/$label.same"
