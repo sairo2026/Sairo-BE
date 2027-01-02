@@ -1314,7 +1314,8 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
     assertThat(repository.claimStillValid(retentionId, token)).isTrue();
 
     jdbcTemplate.update(
-        "UPDATE stored_file_retention SET claimed_at = claimed_at - interval '25 minutes' WHERE id = ?",
+        "UPDATE stored_file_retention SET claimed_at = claimed_at - interval '25 minutes' WHERE id"
+            + " = ?",
         retentionId);
     var oldToken =
         jdbcTemplate.queryForObject(
@@ -1393,6 +1394,58 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                 String.class,
                 id))
         .isEqualTo("OBJECT_STILL_EXISTS");
+  }
+
+  private void assertOneUnconfirmed(long id, String error) {
+    assertThat(retentionStatus("REGISTRATION_EVIDENCE", id)).isEqualTo("PENDING");
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT last_error_code, attempt_count, claimed_at IS NOT NULL AS claimed"
+                    + " FROM stored_file_retention WHERE target_id = ?",
+                id))
+        .containsEntry("last_error_code", error)
+        .containsEntry("attempt_count", 1)
+        .containsEntry("claimed", true);
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+    assertThat(events(retentionId, "FAILED")).isEqualTo(1);
+    assertThat(events(retentionId, "DELETED")).isZero();
+  }
+
+  @Test
+  void 한_파일을_지웠는지_확인하지_못해도_나머지는_지우고_실패로_남겼다가_다시_시도해_끝낸다() {
+    long id = registration(applicant(), 40, "reg/a-deny.pdf", "reg/b-next.pdf", "reg/c-next.pdf");
+    doThrow(new IllegalStateException("HEAD_DENIED")).when(storage).exists("reg/a-deny.pdf");
+
+    var first = service(true).sweep();
+
+    assertThat(first.deleted()).isZero();
+    assertThat(first.failed()).isEqualTo(1);
+    for (String key : List.of("reg/a-deny.pdf", "reg/b-next.pdf", "reg/c-next.pdf")) {
+      assertThat(objectStorage.find(key)).as(key).isEmpty();
+    }
+    assertOneUnconfirmed(id, "HEAD_DENIED");
+
+    org.mockito.Mockito.reset(storage);
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET claimed_at = claimed_at - interval '31 minutes'"
+            + " WHERE target_id = ?",
+        id);
+    assertThat(service(true).sweep().deleted()).isEqualTo(1);
+    assertThat(retentionStatus("REGISTRATION_EVIDENCE", id)).isEqualTo("DELETED");
+  }
+
+  @Test
+  void 한_파일의_삭제가_실패해도_나머지는_지우고_처음_실패를_남긴다() {
+    long id = registration(applicant(), 40, "reg/a-fail.pdf", "reg/b-stuck.pdf", "reg/c-ok.pdf");
+    doThrow(new IllegalStateException("S3_DOWN")).when(storage).delete("reg/a-fail.pdf");
+    org.mockito.Mockito.doNothing().when(storage).delete("reg/b-stuck.pdf");
+
+    assertThat(service(true).sweep().failed()).isEqualTo(1);
+
+    assertThat(objectStorage.find("reg/a-fail.pdf")).isPresent();
+    assertThat(objectStorage.find("reg/b-stuck.pdf")).isPresent();
+    assertThat(objectStorage.find("reg/c-ok.pdf")).isEmpty();
+    assertOneUnconfirmed(id, "S3_DOWN");
   }
 
   @Test

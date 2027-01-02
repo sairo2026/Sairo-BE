@@ -203,7 +203,7 @@ public class StoredFileRetentionService {
       return Outcome.DRY_RUN;
     }
     String error = null;
-    boolean storageCallStarted = false;
+    int unconfirmed = 0;
     try {
       if (!lease.tryShareOffice(item.officeId())) {
         throw new IllegalStateException("OFFICE_HOLD_IN_PROGRESS");
@@ -218,21 +218,20 @@ public class StoredFileRetentionService {
         if (clock.instant().isAfter(startedAt.plus(DELETE_SEND_LIMIT))) {
           throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
         }
-        storageCallStarted = true;
-        objectStorage.delete(key);
-        if (objectStorage.exists(key)) {
-          throw new IllegalStateException("OBJECT_STILL_EXISTS");
+        String storageError = deleteAndConfirm(key);
+        if (storageError != null) {
+          unconfirmed++;
+          error = error == null ? storageError : error;
         }
-        storageCallStarted = false;
       }
-      if (prepared.totalKeys() > prepared.keys().size()) {
+      if (error == null && prepared.totalKeys() > prepared.keys().size()) {
         error = "SHARED_OBJECT_KEY";
       }
     } catch (RuntimeException e) {
-      error = errorCode(e);
+      error = error == null ? errorCode(e) : error;
     }
     String failure = error;
-    boolean releaseClaim = !storageCallStarted;
+    boolean releaseClaim = unconfirmed == 0;
     boolean owned =
         Boolean.TRUE.equals(
             transaction.execute(
@@ -255,11 +254,12 @@ public class StoredFileRetentionService {
     }
     if (failure != null) {
       log.error(
-          "{}_DELETE_FAILED targetType={} targetId={} attempts={} reason={}",
+          "{}_DELETE_FAILED targetType={} targetId={} attempts={} unconfirmed={} reason={}",
           LOG_TOKEN,
           item.targetType(),
           item.targetId(),
           item.attemptCount() + 1,
+          unconfirmed,
           failure);
       return Outcome.FAILED;
     }
@@ -270,6 +270,15 @@ public class StoredFileRetentionService {
         item.targetId(),
         prepared.keys().size());
     return Outcome.DELETED;
+  }
+
+  private String deleteAndConfirm(String key) {
+    try {
+      objectStorage.delete(key);
+      return objectStorage.exists(key) ? "OBJECT_STILL_EXISTS" : null;
+    } catch (RuntimeException e) {
+      return errorCode(e);
+    }
   }
 
   private Prepared prepare(long id, Instant now) {
