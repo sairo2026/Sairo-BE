@@ -46,6 +46,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -213,6 +214,21 @@ class SupportAttachmentPartUploadIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM deletion_pending_object")).isZero();
   }
 
+  @Test
+  void 문의_상세가_나눠_올릴_수_있는지와_한도를_알려_준다() throws Exception {
+    for (String base : List.of(MEMBER, OPS)) {
+      Cookie cookie = base.equals(MEMBER) ? writerCookie : supportCookie;
+      mockMvc
+          .perform(get(base + inquiryId).cookie(cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.attachmentUpload.enabled").value(true))
+          .andExpect(jsonPath("$.attachmentUpload.maxBytes").value(20971520))
+          .andExpect(
+              jsonPath(
+                  "$.attachmentUpload.extensions", Matchers.contains("jpeg", "jpg", "pdf", "png")));
+    }
+  }
+
   private void assertHidden(String base, long inquiry, Cookie cookie, long uploadId, byte[] content)
       throws Exception {
     String upload = url(base, inquiry) + "/" + uploadId;
@@ -226,21 +242,22 @@ class SupportAttachmentPartUploadIntegrationTest extends OpsConsoleTestBase {
   @Test
   void 같은_사무소_대표나_다른_회원은_남의_문의에_나눠_올리거나_남의_올리기를_볼_수_없다() throws Exception {
     byte[] content = pdf(20);
-    long id = uploaded(MEMBER, writerCookie, content);
     TestData data = new TestData(appUserRepository, officeRepository, officeMembershipRepository);
-    Cookie colleague =
-        memberSession(
-            data.approvedStaffIn(
-                writer.office(),
-                appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build()),
-                OfficeMembershipRole.OWNER));
+    TestData.Staff agent =
+        data.approvedStaffIn(
+            writer.office(),
+            appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build()),
+            OfficeMembershipRole.AGENT);
+    Cookie agentCookie = memberSession(agent);
+    inquiryId = insertInquiry(writer.office().getId(), agent.user().getId());
+    long id = uploaded(MEMBER, agentCookie, content);
     Cookie stranger = memberSession(staff(OfficeMembershipRole.OWNER));
-    for (Cookie cookie : List.of(colleague, stranger)) {
+    for (Cookie cookie : List.of(writerCookie, stranger)) {
       assertError(start(MEMBER, inquiryId, cookie, content), ErrorCode.RESOURCE_NOT_FOUND);
       assertHidden(MEMBER, inquiryId, cookie, id, content);
     }
-    long another = insertInquiry(writer.office().getId(), writer.user().getId());
-    assertHidden(MEMBER, another, writerCookie, id, content);
+    long another = insertInquiry(writer.office().getId(), agent.user().getId());
+    assertHidden(MEMBER, another, agentCookie, id, content);
     assertThat(count("SELECT count(*) FROM support_inquiry_attachment")).isZero();
     assertThat(count("SELECT count(*) FROM import_upload_part")).isEqualTo(1);
   }
