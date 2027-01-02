@@ -250,6 +250,9 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
               });
       assertThat(open)
           .containsExactlyInAnyOrder(
+              "quickRecords",
+              "unclassifiedProperty",
+              "inquiryStatus",
               "calendarRange",
               "customerTimeline",
               "homeOverview",
@@ -269,12 +272,9 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
               "taskImportance");
       assertThat(closed)
           .containsExactlyInAnyOrder(
-              "quickRecords",
               "handoverPreview",
               "openTasks",
-              "inquiryStatus",
               "recordScope",
-              "unclassifiedProperty",
               "changeHistory",
               "workDelegation",
               "taskCreateRetry",
