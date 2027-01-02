@@ -39,10 +39,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import javax.management.NotificationEmitter;
 import javax.management.NotificationListener;
@@ -63,13 +65,22 @@ import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
-@TestPropertySource(properties = "sairo.migration.import-executor=async")
+@TestPropertySource(
+    properties = {
+      "sairo.migration.import-executor=async",
+      "sairo.import.large-upload-max-bytes=209715200"
+    })
 @Tag("perf")
 @EnabledIfEnvironmentVariable(named = "PERF_LARGE_IMPORT", matches = "true")
 class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String UPLOADS = "/api/import-uploads";
-  private static final long MAX_BYTES = 50L * 1024 * 1024;
+  private static final int SIZE_MB = setting("PERF_LARGE_IMPORT_MB", 50);
+  private static final int BALLAST_MB = setting("PERF_LARGE_IMPORT_BALLAST_MB", 0);
+  private static final boolean FULL = setting("PERF_LARGE_IMPORT_FULL", 0) == 1;
+  private static final int MAX_LINES = 900_000;
+  private static final int SENDERS = 8;
+  private static final long MAX_BYTES = SIZE_MB * 1024L * 1024;
   private static final long MAX_ENTRY_BYTES = 64L * 1024 * 1024;
   private static final int MIB = 1024 * 1024;
   private static final Map<String, MemoryType> POOLS =
@@ -77,6 +88,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
           .collect(Collectors.toMap(pool -> pool.getName(), pool -> pool.getType()));
 
   @TempDir private Path directory;
+  private final List<byte[]> ballast = new ArrayList<>();
   private final List<String> latencies = new ArrayList<>();
 
   @TestConfiguration(proxyBeanMethods = false)
@@ -87,6 +99,11 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     ObjectStorage diskStorage() throws IOException {
       return new DiskStorage(Files.createTempDirectory("sairo-heap-"));
     }
+  }
+
+  private static int setting(String name, int fallback) {
+    String value = System.getenv(name);
+    return value == null || value.isBlank() ? fallback : Integer.parseInt(value);
   }
 
   private record DiskStorage(Path root) implements ObjectStorage {
@@ -227,14 +244,15 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
   private Path csv() throws IOException {
     Path file = directory.resolve("large.csv");
     long written = 0;
+    String memo = "가".repeat((int) Math.max(0, (MAX_BYTES / MAX_LINES - 100) / 3 + 1));
     try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(file))) {
       byte[] line = (CUSTOMER_HEADER + "\n").getBytes(StandardCharsets.UTF_8);
       for (int row = 1; written + line.length <= MAX_BYTES; row++) {
         output.write(line);
         written += line.length;
         line =
-            "C-%d,합성고객%d,,c%d@example.invalid,합성 메모 %d 방 두 개와 주차를 원함\n"
-                .formatted(row, row, row, row)
+            "C-%d,합성고객%d,,c%d@example.invalid,합성 메모 %d 방 두 개와 주차를 원함%s\n"
+                .formatted(row, row, row, row, memo)
                 .getBytes(StandardCharsets.UTF_8);
       }
     }
@@ -276,8 +294,8 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     return text.append("</row>").toString();
   }
 
-  private Path workbook(int rows, int strings, int length) throws IOException {
-    Path file = directory.resolve("large.xlsx");
+  private Path workbook(String fileName, int rows, int strings, int length) throws IOException {
+    Path file = directory.resolve(fileName);
     String head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
     String spread = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     String relations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -362,11 +380,37 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                                       ? "</sheetData></worksheet>"
                                       : sheetRow(row, strings))
                       .iterator());
-      assertThat(shared).isBetween(MAX_ENTRY_BYTES * 9 / 10, MAX_ENTRY_BYTES);
-      assertThat(sheet).isBetween(MAX_ENTRY_BYTES * 9 / 10, MAX_ENTRY_BYTES);
+      if (rows == 300_000) {
+        assertThat(shared).isBetween(MAX_ENTRY_BYTES * 9 / 10, MAX_ENTRY_BYTES);
+        assertThat(sheet).isBetween(MAX_ENTRY_BYTES * 9 / 10, MAX_ENTRY_BYTES);
+      }
       PerfReport.line(
           "- XLSX 줄 %,d, 공유 문자열 %,d개, 압축을 푼 시트 %,d바이트, 공유 문자열 %,d바이트."
               .formatted(rows, strings, sheet, shared));
+    }
+    return file;
+  }
+
+  private Path workbookWithPictures(Path source, int pictures) throws Exception {
+    Path file = directory.resolve("pictures.xlsx");
+    long left = MAX_BYTES - 2 * MIB - Files.size(source);
+    byte[] noise = new byte[MIB];
+    Random random = new Random(7);
+    try (var input = new ZipInputStream(Files.newInputStream(source));
+        var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(file)))) {
+      for (ZipEntry entry = input.getNextEntry(); entry != null; entry = input.getNextEntry()) {
+        zip.putNextEntry(new ZipEntry(entry.getName()));
+        input.transferTo(zip);
+        zip.closeEntry();
+      }
+      for (int picture = 0; picture < pictures; picture++) {
+        zip.putNextEntry(new ZipEntry("xl/media/image" + picture + ".bin"));
+        for (long written = 0; written < left / pictures; written += MIB) {
+          random.nextBytes(noise);
+          zip.write(noise);
+        }
+        zip.closeEntry();
+      }
     }
     return file;
   }
@@ -417,6 +461,11 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private Void split(Cookie cookie, long id) throws Exception {
+    assertThat(splitOutcome(cookie, id)).isEqualTo("COMPLETED:");
+    return null;
+  }
+
+  private String splitOutcome(Cookie cookie, long id) throws Exception {
     mockMvc
         .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", cookie))
         .andExpect(status().isOk());
@@ -430,12 +479,17 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
               String.class,
               id);
     } while (state.startsWith("SPLITTING") && System.nanoTime() < deadline);
-    assertThat(state).isEqualTo("COMPLETED:");
-    return null;
+    return state;
+  }
+
+  private void mapIfNew(Cookie cookie, long batchId) throws Exception {
+    if ("UPLOADED".equals(batchStatus(batchId))) {
+      confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    }
   }
 
   private void preview(Cookie cookie, long batchId) throws Exception {
-    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    mapIfNew(cookie, batchId);
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
         .andExpect(status().isOk());
@@ -465,13 +519,18 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 운영_회원_서버와_같은_힙에서_한도_크기의_CSV와_XLSX를_나눈다() throws Exception {
     long heap = Runtime.getRuntime().maxMemory();
-    assertThat(heap).isLessThanOrEqualTo(640L * MIB);
+    assertThat(heap).isLessThanOrEqualTo(1024L * MIB);
+    for (int held = 0; held < BALLAST_MB * 64; held++) {
+      ballast.add(new byte[MIB / 64 - 16]);
+    }
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     PerfReport.section("큰 파일 가져오기 힙");
     PerfReport.line(
-        "- 최대 힙 %dMB, 프로세서 %d개.".formatted(heap / MIB, Runtime.getRuntime().availableProcessors()));
+        "- 최대 힙 %dMB, 프로세서 %d개, 파일 %dMB, 다른 일이 계속 쓰는 것으로 잡아 둔 양 %dMB."
+            .formatted(
+                heap / MIB, Runtime.getRuntime().availableProcessors(), SIZE_MB, BALLAST_MB));
     Path csv = csv();
-    Path xlsx = workbook(300_000, 480_000, 40);
+    Path xlsx = workbook("large.xlsx", 300_000, 480_000, 40);
     assertThat(Files.size(csv)).isBetween(MAX_BYTES - 1024, MAX_BYTES);
     assertThat(Files.size(xlsx)).isLessThanOrEqualTo(MAX_BYTES);
     PerfReport.line("- CSV %,d바이트, XLSX %,d바이트.".formatted(Files.size(csv), Files.size(xlsx)));
@@ -480,8 +539,8 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         "| 작업 | 시간(ms) | 시작 전 MB | 최고 MB | 수거 뒤 최고 MB | 수거 횟수 | 수거 시간(ms) | 가장 긴 멈춤(ms) |");
     PerfReport.line("|---|---|---|---|---|---|---|---|");
 
-    long csvUpload = measured("CSV 50MB 올리기", () -> send(cookie, csv));
-    measured("CSV 50MB 나누기", () -> split(cookie, csvUpload));
+    long csvUpload = measured("CSV 올리기", () -> send(cookie, csv));
+    measured("CSV 나누기", () -> split(cookie, csvUpload));
     long xlsxUpload = measured("XLSX 올리기", () -> send(cookie, xlsx));
     measured("XLSX 나누기", () -> split(cookie, xlsxUpload));
     List<Long> pieces = files(csvUpload);
@@ -499,7 +558,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     together("XLSX 나누기와 미리보기 2건을 함께", false, xlsx, cookie, pieces, workbookPieces, previews);
     Cookie third = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long liveCsv = send(third, csv);
-    measured("CSV 50MB 나누기, 실제로 쓰는 양", true, () -> split(third, liveCsv));
+    measured("CSV 나누기, 실제로 쓰는 양", true, () -> split(third, liveCsv));
     long liveXlsx = send(third, xlsx);
     measured("XLSX 나누기, 실제로 쓰는 양", true, () -> split(third, liveXlsx));
     together(
@@ -510,6 +569,30 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         files(liveCsv),
         files(liveXlsx),
         previews);
+    measured(
+        "사무소 %d곳이 CSV를 동시에 올리기".formatted(SENDERS),
+        () ->
+            all(
+                IntStream.range(0, SENDERS)
+                    .<Callable<Void>>mapToObj(
+                        sender -> {
+                          Cookie cookieOfSender = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+                          return () -> {
+                            send(cookieOfSender, csv);
+                            return null;
+                          };
+                        })
+                    .toList()));
+    if (SIZE_MB > 50) {
+      Cookie album = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+      Path pictures = workbookWithPictures(workbook("small.xlsx", 50_000, 50_000, 40), 2);
+      long uploadId = send(album, pictures);
+      String outcome = measured("사진이 든 XLSX 나누기", () -> splitOutcome(album, uploadId));
+      PerfReport.line("");
+      PerfReport.line("- 사진이 든 XLSX %,d바이트의 결과 %s.".formatted(Files.size(pictures), outcome));
+      PerfReport.line("");
+      assertThat(outcome).isEqualTo(SIZE_MB > 128 ? "FAILED:XLSX_TOO_LARGE" : "COMPLETED:");
+    }
     Cookie busy = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long busyCsv = send(busy, csv);
     split(busy, busyCsv);
@@ -517,6 +600,15 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     split(busy, busyXlsx);
     List<Long> executed = files(busyCsv);
     List<Long> running = executed.subList(20, 22);
+    long alone = executed.get(23);
+    confirmMapping(busy, alone, CUSTOMER_MAPPING);
+    measured(
+        "가져오기 실행 1건",
+        () -> {
+          executeBatch(busy, alone);
+          finish(List.of(alone));
+          return null;
+        });
     for (long batchId : running) {
       confirmMapping(busy, batchId, CUSTOMER_MAPPING);
       executeBatch(busy, batchId);
@@ -534,6 +626,12 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         "- 나누기가 끝난 때 실행 상태 %s, %s."
             .formatted(batchStatus(running.get(0)), batchStatus(running.get(1))));
     finish(running);
+    twoOfficesAtOnce(
+        csv, xlsx, busy, executed.subList(24, 26), executed, files(busyXlsx), previews);
+    if (FULL) {
+      runWholeSession(busy, busyCsv);
+    }
+    assertThat(ballast).hasSize(BALLAST_MB * 64);
     PerfReport.line("");
     PerfReport.line(
         "- 함께 잰 동안 끝난 미리보기 %d건, 만든 파일 CSV %d개, XLSX %d개."
@@ -544,6 +642,101 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                 "SELECT count(*) FROM import_upload WHERE created_rows <> total_rows",
                 Integer.class))
         .isZero();
+  }
+
+  private void twoOfficesAtOnce(
+      Path csv,
+      Path xlsx,
+      Cookie busy,
+      List<Long> running,
+      List<Long> pieces,
+      List<Long> workbookPieces,
+      AtomicLong previews)
+      throws Exception {
+    Cookie first = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    Cookie second = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (long batchId : running) {
+      confirmMapping(busy, batchId, CUSTOMER_MAPPING);
+      executeBatch(busy, batchId);
+    }
+    AtomicInteger left = new AtomicInteger(2);
+    AtomicBoolean working = new AtomicBoolean(true);
+    String name = "두 사무소가 CSV와 XLSX를 동시에 올려 나누고, 미리보기 2건, 가져오기 실행 2건을 함께";
+    latency(
+        name,
+        busy,
+        () ->
+            measured(
+                name,
+                () ->
+                    all(
+                        List.of(
+                            () -> sendAndSplit(first, csv, left, working),
+                            () -> sendAndSplit(second, xlsx, left, working),
+                            () -> previewWhile(busy, pieces.subList(1, 19), working, previews),
+                            () -> previewWhile(busy, workbookPieces, working, previews)))));
+    finish(running);
+  }
+
+  private Void sendAndSplit(Cookie cookie, Path file, AtomicInteger left, AtomicBoolean working)
+      throws Exception {
+    try {
+      return split(cookie, send(cookie, file));
+    } finally {
+      if (left.decrementAndGet() == 0) {
+        working.set(false);
+      }
+    }
+  }
+
+  private void runWholeSession(Cookie cookie, long uploadId) throws Exception {
+    long sessionId =
+        jdbcTemplate.queryForObject(
+            "SELECT session_id FROM import_upload WHERE id = ?", Long.class, uploadId);
+    List<Long> rest =
+        files(uploadId).stream().filter(id -> !"COMPLETED".equals(batchStatus(id))).toList();
+    for (long batchId : rest) {
+      mapIfNew(cookie, batchId);
+    }
+    String chosen = sessionFiles(rest.stream().mapToLong(Long::longValue).toArray());
+    String name = "묶음의 남은 파일 %d개를 끝까지 실행".formatted(rest.size());
+    latency(
+        name,
+        cookie,
+        () ->
+            measured(
+                name,
+                () -> {
+                  mockMvc
+                      .perform(
+                          jsonPostAs(
+                              "/api/import-sessions/" + sessionId + "/execute", chosen, cookie))
+                      .andExpect(status().isOk());
+                  long deadline = System.nanoTime() + Duration.ofMinutes(60).toNanos();
+                  String state;
+                  do {
+                    Thread.sleep(1_000);
+                    state =
+                        jdbcTemplate.queryForObject(
+                            "SELECT status FROM import_session WHERE id = ?",
+                            String.class,
+                            sessionId);
+                  } while ("RUNNING".equals(state) && System.nanoTime() < deadline);
+                  PerfReport.line("");
+                  PerfReport.line("- 묶음 상태 %s.".formatted(state));
+                  PerfReport.line("");
+                  return null;
+                }));
+    assertThat(files(uploadId)).allMatch(id -> "COMPLETED".equals(batchStatus(id)));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_record_link l JOIN import_batch b ON b.id = l.batch_id"
+                    + " WHERE b.session_id = ?",
+                Long.class,
+                sessionId))
+        .isEqualTo(
+            jdbcTemplate.queryForObject(
+                "SELECT created_rows FROM import_upload WHERE id = ?", Long.class, uploadId));
   }
 
   @AfterEach

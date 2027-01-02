@@ -52,24 +52,9 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
+            com.sairo.be.domain.migration.*
+            com.sairo.be.domain.property.controller.UploadCleanup*
             com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
             com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
@@ -113,3 +98,47 @@ jobs:
         if: failure()
         continue-on-error: true
         run: python3 -B .github/scripts/failed_test_errors.py
+
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include:
+          - { heap: 640m, size: 50, ballast: 0, full: 1 }
+          - { heap: 640m, size: 50, ballast: 100, full: 0 }
+          - { heap: 640m, size: 50, ballast: 200, full: 0 }
+          - { heap: 640m, size: 100, ballast: 100, full: 0 }
+          - { heap: 640m, size: 200, ballast: 100, full: 0 }
+          - { heap: 1024m, size: 50, ballast: 200, full: 0 }
+          - { heap: 1024m, size: 100, ballast: 200, full: 0 }
+          - { heap: 1024m, size: 200, ballast: 200, full: 0 }
+          - { heap: 1024m, size: 200, ballast: 400, full: 0 }
+    name: measure (${{ matrix.heap }}, ${{ matrix.size }}MB, held ${{ matrix.ballast }}MB)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+
+      - name: Measure large imports with the member server heap
+        env:
+          PERF_LARGE_IMPORT: "true"
+          PERF_LARGE_IMPORT_MB: ${{ matrix.size }}
+          PERF_LARGE_IMPORT_BALLAST_MB: ${{ matrix.ballast }}
+          PERF_LARGE_IMPORT_FULL: ${{ matrix.full }}
+          PERF_MAX_HEAP: ${{ matrix.heap }}
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError
+          PERF_RESULT_DIR: build/perf-results-large-import
+        run: |
+          set -euo pipefail
+          trap 'cat build/perf-results-large-import/summary.md || true' EXIT
+          nproc; free -m
+          bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*LargeImportHeapIntegrationTest' --no-daemon
