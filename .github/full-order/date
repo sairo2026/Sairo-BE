@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+for word in "$@"; do case "$word" in -d*|--date*) exec /usr/bin/date "$@" ;; esac; done
+exec /usr/bin/date -d "@$(( $(/usr/bin/date +%s) + $(cat "$WORK/offset") ))" "$@"
