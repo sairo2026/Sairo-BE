@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.commons.compress.archivers.zip.Zip64Mode;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
@@ -28,6 +29,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -146,7 +148,7 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
         .toList();
   }
 
-  protected static byte[] oneSheetForm(String form, boolean inline) throws IOException {
+  protected static byte[] oneSheetForm(String form, Zip64Mode inline) throws IOException {
     String sheet = form.startsWith("매물") ? "매물" : "고객";
     List<List<Object>> rows =
         cells(
@@ -155,8 +157,8 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
               case "고객7" -> CORPORATION_CSV;
               default -> PROPERTY_CSV;
             });
-    return inline
-        ? inlineForm(sheet, rows)
+    return inline != null
+        ? inlineForm(sheet, rows, inline)
         : splitForm(form.equals("고객7") ? "standard" : "simple", sheet, rows);
   }
 
@@ -172,8 +174,10 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
     }
   }
 
-  private static byte[] inlineForm(String sheet, List<List<Object>> rows) throws IOException {
+  private static byte[] inlineForm(String sheet, List<List<Object>> rows, Zip64Mode mode)
+      throws IOException {
     try (var book = new SXSSFWorkbook()) {
+      book.setZip64Mode(mode);
       var target = book.createSheet(sheet);
       int index = 0;
       for (List<Object> values : rows) {
@@ -359,8 +363,23 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
   void 고객과_매물을_나눈_양식은_열이_저절로_연결되고_그대로_들어간다(String form, boolean inline) throws Exception {
     Cookie cookie = owner();
     long batch =
-        imported(cookie, "나눈 양식.xlsx", oneSheetForm(form, inline), type(form), columns(form));
+        imported(
+            cookie,
+            "나눈 양식.xlsx",
+            oneSheetForm(form, inline ? Zip64Mode.Never : null),
+            type(form),
+            columns(form));
     assertFormSaved(cookie, batch, form);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"고객6", "고객7", "매물16"})
+  void 이어_쓰기로_압축한_엑셀은_작은_파일로_올리면_형식_오류로_거절된다(String form) throws Exception {
+    assertError(
+        mockMvc.perform(
+            uploadRequest(owner(), "자료.xlsx", oneSheetForm(form, Zip64Mode.Always), type(form))),
+        ErrorCode.UNSUPPORTED_FILE_TYPE);
+    assertThat(count("import_batch")).isZero();
   }
 
   private String chosenSheet(
