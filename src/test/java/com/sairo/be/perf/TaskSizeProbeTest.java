@@ -36,6 +36,7 @@ import org.springframework.session.SessionRepository;
 class TaskSizeProbeTest {
 
   private static final boolean SLICE = !"s".equals(System.getenv("PERF_TASK_VARIANT"));
+  private static final boolean SWITCHED_OFF = "o".equals(System.getenv("PERF_TASK_VARIANT"));
   private static final Pattern TASK_ID = Pattern.compile("\"taskId\":(\\d+)");
   private static final Pattern TOTAL = Pattern.compile("\"totalElements\":(\\d+)");
   private static final Pattern CURSOR = Pattern.compile("\"nextCursor\":\"([^\"]+)\"");
@@ -139,7 +140,7 @@ class TaskSizeProbeTest {
         }
       }
     }
-    for (Office office : offices) {
+    for (Office office : SWITCHED_OFF ? offices.subList(7, 8) : offices) {
       for (var viewer : viewers(office).entrySet()) {
         for (Call call : calls(office, viewer.getKey())) {
           measure(office, viewer.getKey(), viewer.getValue(), call);
