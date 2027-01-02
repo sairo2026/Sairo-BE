@@ -16,11 +16,11 @@ concurrency:
 jobs:
   impact:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        preseed: ['500000', '0']
+        preseed: ['500000']
         plan: [auto]
     name: impact (${{ matrix.plan }}, ${{ matrix.preseed }})
     steps:

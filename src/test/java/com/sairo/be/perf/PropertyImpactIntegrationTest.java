@@ -51,8 +51,11 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 매물을_가져오는_동안_다른_사무소의_조회와_저장이_얼마나_느려지는지_잰다() throws Exception {
     print(
-        "계획 방식 %s, 미리 쌓은 매물 %d"
-            .formatted(jdbcTemplate.queryForObject("SHOW plan_cache_mode", String.class), PRESEED));
+        "계획 방식 %s, 미리 쌓은 매물 %d, 공유 버퍼 %s"
+            .formatted(
+                jdbcTemplate.queryForObject("SHOW plan_cache_mode", String.class),
+                PRESEED,
+                jdbcTemplate.queryForObject("SHOW shared_buffers", String.class)));
     TestData.Staff neighbour = newStaff(OfficeMembershipRole.OWNER);
     other = cookieOf(neighbour);
     otherManager = neighbour.membership().getId();
@@ -65,16 +68,28 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     confirmMapping(other, batch, CUSTOMER_MAPPING);
     executeBatch(other, batch);
     Cookie first = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    print("첫 1만 줄 %d ms".formatted(importFile(first, 0, ROWS)));
+    long empty = importFile(first, 0, ROWS);
+    print("첫 1만 줄 %d ms".formatted(empty));
     if (PRESEED > 0) {
       preseed();
     }
     assertThat(probe("예열", () -> Thread.sleep(10_000))).isZero();
     assertThat(probe("쉬는 동안", () -> Thread.sleep(60_000))).isZero();
+    long[] alone = new long[1];
     for (int importers : new int[] {1, 2, 4}) {
-      probe("매물 가져오기 " + importers + "개", () -> importTogether(importers));
+      probe(
+          "매물 가져오기 " + importers + "개",
+          () -> {
+            long slowest = importTogether(importers);
+            if (importers == 1) {
+              alone[0] = slowest;
+            }
+          });
     }
     probe("끝난 뒤", () -> Thread.sleep(30_000));
+    if (PRESEED > 0) {
+      assertThat(alone[0]).isGreaterThanOrEqualTo(3 * empty);
+    }
   }
 
   private void preseed() {
@@ -89,9 +104,10 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
         columns.stream()
             .map(
                 name ->
-                    List.of("name", "address").contains(name)
-                        ? "left(p." + name + " || ' ' || g, 90)"
-                        : "p." + name)
+                    switch (name) {
+                      case "office_id", "managing_membership_id" -> "CAST(? AS bigint)";
+                      default -> "p." + name;
+                    })
             .collect(Collectors.joining(", "));
     long started = System.nanoTime();
     List<Map<String, Object>> indexes =
@@ -107,16 +123,20 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     Long last = jdbcTemplate.queryForObject("SELECT max(id) FROM property", Long.class);
     indexes.forEach(index -> jdbcTemplate.execute("DROP INDEX " + index.get("name")));
     int copied = 0;
+    boolean officeFirst = names.indexOf("office_id") < names.indexOf("managing_membership_id");
     for (int g = 1; g <= PRESEED / ROWS; g++) {
+      TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+      long newOffice = owner.office().getId();
+      long manager = owner.membership().getId();
       copied +=
           jdbcTemplate.update(
               "INSERT INTO property ("
                   + names
                   + ") SELECT "
                   + values
-                  + " FROM property p CROSS JOIN (SELECT CAST(? AS integer) AS g) n"
-                  + " WHERE p.name LIKE '합성매물%' AND p.office_id = ? AND p.id <= ?",
-              g,
+                  + " FROM property p WHERE p.name LIKE '합성매물%' AND p.office_id = ? AND p.id <= ?",
+              officeFirst ? newOffice : manager,
+              officeFirst ? manager : newOffice,
               office,
               last);
     }
@@ -130,7 +150,7 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     print("매물 %d건 미리 쌓기 %d초".formatted(copied, (System.nanoTime() - started) / 1_000_000_000));
   }
 
-  private void importTogether(int importers) throws Exception {
+  private long importTogether(int importers) throws Exception {
     List<Cookie> owners = new ArrayList<>();
     for (int i = 0; i < importers; i++) {
       owners.add(cookieOf(newStaff(OfficeMembershipRole.OWNER)));
@@ -150,9 +170,12 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
                           },
                           pool))
               .toList();
+      long slowest = 0;
       for (CompletableFuture<Long> file : running) {
+        slowest = Math.max(slowest, file.join());
         print("  1만 줄 %d ms".formatted(file.join()));
       }
+      return slowest;
     }
   }
 
@@ -186,6 +209,9 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
       user.start();
       users.add(user);
     }
+    long[] index = detailIndex();
+    long blocks = blocksRead();
+    String disk = diskRead();
     long dbCpu = databaseCpu();
     long appCpu = applicationCpu();
     long started = System.nanoTime();
@@ -202,6 +228,16 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     }
     print(
         "== %s: %.0f초, DB CPU %.2f개 사용(한도 2개), 서버 CPU %.2f개 사용".formatted(phase, seconds, db, app));
+    Thread.sleep(2_000);
+    long[] indexAfter = detailIndex();
+    print(
+        "  상세 주소 글자 색인 %d회 %d항목, 공유 버퍼 밖에서 읽은 양 %d MB, 디스크 %s -> %s"
+            .formatted(
+                indexAfter[0] - index[0],
+                indexAfter[1] - index[1],
+                (blocksRead() - blocks) * 8 / 1024,
+                disk,
+                diskRead()));
     Map<String, List<Probe>> byName =
         samples.stream()
             .collect(Collectors.groupingBy(Probe::name, TreeMap::new, Collectors.toList()));
@@ -263,6 +299,28 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
             : response.getStatus() == 200
                 && response.getContentAsString(StandardCharsets.UTF_8).contains("\"items\":[{");
     samples.add(new Probe(name, millis, !answered));
+  }
+
+  private long[] detailIndex() {
+    return jdbcTemplate.queryForObject(
+        "SELECT idx_scan, idx_tup_read FROM pg_stat_user_indexes"
+            + " WHERE indexrelname = 'ix_property_address_detail_key_trgm'",
+        (rs, row) -> new long[] {rs.getLong(1), rs.getLong(2)});
+  }
+
+  private long blocksRead() {
+    return jdbcTemplate.queryForObject(
+        "SELECT blks_read FROM pg_stat_database WHERE datname = current_database()", Long.class);
+  }
+
+  private String diskRead() throws Exception {
+    return postgres
+        .execInContainer("cat", "/sys/fs/cgroup/io.stat")
+        .getStdout()
+        .lines()
+        .flatMap(line -> java.util.Arrays.stream(line.split(" ")))
+        .filter(part -> part.startsWith("rbytes") || part.startsWith("rios"))
+        .collect(Collectors.joining(" ", "[", "]"));
   }
 
   private long databaseCpu() throws Exception {
