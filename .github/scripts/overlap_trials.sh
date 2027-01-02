@@ -224,7 +224,9 @@ base_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$BASE_SHA:src/main")" || exi
 head_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$HEAD_SHA:src/main")" || exit 1
 PRODUCT_SHA=6b1874d709e0b98b48f36f21bfaef8125a47dc3c
 git fetch --no-tags --depth=1 origin "$PRODUCT_SHA" || exit 1
-git -C "$HEAD_DIR" diff --exit-code "$PRODUCT_SHA" -- . ':(exclude).github/scripts/overlap_trials.sh' || exit 1
+git -C "$HEAD_DIR" diff --exit-code "$PRODUCT_SHA" -- . ':(exclude).github/scripts/overlap_trials.sh' \
+  ':(exclude)src/test/java/com/sairo/be/perf/ScalePerformanceTest.java' || exit 1
+printf '배포 설정을 그대로 쓴 참고 측정이다. 정식 판정에 넣지 않는다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
 printf '후보 소스 %s, src/main %s, 측정 커밋 %s\n' \
   "$PRODUCT_SHA" "$(git -C "$HEAD_DIR" rev-parse "$PRODUCT_SHA:src/main")" "$HEAD_SHA" \
   | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
@@ -631,7 +633,10 @@ SQL
   unset PERF_MAX_HEAP PERF_PRODUCTION_RUNTIME
   if [[ "$variant" =~ ^[st]$ ]]; then
     SPRING_DATASOURCE_URL+="&sslmode=require"
-    export PERF_MAX_HEAP=640m PERF_PRODUCTION_RUNTIME=true
+    export PERF_MAX_HEAP=640m PERF_EXPECTED_HEAP_MB=640 PERF_PRODUCTION_RUNTIME=true
+    if [[ "$variant" == t ]]; then
+      export PERF_MAX_HEAP=1024m PERF_EXPECTED_HEAP_MB=1024
+    fi
   fi
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
@@ -650,9 +655,20 @@ SQL
   if [[ "$variant" =~ ^[st]$ ]]; then
     prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}'
   fi
+  if [[ "$variant" =~ ^[st]$ ]]; then
+    migration='"preview-slots":1'
+    if [[ "$variant" == t ]]; then
+      migration+=',"sessions-enabled":true'
+      prefix_budget+=',"import":{"large-upload-enabled":true}'
+    fi
+    prefix_budget+=",\"migration\":{$migration}"
+  fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
   export PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError"
+  if [[ "$variant" == t ]]; then
+    PERF_JVM_ARGS+=" -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000"
+  fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
     export PERF_JVM_ARGS+=" -XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"

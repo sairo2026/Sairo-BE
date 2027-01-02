@@ -229,8 +229,11 @@ class ScalePerformanceTest {
         context
             .getEnvironment()
             .getProperty("sairo.privacy.subprocessing-consent.launch-guard", Boolean.class, false);
+    int previewSlots =
+        context.getEnvironment().getProperty("sairo.migration.preview-slots", Integer.class, 0);
     String runtime =
-        "힙 %dMB, 연결 풀 %d개, 가져오기 실행 %s, DB TLS %s, 동의 보호 %s, CPU %d개, GC %s"
+        ("힙 %dMB, 연결 풀 %d개, 가져오기 실행 %s, DB TLS %s, 동의 보호 %s, CPU %d개, GC %s,"
+                + " 미리보기 자리 %d, 나눠 올리기 %s, JVM %s")
             .formatted(
                 heapMb,
                 pool,
@@ -240,11 +243,21 @@ class ScalePerformanceTest {
                 Runtime.getRuntime().availableProcessors(),
                 ManagementFactory.getGarbageCollectorMXBeans().stream()
                     .map(GarbageCollectorMXBean::getName)
+                    .toList(),
+                previewSlots,
+                context.getEnvironment().getProperty("sairo.import.large-upload-enabled", "false"),
+                ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
+                    .filter(argument -> argument.startsWith("-X"))
                     .toList());
     PerfReport.line("- 실행 조건: " + runtime);
     PerfReport.write("runtime.txt", runtime + "\n");
     if (Boolean.parseBoolean(env("PERF_PRODUCTION_RUNTIME", "false"))
-        && !(heapMb == 640 && pool == 10 && async && tls && guarded)) {
+        && !(heapMb == intEnv("PERF_EXPECTED_HEAP_MB", 640)
+            && previewSlots == 1
+            && pool == 10
+            && async
+            && tls
+            && guarded)) {
       throw new IllegalStateException("운영과 같은 실행 조건이 아닙니다: " + runtime);
     }
   }
