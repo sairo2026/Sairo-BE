@@ -1,0 +1,27 @@
+name: Large import offices
+on:
+  push:
+    branches: ["tools-0104/large-offices"]
+permissions:
+  contents: read
+jobs:
+  read:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: 132, source: c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22 }
+          - { version: 142, source: 4b053317ba104830b46d8e101f9ad20a5d9555dc }
+          - { version: 169, source: 4b053317ba104830b46d8e101f9ad20a5d9555dc }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.source }}
+          path: source
+          persist-credentials: false
+      - run: bash .github/large-offices/check.sh ${{ matrix.version }} "$PWD/source/src/main/resources/db/migration" "$RUNNER_TEMP/out"
