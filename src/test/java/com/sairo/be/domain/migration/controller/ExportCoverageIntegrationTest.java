@@ -155,6 +155,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "office_membership_status_history",
           "office_owner_transfer",
           "office_subprocessing_consent_event",
+          "open_task",
           "ops_approval_request",
           "ops_raw_access_grant",
           "privacy_request",
@@ -171,6 +172,8 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "terms_agreement",
           "view_preference",
           "work_assignment_event",
+          "work_delegation",
+          "work_delegation_item",
           // 대표가 별도 이력 API로 조회하는 업무 절차 정보다. 고객·매물 원자료는 기존 반환 범위에 남는다.
           "work_edit_event",
           "work_share");

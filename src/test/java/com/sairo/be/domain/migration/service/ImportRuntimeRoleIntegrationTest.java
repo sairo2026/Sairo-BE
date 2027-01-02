@@ -153,7 +153,18 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
     for (String name :
         List.of(
-            "139", "140", "141", "142", "143-index", "143", "144", "145", "151", "154", "161")) {
+            "139",
+            "140",
+            "141",
+            "142",
+            "143-index",
+            "143",
+            "144",
+            "145",
+            "151",
+            "154",
+            "161",
+            "189")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -162,6 +173,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(verified(DEPLOYED.resolve("verify-v142.sql"))).isFalse();
     admin("GRANT UPDATE (membership_id) ON public.recent_record TO " + MEMBER);
     assertThat(verified(DEPLOYED.resolve("verify-v151.sql"))).isFalse();
+    admin("GRANT UPDATE (office_id) ON public.open_task TO " + MEMBER);
+    assertThat(verified(DEPLOYED.resolve("verify-v189.sql"))).isFalse();
   }
 
   @Test

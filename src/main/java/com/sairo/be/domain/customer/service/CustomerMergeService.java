@@ -18,8 +18,12 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -49,6 +53,9 @@ public class CustomerMergeService {
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
   private final GuestEmailSendLock sendLock;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final WorkHandoffSwitch handoff;
+  private final Clock clock;
 
   public CustomerMergeService(
       CustomerRepository customerRepository,
@@ -57,7 +64,10 @@ public class CustomerMergeService {
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
       CustomerGuard guard,
-      GuestEmailSendLock sendLock) {
+      GuestEmailSendLock sendLock,
+      WorkAssignmentEvents assignmentEvents,
+      WorkHandoffSwitch handoff,
+      Clock clock) {
     this.customerRepository = customerRepository;
     this.mergeLogRepository = mergeLogRepository;
     this.consultationRepository = consultationRepository;
@@ -65,6 +75,9 @@ public class CustomerMergeService {
     this.readRepository = readRepository;
     this.guard = guard;
     this.sendLock = sendLock;
+    this.assignmentEvents = assignmentEvents;
+    this.handoff = handoff;
+    this.clock = clock;
   }
 
   @Transactional
@@ -112,7 +125,19 @@ public class CustomerMergeService {
         || readRepository.hasScheduleOverlap(mergedSet, primarySet)) {
       throw new BusinessException(ErrorCode.SCHEDULE_CONFLICT);
     }
+    Long previousManager = primary.getManagingMembershipId();
     adopt(primary, merged, merging);
+    if (handoff.enabled() && !Objects.equals(previousManager, primary.getManagingMembershipId())) {
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "CUSTOMER",
+          primaryId,
+          "ASSIGN",
+          previousManager,
+          primary.getManagingMembershipId(),
+          principal.membershipId(),
+          clock.instant());
+    }
     primary.touch();
     merged.touch();
     customerRepository.saveAndFlush(merged);

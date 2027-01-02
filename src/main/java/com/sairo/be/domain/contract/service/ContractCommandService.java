@@ -25,6 +25,8 @@ import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
@@ -43,14 +45,20 @@ public class ContractCommandService {
   private final OfficeConsentRestriction consentRestriction;
 
   private final IdempotentRequests idempotentRequests;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final WorkHandoffSwitch handoff;
 
   public ContractCommandService(
       ContractRepository contracts,
       ContractPartyRepository parties,
       ContractSupport support,
       OfficeConsentRestriction consentRestriction,
-      IdempotentRequests idempotentRequests) {
+      IdempotentRequests idempotentRequests,
+      WorkAssignmentEvents assignmentEvents,
+      WorkHandoffSwitch handoff) {
     this.idempotentRequests = idempotentRequests;
+    this.assignmentEvents = assignmentEvents;
+    this.handoff = handoff;
     this.contracts = contracts;
     this.parties = parties;
     this.support = support;
@@ -133,6 +141,18 @@ public class ContractCommandService {
           principal.officeId(), contractId, PartySide.BUYER_TENANT, parsed.buyers(), now);
     }
     contracts.updateValues(contractId, parsed.values(), null, now);
+    if (handoff.enabled()
+        && !parsed.values().managingMembershipId().equals(row.values().managingMembershipId())) {
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "CONTRACT",
+          contractId,
+          "ASSIGN",
+          row.values().managingMembershipId(),
+          parsed.values().managingMembershipId(),
+          principal.membershipId(),
+          now);
+    }
     contracts.refreshPartySnapshot(contractId);
     return state(reload(principal, contractId));
   }

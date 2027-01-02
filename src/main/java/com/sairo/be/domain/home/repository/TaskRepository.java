@@ -94,6 +94,8 @@ public class TaskRepository {
       Long originMembershipId,
       Instant createdAt) {}
 
+  public record OpenState(Long openedByMembershipId, Long claimedByMembershipId) {}
+
   public record ListFilter(
       Long officeId,
       Long assigneeMembershipId,
@@ -438,6 +440,31 @@ public class TaskRepository {
                     rs.getString("customer_name"),
                     rs.getString("property_name")))
         .list();
+  }
+
+  public Map<Long, OpenState> openStates(Long officeId, Collection<Long> taskIds) {
+    Map<Long, OpenState> found = new HashMap<>();
+    if (taskIds.isEmpty()) {
+      return found;
+    }
+    jdbcClient
+        .sql(
+            "SELECT o.task_id, o.opened_by_membership_id, o.claimed_by_membership_id FROM open_task"
+                + " o JOIN task t ON t.id = o.task_id AND t.office_id = o.office_id WHERE"
+                + " o.office_id = :office AND o.task_id IN (:ids) AND (t.status = 'TODO' OR"
+                + " o.claimed_by_membership_id IS NOT NULL) AND "
+                + WorkAssignmentEvents.OPEN_TASK_CURRENT)
+        .param("office", officeId)
+        .param("ids", taskIds)
+        .query(
+            (rs, rowNum) ->
+                found.put(
+                    rs.getLong("task_id"),
+                    new OpenState(
+                        rs.getLong("opened_by_membership_id"),
+                        rs.getObject("claimed_by_membership_id", Long.class))))
+        .list();
+    return found;
   }
 
   public Map<Long, TaskAttribution> attributions(Long officeId, Collection<Long> taskIds) {

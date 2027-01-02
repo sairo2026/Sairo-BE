@@ -21,7 +21,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
 
   private static final List<String> ADDED =
-      List.of("recent_record", "view_preference", "contract_notice_timing");
+      List.of(
+          "open_task",
+          "work_delegation_item",
+          "work_delegation",
+          "recent_record",
+          "view_preference",
+          "contract_notice_timing");
 
   @Autowired private OfficeDataPurger purger;
   @Autowired private PlatformTransactionManager transactions;
@@ -38,6 +44,43 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
     long member = owner.membership().getId();
     long agent = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
     long customer = visit.base().customer();
+    long task =
+        id(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date) VALUES (?,"
+                + " '올린 업무', ?, current_date) RETURNING id",
+            office,
+            member);
+    jdbcTemplate.update(
+        "INSERT INTO open_task (task_id, office_id, opened_by_membership_id, opened_at,"
+            + " last_event_id) VALUES (?, ?, ?, now(), 0)",
+        task,
+        office,
+        member);
+    long event =
+        id(
+            "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+                + " to_membership_id, actor_membership_id, created_at) VALUES (?, 'CUSTOMER', ?,"
+                + " 'ASSIGN', ?, ?, now()) RETURNING id",
+            office,
+            customer,
+            agent,
+            member);
+    long delegation =
+        id(
+            "INSERT INTO work_delegation (office_id, from_membership_id, from_role,"
+                + " to_membership_id, return_on, total_count, remaining_count,"
+                + " created_by_membership_id, created_at) VALUES (?, ?, 'OWNER', ?, current_date +"
+                + " 5, 1, 1, ?, now()) RETURNING id",
+            office,
+            member,
+            agent,
+            member);
+    jdbcTemplate.update(
+        "INSERT INTO work_delegation_item (delegation_id, target_type, target_id, event_id)"
+            + " VALUES (?, 'CUSTOMER', ?, ?)",
+        delegation,
+        customer,
+        event);
     jdbcTemplate.update(
         "INSERT INTO recent_record (membership_id, office_id, target_type, target_id, viewed_at)"
             + " VALUES (?, ?, 'CUSTOMER', ?, now())",
@@ -71,9 +114,14 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
   private Map<String, Long> remaining() {
     Map<String, Long> counts = new LinkedHashMap<>();
     for (String table : ADDED) {
-      counts.put(table, id("SELECT count(*) FROM " + table + " WHERE office_id = ?", office));
+      String where =
+          "work_delegation_item".equals(table)
+              ? "delegation_id IN (SELECT id FROM work_delegation WHERE office_id = ?)"
+              : "office_id = ?";
+      counts.put(table, id("SELECT count(*) FROM " + table + " WHERE " + where, office));
     }
-    for (String table : List.of("work_share", "customer", "property")) {
+    for (String table :
+        List.of("work_share", "work_assignment_event", "customer", "property", "task")) {
       counts.put(table, id("SELECT count(*) FROM " + table + " WHERE office_id = ?", office));
     }
     return counts;

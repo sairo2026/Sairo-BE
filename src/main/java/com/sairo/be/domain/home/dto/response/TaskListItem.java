@@ -56,4 +56,16 @@ public record TaskListItem(
     @Schema(
             allowableValues = {"HIGH", "NORMAL", "LOW"},
             description = "업무의 중요도. 정하지 않았으면 NORMAL")
-        String importance) {}
+        String importance,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "여럿에게 올린 업무의 상태. 올리지 않은 업무에는 없다")
+        OpenTask openTask) {
+
+  @Schema(name = "TaskOpenState")
+  public record OpenTask(
+      @Schema(allowableValues = {"WAITING", "CLAIMED"}) String state,
+      Long openedByMembershipId,
+      String openedByName,
+      @Schema(nullable = true) Long claimedByMembershipId,
+      @Schema(nullable = true) String claimedByName) {}
+}

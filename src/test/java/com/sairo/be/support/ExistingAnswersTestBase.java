@@ -69,10 +69,12 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           "route GET /api/calendar/items",
           "route GET /api/customers/{customerId}/timeline",
           "route GET /api/home/overview",
+          "route GET /api/tasks/open",
           "route GET /api/tasks/{taskId}",
           "route GET /api/view-preferences",
           "route GET /api/view-preferences/{key}",
           "route GET /api/work/features",
+          "route GET /api/work/history",
           "route POST /api/customers/filter",
           "route POST /api/tasks/slice");
   private static final long NONE = 999_999_999L;
@@ -202,7 +204,8 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   @TestBean protected Clock clock;
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping mappings;
 
   protected TestData.Staff owner;
   protected TestData.Staff mine;

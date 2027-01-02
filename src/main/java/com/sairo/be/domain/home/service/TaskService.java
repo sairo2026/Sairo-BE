@@ -14,6 +14,7 @@ import com.sairo.be.domain.home.repository.TaskRepository;
 import com.sairo.be.domain.home.repository.TaskRepository.DuePosition;
 import com.sairo.be.domain.home.repository.TaskRepository.DueRange;
 import com.sairo.be.domain.home.repository.TaskRepository.ListFilter;
+import com.sairo.be.domain.home.repository.TaskRepository.OpenState;
 import com.sairo.be.domain.home.repository.TaskRepository.SliceOrder;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskAttribution;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskListRow;
@@ -38,6 +39,7 @@ import com.sairo.be.global.support.StatusFilter;
 import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -99,6 +101,7 @@ public class TaskService {
   private final WorkAssignmentEvents assignmentEvents;
   private final MemberDisplayNames displayNames;
   private final TaskKinds taskKinds;
+  private final WorkHandoffSwitch handoff;
   private final Clock clock;
 
   public TaskService(
@@ -109,6 +112,7 @@ public class TaskService {
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
       TaskKinds taskKinds,
+      WorkHandoffSwitch handoff,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -117,6 +121,7 @@ public class TaskService {
     this.assignmentEvents = assignmentEvents;
     this.displayNames = displayNames;
     this.taskKinds = taskKinds;
+    this.handoff = handoff;
     this.clock = clock;
   }
 
@@ -358,9 +363,13 @@ public class TaskService {
 
   private List<TaskListItem> items(StaffPrincipal principal, List<TaskListRow> rows) {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
+    List<Long> taskIds = rows.stream().map(row -> row.task().id()).toList();
     Map<Long, TaskAttribution> attributions =
-        repository.attributions(
-            principal.officeId(), rows.stream().map(row -> row.task().id()).toList());
+        repository.attributions(principal.officeId(), taskIds);
+    Map<Long, OpenState> openStates =
+        handoff.enabled() && !deputy
+            ? repository.openStates(principal.officeId(), taskIds)
+            : Map.of();
     Set<Long> memberIds = new HashSet<>();
     attributions
         .values()
@@ -369,9 +378,23 @@ public class TaskService {
               memberIds.add(found.actorMembershipId());
               memberIds.add(found.originMembershipId());
             });
+    openStates
+        .values()
+        .forEach(
+            found -> {
+              memberIds.add(found.openedByMembershipId());
+              memberIds.add(found.claimedByMembershipId());
+            });
     Map<Long, String> names = displayNames.names(principal.officeId(), memberIds);
     return rows.stream()
-        .map(row -> listItem(row, attributions.get(row.task().id()), names, !deputy))
+        .map(
+            row ->
+                listItem(
+                    row,
+                    attributions.get(row.task().id()),
+                    openStates.get(row.task().id()),
+                    names,
+                    !deputy))
         .toList();
   }
 
@@ -682,9 +705,23 @@ public class TaskService {
     return value;
   }
 
+  private static TaskListItem.OpenTask openTask(OpenState state, Map<Long, String> names) {
+    if (state == null) {
+      return null;
+    }
+    Long claimed = state.claimedByMembershipId();
+    return new TaskListItem.OpenTask(
+        claimed == null ? "WAITING" : "CLAIMED",
+        state.openedByMembershipId(),
+        names.get(state.openedByMembershipId()),
+        claimed,
+        claimed == null ? null : names.get(claimed));
+  }
+
   private TaskListItem listItem(
       TaskListRow listRow,
       TaskAttribution attribution,
+      OpenState openState,
       Map<Long, String> names,
       boolean revealWho) {
     TaskRow row = listRow.task();
@@ -733,7 +770,8 @@ public class TaskService {
         origin,
         origin == null ? null : names.get(origin),
         taskKinds.shown(row.taskKind()),
-        TaskImportance.nameOf(row.importance()));
+        TaskImportance.nameOf(row.importance()),
+        openTask(openState, names));
   }
 
   private static String keyword(String raw) {

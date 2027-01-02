@@ -5,6 +5,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.WorkEditPolicy;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.context.annotation.Profile;
@@ -19,7 +20,8 @@ public class WorkFeatureController {
 
   private final WorkFeaturesResponse features;
 
-  public WorkFeatureController(TaskKinds taskKinds, WorkEditPolicy editPolicy) {
+  public WorkFeatureController(
+      TaskKinds taskKinds, WorkEditPolicy editPolicy, WorkHandoffSwitch handoff) {
     this.features =
         new WorkFeaturesResponse(
             false,
@@ -28,8 +30,8 @@ public class WorkFeatureController {
             true,
             true,
             true,
-            false,
-            false,
+            handoff.enabled(),
+            handoff.enabled(),
             false,
             false,
             false,
@@ -46,7 +48,7 @@ public class WorkFeatureController {
             taskKinds.siteVisitEnabled(),
             true,
             false,
-            false,
+            handoff.enabled(),
             false,
             editPolicy.assignedOnly(),
             "ALL");
