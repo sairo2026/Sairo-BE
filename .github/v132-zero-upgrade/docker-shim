@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+real=/usr/bin/docker
+if [[ "${1:-} ${2:-} ${3:-}" == "run --rm -i" && -n "${STEP_LOG:-}" ]]; then
+  input=$(basename "$(readlink /proc/self/fd/0)")
+  if [[ "$input" == *.sql ]]; then
+    started=$(date +%s.%N)
+    status=0
+    "$real" "$@" || status=$?
+    printf '%s\t%s\t%s\t%s\n' "$started" "$(date +%s.%N)" "$input" "$status" >> "$STEP_LOG"
+    exit "$status"
+  fi
+fi
+exec "$real" "$@"
