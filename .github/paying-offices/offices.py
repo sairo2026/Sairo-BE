@@ -1,6 +1,7 @@
 import http.client
 import json
 import sys
+import time
 from datetime import datetime
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -13,7 +14,10 @@ PEOPLE = {"first-owner": (201, 201), "second-owner": (202, 202), "second-staff":
 class Client:
     def __init__(self, host, user):
         self.host, self.cookies = host, SimpleCookie()
-        self.ok("GET", "/actuator/health")
+        for _ in range(60):
+            if self.send("GET", "/actuator/health")[0] == 200:
+                break
+            time.sleep(1)
         self.ok("POST", "/api/auth/login", {"email": f"paying{user}@boundary.invalid", "password": PASSWORD})
 
     def send(self, method, path, payload=None):

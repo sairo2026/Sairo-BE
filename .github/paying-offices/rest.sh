@@ -9,7 +9,11 @@ source "$here/paid.sh"
 versions=(prod first next)
 keep() {
   local version
-  for version in "${versions[@]}"; do admin postgres -c "DROP DATABASE IF EXISTS keep_$version" -c "CREATE DATABASE keep_$version TEMPLATE $version"; done
+  for version in "${versions[@]}"; do
+    admin postgres -c "DROP DATABASE IF EXISTS keep_$version" -c "ALTER DATABASE $version ALLOW_CONNECTIONS false" \
+      -c "SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity WHERE datname = '$version'" \
+      -c "CREATE DATABASE keep_$version TEMPLATE $version" -c "ALTER DATABASE $version ALLOW_CONNECTIONS true" >/dev/null
+  done
 }
 restore() {
   local version
@@ -27,7 +31,6 @@ refund_phase() {
   keep
   clock "$at"
   echo "== $label, clock $(admin postgres -c "SELECT to_char(now() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI')")"
-  begin "${versions[@]}"
   for version in "${versions[@]}"; do
     echo "-- $version"
     offices refunds "$(address "$version-member")" "$out/$label-$version.json"
@@ -38,7 +41,6 @@ refund_phase() {
       "$(admin "$version" -c "SELECT string_agg(office_id || ':' || reason_code || ':' || status || ':' || coalesce(refund_amount::text, '-'), ' ' ORDER BY id) FROM refund_request")" \
       "$(admin prod -c "SELECT string_agg(office_id || ':' || reason_code || ':' || status || ':' || coalesce(refund_amount::text, '-'), ' ' ORDER BY id) FROM refund_request")"
   done
-  finish "$label" "${versions[@]}"
   expect "$label: cancellations sent to the provider" "$(grep -c ' cancel ' "$WORK/provider/calls" || true)" 0
   restore
 }
@@ -48,7 +50,6 @@ refund_phase refunds-today "$(($(date +%s) + 60))"
 
 echo "== staff, cancellation and card in the paid month"
 clock "$(($(date +%s) + 120))"
-begin "${versions[@]}"
 deleted=$(grep -c ' delete ' "$WORK/provider/calls" || true)
 for version in "${versions[@]}"; do
   echo "-- $version"
@@ -56,7 +57,6 @@ for version in "${versions[@]}"; do
   expect "$version: members of both offices" "$(admin "$version" -c "SELECT string_agg(n::text, ' ' ORDER BY office_id) FROM (SELECT office_id, count(*) AS n FROM office_membership WHERE status = 'APPROVED' AND office_id IN (201, 202) GROUP BY office_id) v")" "3 3"
 done
 against_prod actions
-finish actions "${versions[@]}"
 expect "old cards deleted at the provider" "$(($(grep -c ' delete ' "$WORK/provider/calls" || true) - deleted))" 3
 phase after-actions "$(($(date +%s) + 600))" none
 

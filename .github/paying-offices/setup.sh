@@ -45,7 +45,8 @@ admin() { local db=$1; shift; docker exec -i -e PGPASSWORD=isolated-admin pg psq
 state() {
   admin "$1" -c "SELECT (SELECT max(version::int) FROM public.flyway_schema_history WHERE success)
     || ' ' || (SELECT count(*) FROM public.flyway_schema_history WHERE NOT success)
-    || ' ' || coalesce(obj_description('public.flyway_schema_history'::regclass, 'pg_class'), 'none')"
+    || ' ' || coalesce(obj_description('public.flyway_schema_history'::regclass, 'pg_class'), 'none')
+    || ' ' || (SELECT count(*) FROM pg_index WHERE NOT indisvalid)"
 }
 prepare() {
   admin postgres -c "CREATE DATABASE $1 OWNER boundary_migrator TEMPLATE $2"
@@ -97,15 +98,35 @@ start() {
     -e JAVA_TOOL_OPTIONS=-Xmx512m \
     "sairo-be:$version-clock" "--sairo.db.runtime-mode=$mode" "--sairo.batch.enabled=$batch" >/dev/null
 }
-healthy() {
+collect() {
   local name
-  for name in "$@"; do
-    for _ in $(seq 120); do
-      curl -fsS -m 5 "http://$(address "$name"):8080/actuator/health" 2>/dev/null | grep -q '"status":"UP"' && continue 2
-      sleep 2
-    done
-    docker logs --tail 80 "$name"
-    return 1
+  for name in $(docker ps -a --format '{{.Names}}'); do
+    docker logs "$name" 2>&1 | grep -v RepositoryConfigurationExtensionSupport > "$out/app-$name.log" || true
+  done
+}
+trap collect EXIT
+healthy() {
+  local name=$1 began_at=$SECONDS
+  while [ $((SECONDS - began_at)) -lt 600 ]; do
+    if curl -fsS -m 5 "http://$(address "$name"):8080/actuator/health" 2>/dev/null | grep -q '"status":"UP"'; then
+      echo "$name is up after $((SECONDS - began_at)) seconds"
+      return 0
+    fi
+    [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || break
+    sleep 2
+  done
+  docker logs "$name" 2>&1 | grep -v RepositoryConfigurationExtensionSupport | tail -60
+  return 1
+}
+launch() {
+  local version
+  for version in "$@"; do
+    start "$version" MEMBER
+    healthy "$version-member" || exit 1
+  done
+  for version in "$@"; do
+    start "$version" OPERATOR
+    healthy "$version-operator" || exit 1
   done
 }
 clock() {
@@ -118,30 +139,18 @@ clock() {
   seen=$(admin postgres -c "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
   [ $((seen - target)) -ge 0 ] && [ $((seen - target)) -lt 60 ] || { echo "the clock did not move: $began"; exit 1; }
 }
-begin() {
-  local version
-  for version in "$@"; do start "$version" OPERATOR; start "$version" MEMBER; done
-  for version in "$@"; do healthy "$version-operator" "$version-member" || exit 1; done
+cycle() {
+  local version waited=$SECONDS
   for version in "$@"; do
-    for _ in $(seq 90); do
+    for _ in $(seq 240); do
       [ -z "$(admin "$version" -c "SELECT 1 FROM shedlock WHERE name = 'billing-cycle' AND locked_at >= '$began' AND lock_until < locked_at + interval '10 minutes'")" ] || continue 2
       sleep 2
     done
-    docker logs --tail 80 "$version-operator"
+    docker logs "$version-operator" 2>&1 | grep -v RepositoryConfigurationExtensionSupport | tail -60
     echo "no billing cycle finished in $version"
     exit 1
   done
-}
-finish() {
-  local label=$1 version role
-  shift
-  for version in "$@"; do
-    for role in operator member; do
-      docker stop -t 60 "$version-$role" >/dev/null
-      docker logs "$version-$role" > "$out/$label-$version-$role.log" 2>&1
-      docker rm "$version-$role" >/dev/null
-    done
-  done
+  echo "billing cycles finished after $((SECONDS - waited)) seconds"
 }
 rows() {
   admin "$1" -c "SELECT s.office_id || ' ' || s.status || ' end=' || to_char(s.current_period_end AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI')

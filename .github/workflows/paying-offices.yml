@@ -11,8 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        part: [stopped, rest]
+        part: [stopped, rest, calendar]
     timeout-minutes: 90
     permissions:
       contents: read
