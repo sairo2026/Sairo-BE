@@ -59,6 +59,16 @@ class CoordinationStatusTest {
   }
 
   @Test
+  void 취소로_끝낼_수_있는_모든_상태는_기록한_결과가_있으면_방문_종결로도_끝낼_수_있다() {
+    for (CoordinationStatus from : CoordinationStatus.values()) {
+      if (from.canMoveTo(CoordinationStatus.CANCELLED)) {
+        assertThat(from.canMoveTo(CoordinationStatus.VISIT_COMPLETED)).as(from.name()).isTrue();
+        assertThat(from.canMoveTo(CoordinationStatus.VISIT_INCOMPLETE)).as(from.name()).isTrue();
+      }
+    }
+  }
+
+  @Test
   void 정합화_후_확정_경로는_신청_진행을_거친다() {
     assertThat(
             CoordinationStatus.FINAL_CONFIRMATION_REQUIRED.canMoveTo(CoordinationStatus.CONFIRMED))

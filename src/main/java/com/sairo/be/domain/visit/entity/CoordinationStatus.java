@@ -20,9 +20,16 @@ public enum CoordinationStatus {
       new EnumMap<>(CoordinationStatus.class);
 
   static {
-    TRANSITIONS.put(TIME_COLLECTING, EnumSet.of(COORDINATABLE, CANCELLED));
     TRANSITIONS.put(
-        COORDINATABLE, EnumSet.of(TIME_COLLECTING, FINAL_CONFIRMATION_REQUIRED, CANCELLED));
+        TIME_COLLECTING, EnumSet.of(COORDINATABLE, VISIT_COMPLETED, VISIT_INCOMPLETE, CANCELLED));
+    TRANSITIONS.put(
+        COORDINATABLE,
+        EnumSet.of(
+            TIME_COLLECTING,
+            FINAL_CONFIRMATION_REQUIRED,
+            VISIT_COMPLETED,
+            VISIT_INCOMPLETE,
+            CANCELLED));
     TRANSITIONS.put(
         FINAL_CONFIRMATION_REQUIRED,
         EnumSet.of(
