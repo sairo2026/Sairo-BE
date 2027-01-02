@@ -216,7 +216,7 @@ public final class ImportTargetFields {
           CONTRACT_SELLER_NAME,
           CONTRACT_BUYER_NAME);
 
-  private static final Set<String> NEW_FIELDS =
+  private static final Set<String> PROPERTY_DEAL =
       Set.of(
           PROPERTY_BUILDING_NAME,
           PROPERTY_DEAL_TYPE,
@@ -239,8 +239,8 @@ public final class ImportTargetFields {
     return CUSTOMER_ROLE.equals(field) || CUSTOMER_DEMAND.contains(field);
   }
 
-  static boolean isNew(String field) {
-    return NEW_FIELDS.contains(field) || isCustomerDemand(field);
+  static boolean isPropertyDeal(String field) {
+    return PROPERTY_DEAL.contains(field);
   }
 
   public static boolean isSourceId(String field) {

@@ -1,6 +1,5 @@
 package com.sairo.be.domain.migration.service;
 
-import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.port.ObjectStorage;
@@ -511,7 +510,7 @@ public class ExportGenerationService {
       report.put("formats", "번호와 연락처는 텍스트, 면적은 ㎡, 관리비는 원, 날짜는 연-월-일, 참과 거짓은 예와 아니오입니다.");
       var details = report.putObject("counts");
       stats.forEach(details::put);
-      if (importFields.allows(ImportTargetType.CONTRACT)) {
+      if (importFields.allowsRecoveryBooks()) {
         writeExtendedBooks(zip, job, rowCounts, progress, manifest.putObject("workbooksV2"));
       }
     }

@@ -11,14 +11,26 @@ import org.springframework.stereotype.Component;
 @Component
 public class ImportNewFields {
 
-  private final boolean enabled;
+  private final boolean propertyDeals;
+  private final boolean customerDemands;
+  private final boolean contracts;
 
-  public ImportNewFields(@Value("${sairo.migration.new-fields-enabled:false}") boolean enabled) {
-    this.enabled = enabled;
+  public ImportNewFields(
+      @Value("${sairo.migration.new-fields-enabled:false}") boolean all,
+      @Value("${sairo.migration.property-deal-fields-enabled:false}") boolean propertyDeals,
+      @Value("${sairo.migration.customer-demand-fields-enabled:false}") boolean customerDemands,
+      @Value("${sairo.migration.contract-import-enabled:false}") boolean contracts) {
+    this.propertyDeals = all || propertyDeals;
+    this.customerDemands = all || customerDemands;
+    this.contracts = all || contracts;
   }
 
   public boolean allows(ImportTargetType type) {
-    return enabled || type != ImportTargetType.CONTRACT;
+    return contracts || type != ImportTargetType.CONTRACT;
+  }
+
+  public boolean allowsRecoveryBooks() {
+    return propertyDeals && contracts;
   }
 
   public void requireAllowed(ImportTargetType type) {
@@ -28,9 +40,9 @@ public class ImportNewFields {
   }
 
   public List<ImportTargetField> fields(ImportTargetType type) {
-    List<ImportTargetField> fields = ImportTargetFields.forType(type);
-    return enabled
-        ? fields
-        : fields.stream().filter(field -> !ImportTargetFields.isNew(field.field())).toList();
+    return ImportTargetFields.forType(type).stream()
+        .filter(field -> propertyDeals || !ImportTargetFields.isPropertyDeal(field.field()))
+        .filter(field -> customerDemands || !ImportTargetFields.isCustomerDemand(field.field()))
+        .toList();
   }
 }
