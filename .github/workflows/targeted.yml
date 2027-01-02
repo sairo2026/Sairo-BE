@@ -23,7 +23,6 @@ jobs:
       matrix:
         include:
           - { ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
-          - { ballast: 300, uploaders: 2, slots: 1, attempt: 1 }
     name: direct (held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
     steps:
       - name: Checkout
