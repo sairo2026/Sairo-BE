@@ -11,6 +11,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TaskViewCheck;
 import com.sairo.be.support.fixture.TestData;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -330,6 +331,13 @@ class TaskViewEquivalenceIntegrationTest extends CustomerIntegrationTestBase {
 
     assertThat(repository.viewsReady(office)).isFalse();
     assertThat(repository.viewsReady(outsider.office().getId())).isTrue();
+    assertShown(expected);
+
+    jdbcTemplate.queryForList("SELECT sairo_task_view_backfill(NULL, 500)");
+    assertThat(repository.viewsReady(office)).isTrue();
+  }
+
+  private void assertShown(List<Long> expected) throws Exception {
     var body =
         AuthFlowSupport.json(
             mockMvc.perform(authedGet("/api/tasks?size=100", cookieOf(first))).andReturn());
@@ -337,8 +345,25 @@ class TaskViewEquivalenceIntegrationTest extends CustomerIntegrationTestBase {
     body.get("items").forEach(item -> shown.add(item.get("taskId").longValue()));
     assertThat(shown).isEqualTo(expected.subList(0, Math.min(100, expected.size())));
     assertThat(body.get("totalElements").intValue()).isEqualTo(expected.size());
+  }
 
-    jdbcTemplate.queryForList("SELECT sairo_task_view_backfill(NULL, 500)");
+  @Test
+  void 끄면_모두_채워져_있어도_원래_조건으로_읽고_다시_켜야_저장된_구분을_쓴다() throws Exception {
+    var repository = new TaskRepository(jdbcClient);
+    DueRange all = new DueRange(null, null);
+    Viewer agent = viewers().get(2);
     assertThat(repository.viewsReady(office)).isTrue();
+
+    jdbcTemplate.queryForList("SELECT sairo_task_view_switch(false)");
+    assertThat(repository.viewsReady(office)).isFalse();
+    jdbcTemplate.update("DELETE FROM work_share WHERE office_id = ?", office);
+    List<Long> expected = expected(agent, STATUSES.getLast(), null, null, all);
+    assertShown(expected);
+
+    TaskViewCheck.turnOn(jdbcTemplate);
+    assertThat(repository.viewsReady(office)).isTrue();
+    assertThat(ids(repository.list(filter(agent, STATUSES.getLast(), null, null), TASKS, 0, true)))
+        .isEqualTo(expected);
+    assertShown(expected);
   }
 }

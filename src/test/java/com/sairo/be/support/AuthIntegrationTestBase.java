@@ -40,6 +40,7 @@ public abstract class AuthIntegrationTestBase {
   @BeforeEach
   void resetAuthState() {
     new DatabaseCleaner(jdbcTemplate, redisTemplate).clean();
+    TaskViewCheck.turnOn(jdbcTemplate);
     mailSender.clear();
     smsSender.clear();
     kakaoUnlink.clear();

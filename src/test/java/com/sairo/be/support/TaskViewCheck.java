@@ -2,8 +2,14 @@ package com.sairo.be.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.MountableFile;
 
 public final class TaskViewCheck {
 
@@ -46,9 +52,60 @@ public final class TaskViewCheck {
       ORDER BY 1
       """;
 
+  private static final Path DEPLOYED = Path.of("deploy/db-runtime");
+
   private TaskViewCheck() {}
 
+  public static List<String> turnOnSteps() {
+    List<String> steps = new ArrayList<>();
+    steps.add("SELECT sairo_task_view_clear(NULL, NULL)");
+    steps.add("SELECT sairo_task_view_clear(NULL, NULL)");
+    steps.add("SELECT sairo_task_view_switch(true)");
+    steps.add("SELECT sairo_task_view_backfill(NULL, NULL)");
+    try (var lines = Files.lines(DEPLOYED.resolve("start-task-view.sql"))) {
+      lines
+          .filter(line -> line.startsWith("CREATE INDEX CONCURRENTLY "))
+          .map(line -> line.replace("INDEX CONCURRENTLY ", "INDEX "))
+          .forEach(steps::add);
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
+    steps.add("SELECT sairo_task_view_finish()");
+    return steps;
+  }
+
+  public static void turnOn(JdbcTemplate jdbc) {
+    if (!"READY".equals(state(jdbc))) {
+      turnOnSteps().forEach(jdbc::execute);
+    }
+  }
+
+  public static String state(JdbcTemplate jdbc) {
+    return jdbc.queryForObject("SELECT state FROM task_view_control", String.class);
+  }
+
+  public static List<String> run(PostgreSQLContainer postgres, String script) throws Exception {
+    String target = "/tmp/" + script;
+    postgres.copyFileToContainer(MountableFile.forHostPath(DEPLOYED.resolve(script)), target);
+    var result =
+        postgres.execInContainer(
+            "psql",
+            "-X",
+            "-At",
+            "-U",
+            postgres.getUsername(),
+            "-d",
+            postgres.getDatabaseName(),
+            "-f",
+            target);
+    assertThat(result.getExitCode()).as(result.getStderr()).isZero();
+    return result.getStdout().lines().toList();
+  }
+
   public static void assertConsistent(JdbcTemplate jdbc) {
+    if ("STALE".equals(state(jdbc))) {
+      return;
+    }
     List<String> kinds = jdbc.queryForList(WRONG_KINDS, String.class);
     List<String> counts = jdbc.queryForList(WRONG_COUNTS, String.class);
     assertThat(kinds).as("업무 보기 구분이 공유와 배정 이력에 맞아야 한다").isEmpty();
