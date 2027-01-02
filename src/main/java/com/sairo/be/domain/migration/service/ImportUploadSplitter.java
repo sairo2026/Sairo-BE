@@ -27,6 +27,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -50,6 +51,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private static final Duration BEAT = Duration.ofSeconds(5);
   private static final int MAX_ATTEMPTS = 3;
   private static final int FILE_NAME_MAX = 255;
+  private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
   private static final String XLSX_TOO_LARGE = "XLSX_TOO_LARGE";
 
   private static final class Abandoned extends RuntimeException {
@@ -144,7 +146,32 @@ public class ImportUploadSplitter implements DisposableBean {
   }
 
   public void deleteParts(long uploadId) {
+    long started = System.nanoTime();
     cleaner.deleteNow(releaseParts(uploadId));
+    deleteOtherParts(uploadId, () -> System.nanoTime() - started > DELETE_TIMEOUT.toNanos());
+  }
+
+  void deleteOtherParts(long uploadId, BooleanSupplier expired) {
+    List<Integer> deleted = new ArrayList<>();
+    RuntimeException failure = null;
+    for (Part part : uploads.leftoverParts(uploadId)) {
+      if (PendingFiles.Kind.UPLOAD_PART.owns(part.objectKey())) {
+        continue;
+      }
+      if (expired.getAsBoolean()) {
+        break;
+      }
+      try {
+        objectStorage.delete(part.objectKey(), DELETE_TIMEOUT);
+        deleted.add(part.partNo());
+      } catch (RuntimeException exception) {
+        failure = exception;
+      }
+    }
+    uploads.deletePartRows(uploadId, deleted);
+    if (failure != null) {
+      throw failure;
+    }
   }
 
   List<PendingFile> releaseParts(long uploadId) {

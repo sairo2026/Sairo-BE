@@ -11,6 +11,8 @@ import org.springframework.web.multipart.MultipartFile;
 
 public interface PartUploads {
 
+  long SINGLE_REQUEST_MAX_BYTES = 4_000_000;
+
   enum Kind {
     CONTRACT_DOCUMENT(20, "contracts/", Set.of("pdf", "jpg", "jpeg", "png"), Duration.ofHours(24)),
     REGISTRATION_EVIDENCE(
@@ -53,6 +55,12 @@ public interface PartUploads {
     }
   }
 
+  @Schema(name = "PartUploadLimit", description = "이 화면에서 지금 올릴 수 있는 파일의 한도")
+  record Limit(
+      @Schema(description = "나눠 올리기를 쓸 수 있으면 true. false면 파일을 한 번에 올린다") boolean enabled,
+      @Schema(description = "파일 하나의 최대 크기(바이트). 나눠 올릴 수 없으면 한 번에 올릴 수 있는 크기다") long maxBytes,
+      @Schema(description = "올릴 수 있는 확장자. 소문자이고 점이 없다") List<String> extensions) {}
+
   record Target(Kind kind, long subjectId, long userId, Long officeId, Long membershipId) {}
 
   @Schema(name = "PartUploadStart")
@@ -69,6 +77,8 @@ public interface PartUploads {
       List<Integer> receivedParts,
       @Schema(nullable = true, description = "이때까지 이어서 보내지 않으면 받은 조각을 지운다")
           OffsetDateTime expiresAt) {}
+
+  Limit limit(Kind kind);
 
   void requireReceiving(Kind kind);
 

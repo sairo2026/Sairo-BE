@@ -7,6 +7,7 @@ import com.sairo.be.domain.office.dto.response.OfficeRegistrationStatusResponse;
 import com.sairo.be.domain.office.dto.response.ReapplicationStartResponse;
 import com.sairo.be.domain.office.entity.OfficeRegistration;
 import com.sairo.be.domain.office.entity.RegistrationStatus;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.TimeRules;
 
 public final class OfficeRegistrationMapper {
@@ -36,7 +37,8 @@ public final class OfficeRegistrationMapper {
         registration.getVersion());
   }
 
-  public static OfficeRegistrationStatusResponse toStatusResponse(OfficeRegistration registration) {
+  public static OfficeRegistrationStatusResponse toStatusResponse(
+      OfficeRegistration registration, PartUploads.Limit evidenceUpload) {
     RegistrationStatus status = registration.getStatus();
     boolean supplement = status == RegistrationStatus.SUPPLEMENT_REQUESTED;
     boolean rejected = status == RegistrationStatus.REJECTED;
@@ -54,7 +56,8 @@ public final class OfficeRegistrationMapper {
         revoked ? TimeRules.toDisplayOffset(registration.getRevokedAt()) : null,
         TimeRules.toDisplayOffset(registration.getCreatedAt()),
         TimeRules.toDisplayOffset(registration.getUpdatedAt()),
-        registration.getVersion());
+        registration.getVersion(),
+        evidenceUpload);
   }
 
   public static OfficeRegistrationCancelResponse toCancelResponse(OfficeRegistration registration) {
