@@ -69,12 +69,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 @TestPropertySource(
     properties = {
       "sairo.billing.charging-started=true",
+      "sairo.billing.flat-rate-paid-conversion-enabled=true",
+      "sairo.billing.launch-offer-published=true",
+      "sairo.billing.refund-subscription-end-enabled=true",
+      "sairo.billing.launch-paid-promotion-statement-version=V2",
       "sairo.billing.public-live-billing-enabled=false",
       "sairo.billing.launch-paid-promotion-enabled=false",
-      "sairo.billing.launch-paid-promotion-statement-version=V2",
-      "sairo.billing.refund-subscription-end-enabled=true",
+      "sairo.billing.launch-promotion-enabled=false",
+      "sairo.billing.launch-conversion-notice-enabled=false",
+      "sairo.billing.launch-trial-entitlement-enabled=false",
+      "sairo.billing.legacy-purchase-enabled=false",
+      "sairo.billing.flat-rate-contract-confirmation-enabled=false",
       "sairo.billing.flat-rate-general-first-paid-enabled=false",
-      "sairo.billing.legacy-purchase-enabled=false"
+      "sairo.billing.flat-rate-quote-acceptance-enabled=false",
+      "sairo.billing.revoked-office-settlement-enabled=false"
     })
 @Import(OneMonthContractIntegrationTest.OffsetClockConfig.class)
 class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
@@ -367,6 +375,8 @@ class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
   void theFourNoticesAreSentOnceEachOnTheirOwnDay(String firstPaidOn) {
     Paid paid = paidOn(firstPaidOn, PlanCode.PRO);
     Owner office = paid.office();
+    assertThat(ReflectionTestUtils.getField(billingJob, "launchConversionNoticeEnabled"))
+        .isEqualTo(false);
     List<Long> sentOn = new ArrayList<>();
     for (long days = 32; days >= 1; days--) {
       Instant due = paid.freeEnd().minus(days, ChronoUnit.DAYS);
@@ -400,6 +410,21 @@ class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
     runJobsAt(paid.freeEnd());
     runJobsAt(paid.freeEnd().plus(1, ChronoUnit.DAYS));
     assertThat(consentNotices(office)).isEqualTo(4);
+  }
+
+  @Test
+  void noticesDependOnTheOfficeBeingOpenWhileTheNoticeSwitchIsOff() {
+    Paid paid = paidOn(EARLY_IN_THE_MONTH, PlanCode.PRO);
+    Owner office = paid.office();
+    recordOpening(office.officeId(), "CLOSE");
+    runJobsAt(paid.freeEnd().minus(30, ChronoUnit.DAYS));
+    runJobsAt(paid.freeEnd().minus(14, ChronoUnit.DAYS));
+    assertThat(consentNotices(office)).isZero();
+
+    recordOpening(office.officeId(), "OPEN");
+    runJobsAt(paid.freeEnd().minus(7, ChronoUnit.DAYS));
+    runJobsAt(paid.freeEnd().minus(7, ChronoUnit.DAYS).plusSeconds(300));
+    assertThat(consentNotices(office)).isOne();
   }
 
   @Test
@@ -673,13 +698,18 @@ class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
         officeId, "customer-key-" + officeId, billingKeyCipher.encrypt("plain-billing-key-1"));
     assertThat(liveChargingGuard.officeAllowed(officeId)).isFalse();
     assertThat(liveChargingGuard.officeAllowedForScheduledRun(officeId)).isFalse();
-    jdbcTemplate.update(
-        "INSERT INTO billing_live_office_opening_event (office_id, action, operator_id, reason)"
-            + " VALUES (?, 'OPEN', ?, 'TEST')",
-        officeId,
-        operator("Opener", OperatorRole.BILLING).id());
+    recordOpening(officeId, "OPEN");
     assertThat(liveChargingGuard.officeAllowed(officeId)).isTrue();
     assertThat(liveChargingGuard.officeAllowedForScheduledRun(officeId)).isTrue();
     return new Owner(staff, officeId, subscriptionId);
+  }
+
+  private void recordOpening(long officeId, String action) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_live_office_opening_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, ?, ?, 'TEST')",
+        officeId,
+        action,
+        operator("Opener", OperatorRole.BILLING).id());
   }
 }
