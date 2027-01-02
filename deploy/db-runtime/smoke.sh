@@ -987,9 +987,15 @@ run_step() {
     migrator < "$workdir/$1"
 }
 expect_verified_before_later() {
+    local later hidden=""
+    for later in $added_versions; do
+        if (( later > $1 )) && added_rollback "$later"; then
+            hidden+="${hidden:+, }'$later'"
+        fi
+    done
     {
         echo 'BEGIN;'
-        echo "DELETE FROM public.flyway_schema_history WHERE version ~ '^[0-9]+\$' AND version::int > $1;"
+        [[ -z "$hidden" ]] || echo "DELETE FROM public.flyway_schema_history WHERE version IN ($hidden);"
         cat "$workdir/verify-v$1.sql"
         echo 'ROLLBACK;'
     } | expect_sql t migrator
@@ -1865,7 +1871,7 @@ expect_tail_refusal() {
         fi
         exit 1
     fi
-    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    expect_verified_before_later "$version"
     echo "ROLLBACK_GUARD_PASS V$version protected data preserved"
 }
 property_source() {
