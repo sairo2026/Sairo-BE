@@ -16,6 +16,7 @@ import com.sairo.be.domain.billing.service.TaxDocumentPendingScanService;
 import com.sairo.be.domain.billing.service.TaxDocumentScheduler;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
 import com.sairo.be.domain.contract.service.ContractScheduleRetryScheduler;
+import com.sairo.be.domain.contract.service.LeasePeriodScan;
 import com.sairo.be.domain.office.service.MembershipExpiryScheduler;
 import com.sairo.be.domain.office.service.MembershipExpiryService;
 import com.sairo.be.domain.office.service.OwnerTransferService;
@@ -113,6 +114,7 @@ class BatchSchedulerWiringTest {
             .withBean(
                 ContractScheduleNoticeService.class,
                 () -> mock(ContractScheduleNoticeService.class))
+            .withBean(LeasePeriodScan.class, () -> mock(LeasePeriodScan.class))
             .withUserConfiguration(ContractScheduleRetryScheduler.class);
     for (String closed :
         new String[] {"sairo.batch.enabled", "sairo.contract.followup-extended-enabled"}) {

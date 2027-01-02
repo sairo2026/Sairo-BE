@@ -12,29 +12,18 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "sairo.batch.enabled", havingValue = "true")
 public class LeasePeriodScheduler {
 
-  private final ContractFollowupService followupService;
-  private final LeasePeriodService leasePeriodService;
-  private final ContractExpiryNoticeService expiryNoticeService;
-  private final ContractScheduleNoticeService scheduleNoticeService;
+  private final LeasePeriodScan scan;
 
-  public LeasePeriodScheduler(
-      ContractFollowupService followupService,
-      LeasePeriodService leasePeriodService,
-      ContractExpiryNoticeService expiryNoticeService,
-      ContractScheduleNoticeService scheduleNoticeService) {
-    this.followupService = followupService;
-    this.leasePeriodService = leasePeriodService;
-    this.expiryNoticeService = expiryNoticeService;
-    this.scheduleNoticeService = scheduleNoticeService;
+  public LeasePeriodScheduler(LeasePeriodScan scan) {
+    this.scan = scan;
   }
 
   @Scheduled(cron = "${sairo.batch.lease-period-scan.cron:0 0 0 * * *}", zone = "Asia/Seoul")
-  @SchedulerLock(name = "lease-period-scan", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
+  @SchedulerLock(
+      name = LeasePeriodScan.NAME,
+      lockAtMostFor = LeasePeriodScan.LOCK_AT_MOST,
+      lockAtLeastFor = LeasePeriodScan.LOCK_AT_LEAST)
   public void run() {
-    followupService.createDue();
-    followupService.createExtendedDue();
-    leasePeriodService.refreshAll();
-    expiryNoticeService.publishDue();
-    scheduleNoticeService.publishDue();
+    scan.runScheduled();
   }
 }

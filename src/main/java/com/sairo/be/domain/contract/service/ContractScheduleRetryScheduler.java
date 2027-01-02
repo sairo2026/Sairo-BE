@@ -13,17 +13,25 @@ import org.springframework.stereotype.Component;
     havingValue = "true")
 public class ContractScheduleRetryScheduler {
 
+  private final LeasePeriodScan scan;
   private final ContractScheduleNoticeService noticeService;
 
-  public ContractScheduleRetryScheduler(ContractScheduleNoticeService noticeService) {
+  public ContractScheduleRetryScheduler(
+      LeasePeriodScan scan, ContractScheduleNoticeService noticeService) {
+    this.scan = scan;
     this.noticeService = noticeService;
   }
 
   @Scheduled(
       cron = "${sairo.batch.contract-schedule-retry.cron:0 5/10 * * * *}",
       zone = "Asia/Seoul")
-  @SchedulerLock(name = "contract-schedule-retry", lockAtMostFor = "PT10M", lockAtLeastFor = "PT1M")
+  @SchedulerLock(name = "contract-schedule-retry", lockAtMostFor = "PT1H", lockAtLeastFor = "PT1M")
   public void run() {
-    noticeService.retryDueToday();
+    if (scan.missed()) {
+      scan.runMissed();
+    }
+    if (!scan.running()) {
+      noticeService.retryDueToday();
+    }
   }
 }

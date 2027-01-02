@@ -215,6 +215,22 @@ public class ContractScheduleRepository {
         .isPresent();
   }
 
+  public boolean scanMissed(String name, String key, Instant startOfDay, int maxAttempts) {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                "SELECT COALESCE((SELECT r.status = 'FAILED' AND r.attempt_count < :attempts FROM"
+                    + " system_job_run r WHERE r.idempotency_key = :key), NOT EXISTS (SELECT 1"
+                    + " FROM shedlock l WHERE l.name = :name AND l.locked_at >= timezone('utc',"
+                    + " CAST(:since AS timestamptz))))")
+            .param("attempts", maxAttempts)
+            .param("key", key)
+            .param("name", name)
+            .param("since", Timestamp.from(startOfDay))
+            .query(Boolean.class)
+            .single());
+  }
+
   public List<Long> officesWithFailedJobs(
       String jobName, Collection<String> errorCodes, Instant since) {
     return jdbcClient

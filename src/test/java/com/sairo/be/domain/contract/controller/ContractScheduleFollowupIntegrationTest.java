@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
+import com.sairo.be.domain.contract.service.ContractScheduleRetryScheduler;
+import com.sairo.be.domain.contract.service.LeasePeriodScan;
 import com.sairo.be.domain.home.service.NotificationPublisherService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
@@ -49,6 +51,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
 
   @Autowired private ContractFollowupService followupService;
   @Autowired private ContractScheduleNoticeService noticeService;
+  @Autowired private LeasePeriodScan scan;
   @Autowired private PlatformTransactionManager transactionManager;
   @MockitoSpyBean private NotificationPublisherService publisher;
 
@@ -808,6 +811,147 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     assertThat(noticeService.publishDue()).isEqualTo(2);
     assertThat(notices(dueLater, "7일 남았습니다")).isEqualTo(2);
     assertThat(notices(dueToday, "")).isEqualTo(2);
+  }
+
+  private void scanLocked(String age) {
+    jdbcTemplate.update("DELETE FROM shedlock WHERE name = 'lease-period-scan'");
+    if (age != null) {
+      jdbcTemplate.update(
+          "INSERT INTO shedlock (name, lock_until, locked_at, locked_by) VALUES"
+              + " ('lease-period-scan', timezone('utc', now() - ?::interval),"
+              + " timezone('utc', now() - ?::interval), '이전 서버')",
+          age,
+          age);
+    }
+  }
+
+  private void scanRecorded(String status, int attempts, String age) {
+    jdbcTemplate.update("DELETE FROM system_job_run WHERE job_name = 'lease-period-scan'");
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, idempotency_key, status, attempt_count, started_at)"
+            + " VALUES ('lease-period-scan', ?, ?, ?, now() - ?::interval)",
+        "lease-period-scan:" + today(),
+        status,
+        attempts,
+        age);
+  }
+
+  private String scanRecord() {
+    return text(
+        "SELECT status || ' ' || attempt_count FROM system_job_run WHERE idempotency_key = ?",
+        "lease-period-scan:" + today());
+  }
+
+  private long scheduledToday() throws Exception {
+    long id = createJeonse(property, today(), today().plusYears(2));
+    jdbcTemplate.update("DELETE FROM task WHERE source_type = 'CONTRACT_MOVE_IN'");
+    return id;
+  }
+
+  private void assertScannedOnce(long contractId) {
+    assertThat(task("CONTRACT_MOVE_IN", contractId)).containsEntry("status", "TODO");
+    assertThat(notices(contractId, "잔금 예정일이 오늘입니다")).isEqualTo(1);
+    assertThat(notices(contractId, "입주 예정일이 오늘입니다")).isEqualTo(1);
+    assertThat(notices(contractId, "")).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 자정에_서버가_없었으면_다시_켜진_서버가_늦게_한_번만_돌린다(boolean ranBefore) throws Exception {
+    long id = scheduledToday();
+    scanLocked(ranBefore ? "1 day" : null);
+    var scheduler = new ContractScheduleRetryScheduler(scan, noticeService);
+    try {
+      scheduler.run();
+      assertScannedOnce(id);
+      assertThat(scanRecord()).isEqualTo("SUCCESS 1");
+
+      jdbcTemplate.update("DELETE FROM task WHERE source_type = 'CONTRACT_MOVE_IN'");
+      scheduler.run();
+      assertThat(task("CONTRACT_MOVE_IN", id)).isNull();
+      assertThat(notices(id, "")).isEqualTo(2);
+      assertThat(scanRecord()).isEqualTo("SUCCESS 1");
+
+      scan.runScheduled();
+      assertScannedOnce(id);
+    } finally {
+      scanLocked(null);
+    }
+  }
+
+  @Test
+  void 자정_작업이_돌았거나_기능을_켜기_전의_서버가_돌렸으면_다시_돌리지_않는다() throws Exception {
+    long id = scheduledToday();
+    var scheduler = new ContractScheduleRetryScheduler(scan, noticeService);
+    try {
+      scanLocked("0 seconds");
+      scheduler.run();
+      assertThat(notices(id, "")).isZero();
+
+      scanLocked(null);
+      for (String record : List.of("RUNNING 1", "FAILED 3")) {
+        String[] parts = record.split(" ");
+        scanRecorded(parts[0], Integer.parseInt(parts[1]), "1 minute");
+        scheduler.run();
+        assertThat(scanRecord()).isEqualTo(record);
+        assertThat(notices(id, "")).isZero();
+      }
+
+      jdbcTemplate.update("DELETE FROM system_job_run WHERE job_name = 'lease-period-scan'");
+      scan.runScheduled();
+      assertScannedOnce(id);
+      assertThat(scanRecord()).isEqualTo("SUCCESS 1");
+      scheduler.run();
+      assertScannedOnce(id);
+    } finally {
+      scanLocked(null);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"RUNNING", "FAILED"})
+  void 도중에_꺼졌거나_실패한_자정_작업은_같은_날_이어서_끝낸다(String status) throws Exception {
+    long id = scheduledToday();
+    try {
+      scanLocked("0 seconds");
+      scanRecorded(status, 1, status.equals("RUNNING") ? "2 hours" : "1 minute");
+
+      new ContractScheduleRetryScheduler(scan, noticeService).run();
+
+      assertScannedOnce(id);
+      assertThat(scanRecord()).isEqualTo("SUCCESS 2");
+    } finally {
+      scanLocked(null);
+    }
+  }
+
+  @Test
+  void 두_서버가_함께_늦은_작업을_시작해도_한_번만_돌고_알림도_한_번이다() throws Exception {
+    long id = scheduledToday();
+    scanLocked(null);
+    var start = new CountDownLatch(1);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      List<Future<?>> servers = new ArrayList<>();
+      for (int i = 0; i < 2; i++) {
+        servers.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  new ContractScheduleRetryScheduler(scan, noticeService).run();
+                  return null;
+                }));
+      }
+      start.countDown();
+      for (Future<?> server : servers) {
+        finished(server);
+      }
+    } finally {
+      pool.shutdownNow();
+      scanLocked(null);
+    }
+    assertScannedOnce(id);
+    assertThat(scanRecord()).isEqualTo("SUCCESS 1");
   }
 
   private boolean writesTask(Future<?> other) {
