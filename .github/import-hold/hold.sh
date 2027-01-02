@@ -5,6 +5,8 @@ MODE=${1:-status} OLD=${2:-}
 DIR=/opt/sairo
 NGINX=/etc/nginx
 PROC=/proc
+A_IMAGE=c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
+A_SCHEMA=132
 DOMAIN=api.sairo.agency
 PORT=8098
 MARKER_PORT=8099
@@ -16,10 +18,13 @@ UPSTREAM=$CONF/sairo-api-upstream.conf
 ROUTE=$CONF/sairo-api-route.conf
 LOCK=$DIR/.sairo-deploy.lock
 KEEP=$DIR/nginx-hold
+WORKERS=$KEEP/workers
+FLOOR=$DIR/minimum-runtime-schema
+OFF_WAIT=60
 BLOCKED=("POST /api/exports" "POST /api/import-batches" "POST /api/import-batches/0/execute" "POST /api/import-batches/0/retry-failed"
     "POST /api/ops/import-support-requests/0/execute" "POST /api/return-grants/0/export" "POST /api/archive-grants/0/documents/export")
 OPEN=("GET /api/me" "GET /api/ops/me" "GET /api/import-batches" "GET /api/exports/0")
-changing=no
+changing=no fresh=no
 say() { echo "[hold] $*"; }
 refuse() { echo "[hold] refused, nothing was changed: $1" >&2; exit 1; }
 clock() { date -u +%s; }
@@ -110,11 +115,81 @@ route_matches() {
     running=$(curl -fsS --max-time 3 "http://127.0.0.1:$MARKER_PORT/route" 2>/dev/null) || return 1
     [ -n "$disk" ] && [ "$disk" = "$running" ]
 }
+main_pid() { timeout -k 1 10 systemctl show -p MainPID --value nginx 2>/dev/null; }
+title() {
+    title=""
+    { IFS= read -r -d '' title || true; } 2>/dev/null < "$PROC/$1/cmdline" || { [ ! -d "$PROC/$1" ] || return 1; }
+}
+birth() {
+    local line="" fields
+    birth=gone parent=""
+    { IFS= read -r line || true; } 2>/dev/null < "$PROC/$1/stat" || { [ ! -d "$PROC/$1" ] || return 1; return 0; }
+    read -ra fields <<<"${line##*) }"
+    if [[ "${fields[1]:-}" =~ ^[0-9]+$ ]] && [[ "${fields[19]:-}" =~ ^[0-9]+$ ]]; then parent=${fields[1]} birth=${fields[19]}; return 0; fi
+    [ ! -d "$PROC/$1" ]
+}
+workers() {
+    local master dir pid title birth parent
+    master=$(main_pid) && [[ "$master" =~ ^[1-9][0-9]*$ ]] && title "$master" && [[ "$title" == "nginx: master process"* ]] || return 1
+    for dir in "$PROC"/[0-9]*; do
+        pid=${dir##*/}
+        title "$pid" || return 1
+        if [ -z "$title" ]; then
+            birth "$pid" && { [ "$parent" != "$master" ] || [ "$birth" = gone ]; } || return 1
+            continue
+        fi
+        [[ "$title" == "nginx: worker process"* ]] || continue
+        birth "$pid" || return 1
+        if [ "$parent" = "$master" ] && [ "$birth" != gone ]; then echo "$pid $birth ${title#nginx: worker process}"; fi
+    done
+}
+remember() {
+    local list
+    list=$(workers) && [ -n "$list" ] || return 1
+    mkdir -p "$KEEP" && { echo "before $1"; cut -d' ' -f1,2 <<<"$list"; echo "end $(wc -l <<<"$list")"; } > "$WORKERS.next" && sync "$WORKERS.next" && mv -f "$WORKERS.next" "$WORKERS"
+}
 old_workers() {
-    local all
-    all=$(grep -las '^nginx: ' "$PROC"/[0-9]*/cmdline 2>/dev/null) || true
-    [ -n "$all" ] || { echo unread; return; }
-    { grep -las '^nginx: worker process is shutting down' $all 2>/dev/null || true; } | wc -l | tr -d ' '
+    local now list pid born birth parent known=0 closing
+    now=$(workers) && [ -n "$now" ] || { echo unread; return; }
+    closing=$(grep -c ' is shutting down' <<<"$now") || true
+    if [ -e "$WORKERS" ]; then
+        list=$(cat "$WORKERS" 2>/dev/null) || { echo unread; return; }
+        [[ "$(head -n 1 <<<"$list")" == "before ${1:-}"* ]] && [ "$(tail -n 1 <<<"$list")" = "end $(($(wc -l <<<"$list") - 2))" ] || { echo unread; return; }
+        while read -r pid born; do
+            [[ "$pid $born" =~ ^[1-9][0-9]*\ [0-9]+$ ]] && birth "$pid" || { echo unread; return; }
+            [ "$birth" != "$born" ] || known=$((known + 1))
+        done < <(sed '1d;$d' <<<"$list")
+    elif [ -n "${1:-}" ]; then
+        echo unread
+        return
+    fi
+    echo $((known > closing ? known : closing))
+}
+drained() {
+    local waited=0
+    while :; do
+        left=$(old_workers "$1")
+        [ "$left" != 0 ] || return 0
+        [ "$waited" -lt "$2" ] || return 1
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+busy() {
+    local id
+    id=$(stat -c %i "$LOCK" 2>/dev/null) && [ -r "$PROC/locks" ] || return 0
+    grep -qE ":$id [0-9]+ " "$PROC/locks"
+}
+schema_floor() {
+    local floor
+    floor=$(cat "$FLOOR" 2>/dev/null) && [[ "$floor" =~ ^[0-9]{3}$ ]] && echo "$floor" || echo unread
+}
+may_open() {
+    local floor
+    floor=$(schema_floor)
+    if [ "$floor" = "$A_SCHEMA" ]; then say "the schema change has not started (floor $floor)"; return 0; fi
+    say "the schema change has started or cannot be ruled out (floor $floor), so both servers of ${A_IMAGE:0:8} must be stopped"
+    a_is_gone
 }
 sums() { find "$NGINX" -type f ! -path '*/ssl/*' ! -name '*.pem' ! -name '*.key' -exec sha256sum {} + | sort -k 2; }
 lock() {
@@ -131,6 +206,10 @@ undo() {
     trap - EXIT INT TERM HUP
     rm -f "$NEXT"
     [ "$changing" = yes ] || exit "$code"
+    if ! may_open && { [ "$fresh" = no ] || nginx_test; }; then
+        echo "[hold] ACTION REQUIRED: the hold is not confirmed as complete and it stays, because servers of ${A_IMAGE:0:8} may still run on the changed schema. Run status, then on again" >&2
+        exit 2
+    fi
     echo "[hold] the hold could not be confirmed, removing it" >&2
     rm -f "$HOLD"
     if nginx_test && nginx_reload && steady free; then
@@ -141,10 +220,11 @@ undo() {
     exit 2
 }
 turn_on() {
-    local mark stamp waited=0 left
+    local mark stamp left
     window 21600 || refuse "turning it on is allowed from 00:00 to 06:00 KST"
     lock
     ready
+    [ "$(schema_floor)" != unread ] || refuse "$FLOOR could not be read, the hold could not be turned off again"
     mark=$(written)
     if complete && [ "$(loaded)" = "$mark" ] && steady held "$mark"; then
         say "already on since $mark"
@@ -158,15 +238,15 @@ turn_on() {
         nginx_test || refuse "nginx -t rejects the current files"
         [ -z "$(ss -ltnH "sport = :$PORT")" ] || refuse "port $PORT is in use"
         steady free || refuse "the routes do not answer 401 before the change"
-        [ "$(old_workers)" != unread ] || refuse "the nginx workers could not be read"
         stamp=$(clock) mark=hold-$stamp
         umask 077
         mkdir -p "$KEEP"
         tar -czf "$KEEP/$stamp.tar.gz" --exclude=ssl --exclude='*.pem' --exclude='*.key' -C "${NGINX%/*}" "${NGINX##*/}" && sums > "$KEEP/$stamp.sums" || refuse "the backup could not be written"
+        remember "$mark" || refuse "the nginx workers could not be read"
         render "$mark" > "$NEXT" && chmod 644 "$NEXT" && sync "$NEXT"
         trap undo EXIT
         trap 'exit 1' INT TERM HUP
-        changing=yes
+        changing=yes fresh=yes
         mv -f "$NEXT" "$HOLD"
         nginx_test || { echo "[hold] nginx -t rejects the hold" >&2; exit 3; }
         nginx_reload || { echo "[hold] the reload failed" >&2; exit 3; }
@@ -174,22 +254,16 @@ turn_on() {
         complete || { echo "[hold] the hold file changed meanwhile" >&2; exit 3; }
         say "backup: $KEEP/$stamp.tar.gz"
     fi
-    while :; do
-        left=$(old_workers)
-        [ "$left" != 0 ] || break
-        if [ "$waited" -ge "$WORKER_WAIT" ]; then
-            echo "[hold] $left nginx workers of before still pass on earlier requests after ${WORKER_WAIT}s, giving up. Do not start the release" >&2
-            exit 3
-        fi
-        sleep 2
-        waited=$((waited + 2))
-    done
+    if ! drained "$mark" "$WORKER_WAIT"; then
+        echo "[hold] nginx workers of before that are not confirmed gone: $left after ${WORKER_WAIT}s, giving up. Do not start the release" >&2
+        exit 3
+    fi
     changing=no
     trap - EXIT INT TERM HUP
-    say "ON and complete ($mark): imports and exports answer 503, no earlier nginx worker is left. Turn it off before 07:00 KST"
+    say "ON and complete ($mark): imports and exports answer 503, every nginx worker of before is gone. Turn it off before 06:55 KST"
 }
 turn_off() {
-    local mark stamp now changed
+    local mark stamp now changed left
     window 25200 || refuse "turning it off is allowed from 00:00 to 07:00 KST"
     lock
     route_matches || refuse "the route files on disk are not the running route, use the route tool first"
@@ -197,9 +271,11 @@ turn_off() {
     rm -f "$NEXT"
     if [ ! -e "$HOLD" ] && steady free; then
         say "already off"
+        settled
         return
     fi
-    mkdir -p "$KEEP"
+    may_open || refuse "the hold stays until both servers of ${A_IMAGE:0:8} are stopped. Apply the same release again"
+    remember "off-$(clock)" || refuse "the nginx workers could not be read"
     if [ -e "$HOLD" ]; then mv -f "$HOLD" "$KEEP/removed.conf"; fi
     if ! nginx_test; then
         echo "[hold] ACTION REQUIRED: the hold file is removed but nginx -t rejects the other files, nginx was not reloaded and still blocks" >&2
@@ -213,44 +289,64 @@ turn_off() {
         changed=$(diff "$KEEP/$stamp.sums" - <<<"$now" | sed -n 's/^[<>] [0-9a-f]*  //p' | sort -u) || true
         if [ -z "$changed" ]; then say "every nginx file is byte for byte the one of before"; else say "files that differ from before (a release rewrites the two sairo-api files):" $changed; fi
     fi
+    settled
+}
+settled() {
+    drained "" "$OFF_WAIT" || { echo "[hold] nginx workers of before that are not confirmed gone: $left. Run status until it says OFF" >&2; exit 11; }
 }
 show() {
-    local mark run file=absent code=0 left
-    mark=$(written) run=$(loaded) left=$(old_workers)
+    local mark run file=absent code=0 left route=NO
+    mark=$(written) run=$(loaded) left=$(old_workers "$(written)")
     if [ -e "$HOLD" ]; then if complete; then file=complete; else file=BROKEN; fi; fi
     say "file: $file ${mark:-}"
     say "running: ${run:-none}"
     say "nginx workers of an earlier configuration: $left"
-    if route_matches; then say "route files name the running route: yes"; else say "route files name the running route: NO"; fi
+    if route_matches; then route=yes; fi
+    say "route files name the running route: $route"
+    say "schema floor: $(schema_floor), $A_SCHEMA means that the schema change has not started"
     if nginx_test; then say "files on disk: accepted by nginx -t"; else say "files on disk: REJECTED by nginx -t"; code=11; fi
     if [ -n "$run" ]; then say "on for $((($(clock) - ${run#hold-}) / 60)) minutes"; fi
     if [ "$file" = absent ] && [ -z "$run" ]; then
-        if [ "$code" = 0 ] && free; then say "STATE: OFF"; return; fi
+        if [ "$code" = 0 ] && free; then
+            if [ "$route" != yes ]; then
+                told="the route files on disk are not the running route"
+            elif [ "$left" != 0 ]; then
+                told="nginx workers of before that are not confirmed gone: $left"
+            elif busy; then
+                told="the deployment lock is in use, a release or a hold command still runs"
+            else
+                say "server: OFF"
+                return
+            fi
+        fi
     elif [ "$file" = complete ] && [ "$run" = "$mark" ] && [ "$left" = 0 ] && [ "$code" = 0 ] && held "$mark"; then
-        say "STATE: ON, imports and exports are blocked"
+        say "server: ON, imports and exports are blocked"
         exit 10
     fi
-    say "STATE: NOT CLEAR, neither on nor off is confirmed. $told"
+    say "server: NOT CLEAR, neither on nor off is confirmed. $told"
     exit 11
 }
-retired() {
+a_is_gone() {
     local ids id name state image bad=0 running=0
-    [[ "$OLD" =~ ^[0-9a-f]{40}$ ]] || refuse "give the full SHA of the old image"
-    ids=$(timeout -k 1 20 docker ps -aq --no-trunc) || refuse "docker could not be read"
+    ids=$(timeout -k 1 20 docker ps -aq --no-trunc) || { say "docker could not be read"; return 1; }
     for id in $ids; do
         IFS='|' read -r name state image < <(timeout -k 1 10 docker inspect -f '{{.Name}}|{{.State.Status}}|{{.Config.Image}}' "$id") || { say "$id could not be read"; bad=1; continue; }
         name=${name#/}
-        if [[ "$name" == sairo-* ]] || [[ "$image" == *":$OLD"* ]]; then say "$name $state ${image##*/}"; fi
+        if [[ "$name" == sairo-* ]] || [[ "$image" == *":$A_IMAGE"* ]]; then say "$name $state ${image##*/}"; fi
         case "$state" in exited | dead | created) continue ;; esac
-        if [[ "$image" == *":$OLD"* ]]; then
+        if [[ "$image" == *":$A_IMAGE"* ]]; then
             bad=1
         elif [[ "$name" == sairo-api* ]]; then
             if [[ "$image" =~ :[0-9a-f]{40}$ ]]; then running=$((running + 1)); else say "the image of $name cannot be judged"; bad=1; fi
         fi
     done
-    if [ "$bad" = 0 ] && [ "$running" -ge 2 ]; then say "RETIRED: no container of ${OLD:0:8} runs, $running newer servers run"; return; fi
-    say "NOT RETIRED: do not turn the hold off as a success"
-    exit 5
+    if [ "$bad" = 0 ] && [ "$running" -ge 2 ]; then say "RETIRED: no container of ${A_IMAGE:0:8} runs, $running newer servers run"; return; fi
+    say "NOT RETIRED: a container of ${A_IMAGE:0:8} is not stopped, or fewer than two newer servers run ($running)"
+    return 1
+}
+retired() {
+    [ "$OLD" = "$A_IMAGE" ] || refuse "this tool is for $A_IMAGE only"
+    a_is_gone || { say "do not turn the hold off"; exit 5; }
 }
 told=""
 case "$MODE" in on) turn_on ;; off) turn_off ;; status) show ;; retired) retired ;; esac

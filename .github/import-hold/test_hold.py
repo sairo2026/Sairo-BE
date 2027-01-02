@@ -29,6 +29,10 @@ ROUTE = NGINX / "conf.d" / "sairo-api-route.conf"
 UPSTREAM = NGINX / "conf.d" / "sairo-api-upstream.conf"
 SAIRO = Path("/opt/sairo")
 LOCK = SAIRO / ".sairo-deploy.lock"
+FLOOR = SAIRO / "minimum-runtime-schema"
+WORKERS = SAIRO / "nginx-hold" / "workers"
+OLD = {"api-alt": release.OLD_TAG, "api-ops-alt": release.OLD_TAG}
+NEW = {"api": release.NEW_TAG, "api-ops": release.NEW_TAG}
 DOMAIN = "api.sairo.agency"
 NIGHT = "date -u -d '2027-01-02T16:00:00Z' +%s"
 SITE = """server {
@@ -186,6 +190,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(SAIRO, ignore_errors=True)
         SAIRO.mkdir()
         LOCK.touch()
+        FLOOR.write_text("132\n")
         (NGINX / "sites-available" / "sairo").write_text(SITE)
         (NGINX / "sites-enabled" / "sairo").symlink_to("../sites-available/sairo")
         serve(8081, 8083, release.OLD_TAG)
@@ -239,6 +244,9 @@ class Base(unittest.TestCase):
         names = subprocess.run(["docker", "ps", "-aq", "--filter", "name=sairo-"], capture_output=True, text=True).stdout.split()
         if names:
             subprocess.run(["docker", "rm", "-f", *names], check=True, capture_output=True)
+
+    def stop_containers(self, *names):
+        subprocess.run(["docker", "stop", "-t", "1", *(f"sairo-{name}-1" for name in names)], check=True, capture_output=True)
 
     def start_containers(self, containers):
         self.addCleanup(self.remove_containers)
@@ -501,6 +509,163 @@ class HoldTest(Base):
         self.assertEqual(self.run_hold("retired", "abc").returncode, 1)
 
 
+    def test_off_needs_an_unchanged_schema_or_both_old_servers_stopped(self):
+        self.turn_on()
+        kept = HOLD.read_bytes()
+
+        def refused(text, **options):
+            result = self.run_hold("off", **options)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("the hold stays until both servers of c5d3b4d8 are stopped", result.stderr)
+            self.assertIn(text, result.stdout)
+            self.assertEqual(HOLD.read_bytes(), kept)
+            self.assertEqual(self.run_hold("status").returncode, 10)
+            self.assert_on()
+
+        self.start_containers({**NEW, **OLD})
+        for floor in ("169\n", "133\n", "131\n", "", "0132\n", "132 x\n", None):
+            if floor is None:
+                FLOOR.unlink()
+            else:
+                FLOOR.write_text(floor)
+            with self.subTest(floor=floor):
+                refused("NOT RETIRED")
+        FLOOR.write_text("169\n")
+        self.stop_containers("api-alt")
+        refused("NOT RETIRED")
+        self.stop_containers("api-ops-alt")
+        refused("docker could not be read", edits=(("told=\"\"\ncase", "docker() { return 1; }\ntimeout() { shift 3; \"$@\"; }\ntold=\"\"\ncase"),))
+        self.stop_containers("api")
+        refused("NOT RETIRED")
+        subprocess.run(["docker", "start", "sairo-api-1"], check=True, capture_output=True)
+        off = self.run_hold("off")
+        self.assertEqual(off.returncode, 0)
+        self.assertIn("RETIRED: no container", off.stdout)
+        self.assert_off()
+        FLOOR.write_text("132\n")
+        self.turn_on()
+        self.start_containers(OLD)
+        off = self.run_hold("off")
+        self.assertEqual(off.returncode, 0)
+        self.assertIn("the schema change has not started", off.stdout)
+        self.assert_off()
+        FLOOR.unlink()
+        result = self.run_hold("on")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be turned off again", result.stderr)
+        self.assertEqual(tree(), self.before)
+
+    def test_a_repeated_on_that_cannot_finish_keeps_the_hold_after_the_schema_change(self):
+        self.turn_on()
+        kept = HOLD.read_bytes()
+        FLOOR.write_text("169\n")
+        self.start_containers(OLD)
+        conn = connect()
+        conn.putrequest("POST", "/api/customers", skip_host=True)
+        for name, value in (("Host", DOMAIN), ("Cookie", "session=yes"), ("Content-Length", "4")):
+            conn.putheader(name, value)
+        conn.endheaders()
+        conn.send(b"x")
+        time.sleep(0.5)
+        subprocess.run(["systemctl", "reload", "nginx"], check=True)
+        until(lambda: old_workers() == 1)
+        result = self.run_hold("on", wait=4)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("it stays", result.stderr)
+        self.assertEqual(HOLD.read_bytes(), kept)
+        self.assert_on()
+        self.assertEqual(self.run_hold("status").returncode, 11)
+        conn.send(b"xxx")
+        self.assertEqual(conn.getresponse().status, 200)
+        conn.close()
+        until(lambda: old_workers() == 0)
+        self.turn_on()
+        self.assertEqual(HOLD.read_bytes(), kept)
+        self.assertEqual(self.run_hold("status").returncode, 10)
+
+    def test_a_worker_of_before_that_never_says_it_shuts_down_is_not_overlooked(self):
+        master = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", "nginx"], capture_output=True, text=True).stdout.strip()
+        workers = Path(f"/proc/{master}/task/{master}/children").read_text().split()
+        self.assertGreater(len(workers), 1)
+        frozen = int(workers[0])
+        self.addCleanup(lambda: Path(f"/proc/{frozen}").exists() and os.kill(frozen, signal.SIGCONT))
+        os.kill(frozen, signal.SIGSTOP)
+        result = self.run_hold("on", wait=6)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("not confirmed gone: 1 after", result.stderr)
+        until(lambda: old_workers() == 0)
+        self.assertEqual(Path(f"/proc/{frozen}/cmdline").read_bytes().rstrip(b"\0"), b"nginx: worker process")
+        self.assertEqual(tree(), self.before)
+        status = self.run_hold("status")
+        self.assertEqual(status.returncode, 11)
+        self.assertIn("not confirmed gone: 1", status.stdout)
+        os.kill(frozen, signal.SIGCONT)
+        until(lambda: not Path(f"/proc/{frozen}").exists())
+        self.assertEqual(self.run_hold("status").returncode, 0)
+        self.turn_on()
+        listed = WORKERS.read_text().split("\n")
+        self.assertRegex(listed[0], "^before hold-[0-9]{10}$")
+        self.assertEqual(listed[-2], f"end {len(workers)}")
+
+    def test_workers_that_cannot_be_read_are_never_taken_as_gone(self):
+        fake = SAIRO / "proc"
+        edits = (("PROC=/proc", f"PROC={fake}"), ("main_pid() { timeout", "main_pid() { echo 10; return; timeout"))
+
+        def process(pid, title, parent, start):
+            folder = fake / str(pid)
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(parents=True)
+            (folder / "cmdline").write_bytes(title)
+            (folder / "stat").write_text(f"{pid} (a) b) S {parent} " + "0 " * 17 + f"{start} 0 0\n")
+
+        def refused(**options):
+            result = self.run_hold("on", **options)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("the nginx workers could not be read", result.stderr)
+            self.assertEqual(tree(), self.before)
+
+        refused(edits=(("main_pid() { timeout", "main_pid() { echo 1; return; timeout"),))
+        refused(edits=(("main_pid() { timeout", "main_pid() { echo; return; timeout"),))
+        process(10, b"nginx: master process /usr/sbin/nginx\0", 1, 5)
+        process(12, b"", 2, 5)
+        refused(edits=edits)
+        for name, damage in (("no start time", lambda: (fake / "11/stat").write_text("11 (nginx) S 10\n")),
+                             ("stat", lambda: ((fake / "11/stat").unlink(), (fake / "11/stat").mkdir())),
+                             ("title", lambda: ((fake / "11/cmdline").unlink(), (fake / "11/cmdline").mkdir()))):
+            process(11, b"nginx: worker process\0", 10, 7)
+            damage()
+            with self.subTest(name):
+                refused(edits=edits)
+        self.turn_on()
+        whole = WORKERS.read_text()
+        mark = whole.split("\n")[0].split(" ")[1]
+        for name, text in (("cut", whole[:-7]), ("another hold", whole.replace(mark, "hold-1700000000")), ("odd line", whole.replace("\n", "\nx ", 1)), ("none", None)):
+            with self.subTest(name):
+                if text is None:
+                    WORKERS.unlink()
+                else:
+                    WORKERS.write_text(text)
+                self.assertEqual(self.run_hold("status").returncode, 11)
+        result = self.run_hold("on", wait=4)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("not confirmed gone: unread", result.stderr)
+        self.assertEqual(tree(), self.before)
+
+    def test_off_is_not_stated_while_the_lock_is_used_or_the_route_differs(self):
+        self.assertEqual(self.run_hold("status").returncode, 0)
+        with subprocess.Popen(["flock", str(LOCK), "sleep", "300"], start_new_session=True) as holder:
+            time.sleep(0.5)
+            status = self.run_hold("status")
+            self.assertEqual(status.returncode, 11)
+            self.assertIn("the deployment lock is in use", status.stdout)
+            os.killpg(holder.pid, signal.SIGKILL)
+        self.assertEqual(self.run_hold("status").returncode, 0)
+        write_routes(8080, 8082, release.NEW_TAG)
+        status = self.run_hold("status")
+        self.assertEqual(status.returncode, 11)
+        self.assertIn("not the running route", status.stdout)
+
+
 class ReleaseTest(Base):
     def setUp(self):
         super().setUp()
@@ -562,6 +727,13 @@ class ReleaseTest(Base):
         print("servers the release left running", servers)
         self.start_containers(servers)
         self.assertEqual(self.run_hold("retired", release.OLD_TAG).returncode, code)
+        if code:
+            kept = HOLD.read_bytes()
+            off = self.run_hold("off")
+            self.assertEqual(off.returncode, 1)
+            self.assertIn("the hold stays until both servers", off.stderr)
+            self.assertEqual(HOLD.read_bytes(), kept)
+            self.assertEqual(self.run_hold("status").returncode, 10)
 
     def deploy(self, migrates=True, **env):
         thread = threading.Thread(target=self.watch)
@@ -579,6 +751,7 @@ class ReleaseTest(Base):
         migrated = [line for line in self.release.docker_log().splitlines() if " migrate" in line and " run " in line]
         floor = (self.release.deploy_dir / "minimum-runtime-schema").read_text().strip()
         print("migration commands", len(migrated), "schema floor", floor)
+        FLOOR.write_text(floor + "\n")
         self.assertEqual((bool(migrated), floor), (migrates, "169" if migrates else "132"))
         return result
 
@@ -592,6 +765,7 @@ class ReleaseTest(Base):
         self.assertEqual(HOLD.read_bytes(), kept)
         self.assertEqual(self.run_hold("status").returncode, 10)
         self.assert_on("member-1", "ops-1")
+        self.check_retired(0)
         off = self.run_hold("off")
         self.assertEqual(off.returncode, 0)
         self.assertIn("files that differ from before", off.stdout)
@@ -600,7 +774,6 @@ class ReleaseTest(Base):
         self.assertEqual({k for k in after if after[k] != self.before.get(k)} | (self.before.keys() - after.keys()), {str(UPSTREAM), str(ROUTE)})
         self.assertIn(b"127.0.0.1:8080 max_fails=0;", UPSTREAM.read_bytes())
         self.assertEqual(self.run_hold("status").returncode, 0)
-        self.check_retired(0)
 
     def leftover(self, env, left):
         self.running("api-alt", "api-ops-alt")
@@ -636,7 +809,6 @@ class ReleaseTest(Base):
         self.assertIn("nginx did not accept the split routing change", result.stderr)
         self.assertEqual(self.servers, {"/api/me": ["member-2"], "/api/ops/me": ["ops-2", "ops-1", "ops-2"]})
         self.after_a_failed_release(kept, "member-2", "ops-2")
-        self.check_retired(5)
 
     def test_a_new_member_that_never_gets_ready_returns_the_operator_route(self):
         self.running("api-alt", "api-ops-alt")
@@ -663,9 +835,8 @@ class ReleaseTest(Base):
         self.assertEqual(HOLD.read_bytes(), kept)
         self.assertEqual(self.run_hold("status").returncode, 10)
         self.assert_on(member, ops)
-        self.assertEqual(self.run_hold("off").returncode, 0)
-        self.assert_off(member, ops)
-        self.assertEqual(self.run_hold("status").returncode, 0)
+        self.check_retired(5)
+        self.assert_on(member, ops)
 
     def test_a_broken_hold_file_stops_the_switch_and_the_old_servers_keep_serving(self):
         self.running("api-alt", "api-ops-alt")

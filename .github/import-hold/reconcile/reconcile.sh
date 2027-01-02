@@ -35,10 +35,13 @@ CREATE TEMP TABLE i AS SELECT * FROM public.billing_invoice ORDER BY id LIMIT 1;
 UPDATE i SET id = 9401, status = 'UNBILLED', created_at = '2027-01-03 01:07+09', billing_period_start = '2030-01-01'; INSERT INTO public.billing_invoice SELECT * FROM i;
 UPDATE i SET id = 9402, status = 'PAID', billing_period_start = '2030-02-01'; INSERT INTO public.billing_invoice SELECT * FROM i;
 UPDATE i SET id = 9403, status = 'PROCESSING', billing_period_start = '2030-03-01', created_at = '2026-12-01'; INSERT INTO public.billing_invoice SELECT * FROM i;
-INSERT INTO public.billing_charge_attempt (id, invoice_id, attempt_no, attempted_at, result, pg_order_id, idempotency_key, resolved_at, failure_category) VALUES
-  (9501, 9402, 1, '2027-01-03 01:07+09', 'SUCCESS', 'order-9501', '00000000-0000-4000-8000-000000009501', '2027-01-03 01:08+09', NULL),
-  (9502, 9403, 1, '2026-12-01 01:07+09', 'PROCESSING', 'order-9502', '00000000-0000-4000-8000-000000009502', NULL, NULL),
-  (9503, 9403, 2, '2027-01-02 01:07+09', 'FAILED', 'order-9503', '00000000-0000-4000-8000-000000009503', '2027-01-02 01:08+09', 'OTHER');
+INSERT INTO public.billing_charge_attempt (id, invoice_id, attempt_no, attempted_at, result, pg_order_id, idempotency_key, resolved_at, failure_category, failure_reason) VALUES
+  (9501, 9402, 1, '2027-01-03 01:07+09', 'SUCCESS', 'order-9501', '00000000-0000-4000-8000-000000009501', '2027-01-03 01:08+09', NULL, NULL),
+  (9502, 9403, 1, '2026-12-01 01:07+09', 'PROCESSING', 'order-9502', '00000000-0000-4000-8000-000000009502', NULL, NULL, 'NOT_SENT_YET UNBILLED null null'),
+  (9503, 9403, 2, '2027-01-02 01:07+09', 'FAILED', 'order-9503', '00000000-0000-4000-8000-000000009503', '2027-01-02 01:08+09', 'OTHER', 'x'),
+  (9504, 9403, 3, '2027-01-03 01:07+09', 'FAILED', 'order-9504', '00000000-0000-4000-8000-000000009504', '2027-01-03 01:08+09', 'OTHER', 'NOT_SENT_BY_FINAL_CHECK'),
+  (9505, 9403, 4, '2027-01-03 01:07+09', 'FAILED', 'order-9505', '00000000-0000-4000-8000-000000009505', '2027-01-03 01:08+09', 'OTHER', 'NOT_SENT_BY_FINAL_CHECK 김가나'),
+  (9506, 9403, 5, '2027-01-03 01:07+09', 'FAILED', 'order-9506', '00000000-0000-4000-8000-000000009506', '2027-01-03 01:08+09', 'OTHER', 'CLOSED_BY_ORDER_INQUIRY');
 SQL
 }
 cat > "$out/expected.txt" <<'X'
@@ -51,8 +54,11 @@ F3 export|9201|FULL FAILED|01-03 01:13:00
 F4 job|9301|billing-renewal FAILED attempts 1 X|01-03 01:06:00
 F4 job|9302|billing-renewal RUNNING attempts 1 -|12-30 01:05:00
 F4 job|9303|billing-renewal SUCCESS attempts 2 -|01-03 01:06:00
-F5 payment attempt|9501|invoice 9402 PAID attempt 1 SUCCESS -|01-03 01:08:00
-F5 payment attempt|9502|invoice 9403 PROCESSING attempt 1 PROCESSING -|12-01 01:07:00
+F5 payment attempt|9501|invoice 9402 PAID attempt 1 SUCCESS - -|01-03 01:08:00
+F5 payment attempt|9502|invoice 9403 PROCESSING attempt 1 PROCESSING - before-send|12-01 01:07:00
+F5 payment attempt|9504|invoice 9403 PROCESSING attempt 3 FAILED OTHER not-sent|01-03 01:08:00
+F5 payment attempt|9505|invoice 9403 PROCESSING attempt 4 FAILED OTHER answered|01-03 01:08:00
+F5 payment attempt|9506|invoice 9403 PROCESSING attempt 5 FAILED OTHER closed|01-03 01:08:00
 F6 invoice without attempt|9401|SUBSCRIPTION UNBILLED|01-03 01:07:00
 X
 prepare upgraded base
@@ -68,7 +74,7 @@ for db in base upgraded; do
   faults "$db"
   read_items "$db" > "$out/$db-after.txt"
   diff "$out/$db-before.txt" "$out/$db-after.txt" | sed -n 's/^> //p' | grep -v '|total|' | sort > "$out/$db-added.txt" || true
-  if diff "$out/expected.txt" "$out/$db-added.txt"; then pass "$db lists exactly the twelve faults"; else fail "$db items differ"; fi
+  if diff "$out/expected.txt" "$out/$db-added.txt"; then pass "$db lists exactly the fifteen faults"; else fail "$db items differ"; fi
   for kind in F1 F2 F3 F4 F5 F6; do
     expect "$db $kind total" "$(grep "^$kind .*|total|" "$out/$db-after.txt" | cut -d'|' -f3)" "$(grep "^$kind " "$out/$db-after.txt" | grep -vc '|total|')"
   done

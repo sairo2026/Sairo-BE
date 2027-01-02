@@ -13,7 +13,7 @@ sys.path.insert(0,HERE)
 import hold_run
 SHA='a'*40
 class Runner(unittest.TestCase):
-    def go(self,*args,code=0,status=None,seen=None,locked=False,result=True,left=60):
+    def go(self,*args,code=0,status=None,seen=None,locked=False,result=True,left=60,lists=None):
         sent=[]; self.sent=sent
         self.asked=[]
         def require(minutes):
@@ -26,7 +26,15 @@ class Runner(unittest.TestCase):
             def __init__(lock,hub): pass
             def require_owner(lock,now,run_id,target,seconds): self.asked.append(('owner',run_id,target,seconds))
         clock.require=require; gate.verify=verify; gate.Lock=Lock
-        fake.aws=lambda *a,timeout: sent.append(a) or {'Command':{'CommandId':'c'}}
+        lists=list(lists or ([],[('c','on','Success')]))
+        def aws(*a,timeout):
+            if a[1]=='list-commands':
+                self.assertEqual(a[2:5],('--instance-id','i-0','--filters')); self.assertRegex(a[5],r'^key=InvokedAfter,value=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+                answer=lists.pop(0)
+                if isinstance(answer,Exception): raise answer
+                return {'Commands':[{'CommandId':i,'Comment':('SAIRO reviewed release ' if m=='other' else hold_run.COMMENT)+m,'Status':s} for i,m,s in answer]}
+            sent.append(a); return {'Command':{'CommandId':'c'}}
+        fake.aws=aws
         fake.wait=lambda cid,end: result and {'Status':status or ('Success' if code==0 else 'Failed'),'ResponseCode':code,'StandardOutputContent':'out','StandardErrorContent':''} or None
         hold_run.outside=lambda method,path: (seen or {}).get(method,401)
         sys.argv=['hold_run.py',*args]; self.text=io.StringIO()
@@ -56,6 +64,25 @@ class Runner(unittest.TestCase):
         for mode in ('on','off'):
             with self.assertRaises(SystemExit): self.go(mode,*self.release,locked=True)
             self.assertEqual(self.sent,[])
+    def test_a_state_is_confirmed_only_when_no_other_command_of_the_tool_is_open(self):
+        own=('c','status','Success')
+        for state in ('Pending','InProgress','Delayed','Cancelling','SomethingNew'):
+            lost=('lost','on',state)
+            for lists in (([lost],[lost,own]),([],[lost,own]),([lost],[('lost','on','Success'),own])):
+                self.assertEqual(self.go('status',lists=lists),11); self.assertIn('NOT CONFIRMED',self.text.getvalue()); self.assertNotIn('STATE: OFF',self.text.getvalue())
+            with self.assertRaises(SystemExit) as refused: self.go('off',*self.release,lists=([lost],))
+            self.assertIn('lost',str(refused.exception)); self.assertEqual(self.sent,[])
+            with self.assertRaises(SystemExit): self.go('on',*self.release,lists=([lost],))
+            self.assertEqual(self.go('off',*self.release,lists=([],[lost,own])),11); self.assertNotIn('CONFIRMED OFF',self.text.getvalue())
+        self.assertEqual(self.go('status',lists=([],[('lost','on','Success'),own])),11); self.assertIn('sent meanwhile',self.text.getvalue())
+        self.assertEqual(self.go('status',code=10,seen={'POST':'held'},lists=([('x','off','InProgress')],[own])),11)
+        self.assertEqual(self.go('status',lists=([],[])),11)
+        for lists in ((RuntimeError('no answer'),[own]),([],RuntimeError('no answer'))):
+            self.assertEqual(self.go('status',lists=lists),11); self.assertIn('could not be read',self.text.getvalue())
+        with self.assertRaises(SystemExit): self.go('off',*self.release,lists=(RuntimeError('no answer'),))
+        self.assertEqual(self.sent,[])
+        done=[('a','on','Success'),('b','status','Failed'),('d','on','TimedOut'),('e','off','Cancelled'),('f','other','InProgress')]
+        self.assertEqual(self.go('status',lists=(done,done+[own])),0); self.assertIn('STATE: OFF',self.text.getvalue())
     def test_unknown(self):
         self.assertEqual(self.go('on',*self.release,result=False),4)
         self.assertEqual(self.go('on',*self.release,code=-1,status='TimedOut'),4)
@@ -66,7 +93,7 @@ class Runner(unittest.TestCase):
     def test_the_script_arrives_intact(self):
         text=hold_run.command(['retired','abc'])
         r=subprocess.run([os.environ.get('TEST_BASH','bash'),'-c',text],capture_output=True,text=True)
-        self.assertEqual(r.returncode,1); self.assertIn('give the full SHA',r.stderr)
+        self.assertEqual(r.returncode,1); self.assertIn('this tool is for c5d3b4d8',r.stderr)
         r=subprocess.run([os.environ.get('TEST_BASH','bash'),'-c',text.replace("printf %s '","printf %s 'H4",1)],capture_output=True,text=True)
         self.assertEqual(r.returncode,1); self.assertIn('did not arrive intact',r.stderr)
 if __name__=='__main__': unittest.main()

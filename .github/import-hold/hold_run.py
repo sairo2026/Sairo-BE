@@ -1,10 +1,10 @@
-import argparse,base64,gzip,hashlib,json,os,re,sys,tempfile,time,urllib.error,urllib.request
+import argparse,base64,datetime,gzip,hashlib,json,os,re,sys,tempfile,time,urllib.error,urllib.request
 HERE=os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0,os.environ.get('HOLD_ROUTE_TOOL') or os.path.join(HERE,'..','..','0102-tools','v23'))
 import route_run as route
-WANTED={'on':0,'off':0,'status':None,'retired':0}
+MODES=('on','off','status','retired'); COMMENT='SAIRO import and export hold '
 def arguments():
-    p=argparse.ArgumentParser(); p.add_argument('mode',choices=list(WANTED)); p.add_argument('old',nargs='?')
+    p=argparse.ArgumentParser(); p.add_argument('mode',choices=MODES); p.add_argument('old',nargs='?')
     p.add_argument('--run-id'); p.add_argument('--sha')
     a=p.parse_args()
     if (a.mode=='retired')!=bool(a.old and re.fullmatch('[0-9a-f]{40}',a.old)): route.refuse('retired, and only retired, takes the full SHA of the old image')
@@ -25,12 +25,30 @@ def command(words):
     return ("s=$(printf %s '"+body+"' | base64 -d | gzip -dc) && [ \"$(printf %s \"$s\" | sha256sum | cut -c1-64)\" = "+hashlib.sha256(text).hexdigest()
         +" ] && printf %s \"$s\" | bash -n || { echo '[hold] refused: the script did not arrive intact' >&2; exit 1; }; exec bash -c \"$s\" hold "+' '.join(words))
 def send(words,limit,end):
-    req={'DocumentName':'AWS-RunShellScript','InstanceIds':[route.IID],'Comment':'SAIRO import and export hold '+words[0],'TimeoutSeconds':60,'Parameters':{'commands':[command(words)],'executionTimeout':[str(limit)]}}
+    req={'DocumentName':'AWS-RunShellScript','InstanceIds':[route.IID],'Comment':COMMENT+words[0],'TimeoutSeconds':60,'Parameters':{'commands':[command(words)],'executionTimeout':[str(limit)]}}
     handle,path=tempfile.mkstemp(prefix='ssm-hold-',suffix='.json')
     try:
         with os.fdopen(handle,'w',encoding='ascii') as f: json.dump(req,f)
         return route.aws('ssm','send-command','--cli-input-json','file://'+path.replace('\\','/'),timeout=min(120,end-time.monotonic()))['Command']['CommandId']
     finally: os.unlink(path)
+def commands():
+    since=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    found=route.aws('ssm','list-commands','--instance-id',route.IID,'--filters','key=InvokedAfter,value='+since,timeout=60)
+    if found.get('NextToken'): raise RuntimeError('the command list is not complete')
+    return {c['CommandId']:c['Status'] for c in found['Commands'] if (c.get('Comment') or '').startswith(COMMENT)}
+def unfinished(found): return sorted(c for c,status in found.items() if status not in('Success','Failed','TimedOut','Cancelled'))
+def earlier():
+    try: found=commands()
+    except Exception as e: return None,'the command list could not be read: '+ascii(e)
+    left=unfinished(found)
+    return found,'commands of this tool that have not finished: '+' '.join(left) if left else ''
+def alone(found,why,cid):
+    if why: return why
+    now,why=earlier()
+    if why: return why
+    if cid not in now: return 'this command is not in the command list yet'
+    new=sorted(set(now)-set(found)-{cid})
+    return 'commands of this tool were sent meanwhile: '+' '.join(new) if new else ''
 def outside(method,path):
     request=urllib.request.Request('https://api.sairo.agency'+path,data=b'' if method=='POST' else None,method=method,headers={'User-Agent':'release-check'})
     try: r=urllib.request.build_opener(route.First).open(request,timeout=10)
@@ -49,10 +67,13 @@ def main():
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,'reconfigure'): stream.reconfigure(errors='backslashreplace')
     a=arguments(); limit=600 if a.mode in('on','off') else 180
-    if a.mode in('on','off'): owned(a,15 if a.mode=='on' else 5)
-    try: return follow(a,limit)
+    found,why=earlier()
+    if a.mode in('on','off'):
+        if why: route.refuse('nothing was sent, '+why)
+        owned(a,15 if a.mode=='on' else 5)
+    try: return follow(a,limit,found,why)
     except (Exception,KeyboardInterrupt) as e: print('RESULT UNKNOWN: the command may have been sent, run status before anything else:',ascii(e)); return 4
-def follow(a,limit):
+def follow(a,limit,found,why):
     end=time.monotonic()+limit+180
     cid=send([a.mode]+([a.old] if a.old else []),limit,end)
     print('command',cid,flush=True)
@@ -62,10 +83,14 @@ def follow(a,limit):
     print(r['Status'],r['ResponseCode']); print(clean(r['StandardOutputContent'])[-6000:]); print(clean(r['StandardErrorContent'])[-3000:])
     code=r['ResponseCode']
     if not(r['Status']=='Success' and code==0) and not(r['Status']=='Failed' and code in(1,2,3,5,10,11)): print('RESULT UNKNOWN: %s, run status before anything else'%r['Status']); return 4
-    if a.mode in('on','off') and code==0 and not seen_outside(a.mode=='on'):
-        print('ACTION REQUIRED: the server reports %s but it does not look so from outside. Do not start the release, run status'%a.mode); return 2
-    if a.mode=='status' and code in(0,10) and not seen_outside(code==10): print('ACTION REQUIRED: the server and the outside do not agree'); return 2
-    if a.mode=='on' and code==0: print('CONFIRMED ON. Turn it off after the release, also when the release fails')
-    if a.mode=='off' and code==0: print('CONFIRMED OFF')
+    if a.mode=='retired' or not(code==0 or a.mode=='status' and code==10): return code
+    on=a.mode=='on' or code==10
+    why=alone(found,why,cid)
+    if why: print('STATE: NOT CONFIRMED, the server reports %s but %s. Run status again'%('ON' if on else 'OFF',why)); return 11
+    if not seen_outside(on):
+        print('ACTION REQUIRED: the server reports %s but it does not look so from outside. Do not start the release, run status'%('ON' if on else 'OFF')); return 2
+    print('STATE: ON' if on else 'STATE: OFF')
+    if a.mode=='on': print('CONFIRMED ON. It stays until both servers of the old version are stopped')
+    if a.mode=='off': print('CONFIRMED OFF')
     return code
 if __name__=='__main__': sys.exit(main())
