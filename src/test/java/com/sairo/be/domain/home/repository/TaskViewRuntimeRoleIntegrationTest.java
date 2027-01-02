@@ -110,6 +110,19 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 검사_조건을_확인한_이전의_검증은_조건이_없거나_확인되지_않으면_거절한다() throws Exception {
+    roles.assertVerifyRejects(
+        178,
+        List.of(
+            "ALTER TABLE public.task DROP CONSTRAINT task_view_kind_check",
+            "ALTER TABLE public.task DROP CONSTRAINT task_view_kind_check,"
+                + " ADD CONSTRAINT task_view_kind_check CHECK (view_kind IN ('PERSONAL',"
+                + " 'ASSIGNED', 'SHARED', 'SHARED_AUTO')) NOT VALID"));
+    roles.rehearseRollback(178);
+    assertThat(roles.verified(178)).isTrue();
+  }
+
+  @Test
   void 배포_SQL은_없는_색인을_다시_만들고_빈_구분을_모두_채운다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     for (int i = 0; i < 1_203; i++) {

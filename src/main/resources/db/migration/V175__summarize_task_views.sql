@@ -304,7 +304,6 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'ix_task_view_pending index is not valid';
         END IF;
-        ALTER TABLE public.task VALIDATE CONSTRAINT task_view_kind_check;
     END IF;
 END;
 $$;

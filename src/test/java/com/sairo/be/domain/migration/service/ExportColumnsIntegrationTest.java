@@ -53,7 +53,7 @@ class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
           Set.of("office_id", "deleted_at", "deleted_by_membership_id");
       case "contract" ->
           Set.of("office_id", "duplicate_excluded_by_membership_id", "version", "imported");
-      case "task" -> Set.of("office_id", "source_type", "source_id", "version");
+      case "task" -> Set.of("office_id", "source_type", "source_id", "version", "view_kind");
       case "visit_coordination" -> Set.of("office_id", "reschedule_approval_id", "version");
       case "visit_candidate_property" -> Set.of("office_id", "property_office_id");
       case "visit_schedule_item" -> Set.of("office_id", "confirmed_request_id");

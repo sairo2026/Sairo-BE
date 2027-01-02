@@ -29,7 +29,6 @@ WHERE c.relnamespace = 'public'::regnamespace AND NOT i.indisvalid
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_task_office_view_due ON public.task (office_id, view_kind, status, due_date, due_time, id) INCLUDE (assignee_membership_id, source_type);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_task_view_pending ON public.task (office_id) WHERE view_kind IS NULL;
-ALTER TABLE public.task VALIDATE CONSTRAINT task_view_kind_check;
 
 DO $$
 BEGIN

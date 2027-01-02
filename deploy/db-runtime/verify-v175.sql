@@ -13,8 +13,8 @@ AND EXISTS (
 )
 AND EXISTS (
     SELECT FROM pg_constraint c
-    WHERE c.conrelid = to_regclass('public.task') AND c.conname = 'task_view_kind_check' AND c.convalidated
-      AND regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
+    WHERE c.conrelid = to_regclass('public.task') AND c.conname = 'task_view_kind_check'
+      AND regexp_replace(regexp_replace(replace(pg_get_constraintdef(c.oid), ' NOT VALID', ''), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
     'ANY \(ARRAY\[([^]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g')
           = 'CHECK (((view_kind)::text = ANY ((ARRAY[''PERSONAL''::character varying, ''ASSIGNED''::character varying, ''SHARED''::character varying, ''SHARED_AUTO''::character varying])::text[])))'
 )
