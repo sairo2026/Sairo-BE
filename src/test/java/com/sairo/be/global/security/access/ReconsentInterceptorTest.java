@@ -34,8 +34,8 @@ class ReconsentInterceptorTest {
   }
 
   @Test
-  void 면제_엔드포인트는_표의_19개다() {
-    assertThat(ReconsentInterceptor.exemptionCount()).isEqualTo(19);
+  void 면제_엔드포인트는_표의_21개다() {
+    assertThat(ReconsentInterceptor.exemptionCount()).isEqualTo(21);
   }
 
   @ParameterizedTest

@@ -2,6 +2,7 @@ package com.sairo.be.global.security.access;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -22,6 +23,8 @@ import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
@@ -37,6 +40,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
    */
   private static final Set<String> EXEMPT_CONTROLLERS =
       Set.of(
+          "AccountDeviceController",
           "AccountNotificationController",
           "AccountSettingsController",
           "AppSessionController",
@@ -71,6 +75,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "CustomerVisitPortalController",
           "CustomerVisitPortalIndexController",
           "PublicPrivacyIntakeController",
+          "PushPreferenceController",
           "ReturnGrantController",
           "ReturnGrantVisitController",
           "SupportInquiryController",
@@ -351,6 +356,43 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
                     assertThat(result.getResponse().getContentAsString())
                         .doesNotContain(ErrorCode.OFFICE_WRITE_RESTRICTED.name()));
       }
+    }
+  }
+
+  @Test
+  void 쓰기가_막힌_사무소에서도_내_기기와_수신_설정은_바꿀_수_있다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    setSubscription(owner.office().getId(), "SUSPENDED");
+    String token = "synthetic-device-token-".repeat(3);
+    long device =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO mobile_device (user_id, platform, token_hash, token_cipher, app_build)"
+                + " VALUES (?, 'ANDROID', ?, 'cipher', 1) RETURNING id",
+            Long.class,
+            owner.user().getId(),
+            "0".repeat(64));
+
+    mockMvc
+        .perform(deleteAs("/api/me/devices/" + device, cookie))
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(jsonPostAs("/api/me/devices/unregister", "{\"token\":\"" + token + "\"}", cookie))
+        .andExpect(status().isNoContent());
+    for (MockHttpServletRequestBuilder request :
+        List.of(
+            jsonPostAs(
+                "/api/me/devices",
+                "{\"platform\":\"ANDROID\",\"tokenKind\":\"FID\",\"token\":\""
+                    + token
+                    + "\",\"appBuild\":7}",
+                cookie),
+            put("/api/me/push-preferences")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"categories\":{\"VISIT\":false}}")
+                .cookie(cookie))) {
+      assertThat(mockMvc.perform(request).andReturn().getResponse().getContentAsString())
+          .doesNotContain(ErrorCode.OFFICE_WRITE_RESTRICTED.name());
     }
   }
 
