@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.global.error.ErrorCode;
@@ -104,5 +105,30 @@ class OfficeEvidenceUploadIntegrationTest extends AuthIntegrationTestBase {
                     + " NULL",
                 Integer.class))
         .isEqualTo(3);
+  }
+
+  @Test
+  void 종류와_번호의_수가_다르면_조각을_읽기_전에_막는다() throws Exception {
+    saveEmailUser("pairs@example.com", "010-5555-6666");
+    Cookie session = login("pairs@example.com", PASSWORD);
+    long id =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPost("/api/office-registrations", REGISTRATION, session))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("registrationId")
+            .longValue();
+
+    assertError(
+            mockMvc.perform(
+                multipart("/api/office-registrations/{id}/evidence", id)
+                    .param("evidenceType", "BROKERAGE_LICENSE")
+                    .param("uploadId", "1", "2")
+                    .cookie(session)
+                    .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                    .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)),
+            ErrorCode.INVALID_REQUEST)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("file"));
   }
 }

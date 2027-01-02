@@ -75,13 +75,12 @@ public class EvidenceSubmissionService {
       partUploads.requireAssembling(PartUploads.Kind.REGISTRATION_EVIDENCE);
     }
     OfficeRegistration registration = accepting(userId, registrationId);
-    LegalNotice legalNotice = null;
-    if (registration.getStatus() == RegistrationStatus.DRAFT
-        || registration.getStatus() == RegistrationStatus.SUPPLEMENT_REQUESTED) {
-      legalNotice =
-          legalNoticeService.requireOfficeRegistrationSubmission(
-              userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash);
-    }
+    LegalNotice legalNotice =
+        registration.getStatus() == RegistrationStatus.DRAFT
+                || registration.getStatus() == RegistrationStatus.SUPPLEMENT_REQUESTED
+            ? legalNoticeService.requireOfficeRegistrationSubmission(
+                userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash)
+            : null;
 
     if (parted && submittedFiles != null && !submittedFiles.isEmpty()) {
       throw invalid("uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
@@ -89,13 +88,25 @@ public class EvidenceSubmissionService {
     if (parted && uploadIds.stream().distinct().count() != uploadIds.size()) {
       throw invalid("uploadId", FieldErrorCode.INVALID_VALUE, "같은 파일을 두 번 보낼 수 없습니다.");
     }
-    PartUploads.Target target = target(userId, registrationId);
-    List<MultipartFile> files =
-        parted
-            ? uploadIds.stream().map(id -> partUploads.read(target, id)).toList()
-            : submittedFiles;
-    List<EvidenceType> types = parseTypes(typeNames, files);
+    List<EvidenceType> types = parseTypes(typeNames, parted ? uploadIds : submittedFiles);
     requireComplete(registration, types);
+    if (!parted) {
+      return store(userId, registrationId, types, submittedFiles, legalNotice);
+    }
+    PartUploads.Target target = target(userId, registrationId);
+    OfficeRegistrationEvidenceResponse response =
+        partUploads.assemble(
+            target, uploadIds, files -> store(userId, registrationId, types, files, legalNotice));
+    uploadIds.forEach(id -> finish(target, id));
+    return response;
+  }
+
+  private OfficeRegistrationEvidenceResponse store(
+      Long userId,
+      Long registrationId,
+      List<EvidenceType> types,
+      List<MultipartFile> files,
+      LegalNotice legalNotice) {
     Map<EvidenceType, EvidenceFileValidator.ValidatedFile> validated =
         new EnumMap<>(EvidenceType.class);
     for (int i = 0; i < types.size(); i++) {
@@ -104,7 +115,6 @@ public class EvidenceSubmissionService {
 
     Map<EvidenceType, String> uploaded = new EnumMap<>(EvidenceType.class);
     AtomicBoolean committing = new AtomicBoolean();
-    OfficeRegistrationEvidenceResponse response;
     try {
       validated.forEach(
           (type, file) -> {
@@ -114,7 +124,7 @@ public class EvidenceSubmissionService {
             objectStorage.put(key, file.content(), file.contentType());
             uploaded.put(type, key);
           });
-      response = commitService.commit(userId, registrationId, uploaded, legalNotice, committing);
+      return commitService.commit(userId, registrationId, uploaded, legalNotice, committing);
     } catch (RuntimeException e) {
       if (committing.get()) {
         log.error(
@@ -126,10 +136,6 @@ public class EvidenceSubmissionService {
       }
       throw e;
     }
-    if (parted) {
-      uploadIds.forEach(id -> finish(target, id));
-    }
-    return response;
   }
 
   private void finish(PartUploads.Target target, long uploadId) {
@@ -183,7 +189,7 @@ public class EvidenceSubmissionService {
     return registration;
   }
 
-  private List<EvidenceType> parseTypes(List<String> typeNames, List<MultipartFile> files) {
+  private List<EvidenceType> parseTypes(List<String> typeNames, List<?> files) {
     if (typeNames == null
         || files == null
         || typeNames.isEmpty()

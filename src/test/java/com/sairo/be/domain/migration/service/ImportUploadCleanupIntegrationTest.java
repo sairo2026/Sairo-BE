@@ -15,10 +15,12 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
@@ -37,6 +39,10 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
   private List<Integer> leftover() {
     return jdbcTemplate.queryForList(
         "SELECT part_no FROM import_upload_part ORDER BY part_no", Integer.class);
+  }
+
+  private static String partKey(int part) {
+    return "properties/1/uploads/1/" + new UUID(0, part);
   }
 
   private long upload(String status, String age) {
@@ -83,11 +89,12 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
   void 올리기_행이_잠겨_있어도_정리가_끝나고_남은_조각은_지운다() throws Exception {
     long busy = upload("UPLOADING", "3 days");
     long cancelled = upload("CANCELLED", "1 hour");
-    objectStorage.put("cleanup/part", new byte[] {1}, "application/octet-stream");
+    objectStorage.put(partKey(0), new byte[] {1}, "application/octet-stream");
     jdbcTemplate.update(
         "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256, created_at)"
-            + " VALUES (?, 0, 'cleanup/part', ?, now())",
+            + " VALUES (?, 0, ?, ?, now())",
         cancelled,
+        partKey(0),
         "a".repeat(64));
     var scheduler = new ImportUploadScheduler(uploads, splitter, Clock.systemUTC());
     try (var worker = Executors.newSingleThreadExecutor();
@@ -97,7 +104,7 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
         statement.execute("SELECT 1 FROM import_upload WHERE id = " + busy + " FOR UPDATE");
         worker.submit(scheduler::purge).get(30, TimeUnit.SECONDS);
         assertThat(leftover()).isEmpty();
-        assertThat(objectStorage.find("cleanup/part")).isEmpty();
+        assertThat(objectStorage.find(partKey(0))).isEmpty();
       } finally {
         holder.rollback();
         holder.setAutoCommit(true);
@@ -130,7 +137,7 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
-  void 조각을_지우다_시간이_다_되면_지운_조각만_빼고_다음에_이어서_지운다() {
+  void 조각을_지우다_시간이_다_되면_남은_조각을_다음에_이어서_지운다() {
     long id =
         jdbcTemplate.queryForObject(
             "INSERT INTO import_upload (kind, subject_id, user_id, file_name, file_size,"
@@ -141,29 +148,43 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
             newStaff(OfficeMembershipRole.OWNER).principal().userId(),
             "a".repeat(64));
     for (int part = 0; part < 3; part++) {
-      objectStorage.put("cleanup/" + part, new byte[] {1}, "application/octet-stream");
+      objectStorage.put(partKey(part), new byte[] {1}, "application/octet-stream");
       jdbcTemplate.update(
           "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256, created_at)"
               + " VALUES (?, ?, ?, ?, now())",
           id,
           part,
-          "cleanup/" + part,
+          partKey(part),
           "a".repeat(64));
     }
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC(), Duration.ofNanos(-1)).purge();
+    assertThat(leftover()).containsExactly(0, 1, 2);
+
+    splitter.releaseParts(id);
+    assertThat(leftover()).isEmpty();
     var checks = new AtomicInteger();
-
-    assertThat(splitter.deleteParts(id, () -> checks.incrementAndGet() > 2)).isFalse();
-
-    assertThat(leftover()).containsExactly(2);
-    assertThat(objectStorage.find("cleanup/1")).isEmpty();
-    assertThat(objectStorage.find("cleanup/2")).isPresent();
+    splitter.deletePending(PendingFiles.Kind.UPLOAD_PART, () -> checks.incrementAndGet() > 2);
+    assertThat(pending()).hasSize(1);
+    assertThat(storedParts()).isEqualTo(1);
 
     new ImportUploadScheduler(uploads, splitter, Clock.systemUTC(), Duration.ofNanos(-1)).purge();
-    assertThat(leftover()).containsExactly(2);
+    assertThat(pending()).hasSize(1);
 
     new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
-    assertThat(leftover()).isEmpty();
-    assertThat(objectStorage.find("cleanup/2")).isEmpty();
+    assertThat(pending()).isEmpty();
+    assertThat(storedParts()).isZero();
+  }
+
+  private List<String> pending() {
+    return jdbcTemplate.queryForList(
+        "SELECT object_key FROM deletion_pending_object WHERE target_type = 'UPLOAD_PART'",
+        String.class);
+  }
+
+  private long storedParts() {
+    return IntStream.range(0, 3)
+        .filter(part -> objectStorage.find(partKey(part)).isPresent())
+        .count();
   }
 
   @Test

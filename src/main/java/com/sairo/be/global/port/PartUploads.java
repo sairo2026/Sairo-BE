@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import org.springframework.web.multipart.MultipartFile;
 
 public interface PartUploads {
@@ -78,6 +79,8 @@ public interface PartUploads {
   void cancel(Target target, long uploadId);
 
   MultipartFile read(Target target, long uploadId);
+
+  <T> T assemble(Target target, List<Long> uploadIds, Function<List<MultipartFile>, T> work);
 
   void finish(Target target, long uploadId);
 

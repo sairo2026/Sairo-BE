@@ -3,6 +3,8 @@ package com.sairo.be.domain.migration.repository;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.global.port.PartUploads.Kind;
 import com.sairo.be.global.support.CleanupTimeLimit;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -23,6 +25,7 @@ public class ImportUploadRepository {
 
   public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
   public static final String SHEET_REQUIRED = "SHEET_REQUIRED";
+  private static final int CANCEL_LIMIT = 500;
 
   public record Upload(
       long id,
@@ -234,12 +237,6 @@ public class ImportUploadRepository {
         .list();
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
-  public List<Part> leftoverParts(long uploadId) {
-    CleanupTimeLimit.apply(jdbc);
-    return parts(uploadId);
-  }
-
   public void insertPart(long uploadId, Part part, Instant now) {
     jdbc.sql(
             """
@@ -259,15 +256,23 @@ public class ImportUploadRepository {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void deletePartRows(long uploadId, List<Integer> partNos) {
-    if (partNos.isEmpty()) {
-      return;
-    }
+  public List<PendingFile> releaseParts(long uploadId) {
     CleanupTimeLimit.apply(jdbc);
-    jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id AND part_no IN (:parts)")
+    return jdbc.sql(
+            """
+            WITH released AS (
+                DELETE FROM import_upload_part WHERE upload_id = :id RETURNING object_key)
+            INSERT INTO deletion_pending_object (target_type, target_id, object_key)
+            SELECT :type, :id, object_key FROM released
+            ON CONFLICT DO NOTHING RETURNING object_key
+            """)
         .param("id", uploadId)
-        .param("parts", partNos)
-        .update();
+        .param("type", PendingFiles.Kind.UPLOAD_PART.name())
+        .query(
+            (rs, n) ->
+                new PendingFile(
+                    PendingFiles.Kind.UPLOAD_PART, uploadId, rs.getString("object_key")))
+        .list();
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -421,8 +426,13 @@ public class ImportUploadRepository {
   public int cancelIdle(Instant before, Instant now) {
     CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
-            "UPDATE import_upload SET status = 'CANCELLED', updated_at = :now"
-                + " WHERE status = 'UPLOADING' AND updated_at < :before")
+            """
+            UPDATE import_upload SET status = 'CANCELLED', updated_at = :now
+             WHERE id IN (SELECT id FROM import_upload
+                           WHERE status = 'UPLOADING' AND updated_at < :before
+                           ORDER BY id LIMIT :limit FOR UPDATE SKIP LOCKED)
+            """)
+        .param("limit", CANCEL_LIMIT)
         .param("now", Timestamp.from(now))
         .param("before", Timestamp.from(before))
         .update();
@@ -432,8 +442,13 @@ public class ImportUploadRepository {
   public int cancelIdle(Kind kind, Instant before, Instant now) {
     CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
-            "UPDATE import_upload SET status = 'CANCELLED', updated_at = :now"
-                + " WHERE kind = :kind AND status = 'UPLOADING' AND updated_at < :before")
+            """
+            UPDATE import_upload SET status = 'CANCELLED', updated_at = :now
+             WHERE id IN (SELECT id FROM import_upload
+                           WHERE kind = :kind AND status = 'UPLOADING' AND updated_at < :before
+                           ORDER BY id LIMIT :limit FOR UPDATE SKIP LOCKED)
+            """)
+        .param("limit", CANCEL_LIMIT)
         .param("kind", kind.name())
         .param("now", Timestamp.from(now))
         .param("before", Timestamp.from(before))

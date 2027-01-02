@@ -27,7 +27,6 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -51,7 +50,6 @@ public class ImportUploadSplitter implements DisposableBean {
   private static final Duration BEAT = Duration.ofSeconds(5);
   private static final int MAX_ATTEMPTS = 3;
   private static final int FILE_NAME_MAX = 255;
-  private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
   private static final String XLSX_TOO_LARGE = "XLSX_TOO_LARGE";
 
   private static final class Abandoned extends RuntimeException {
@@ -146,8 +144,11 @@ public class ImportUploadSplitter implements DisposableBean {
   }
 
   public void deleteParts(long uploadId) {
-    long started = System.nanoTime();
-    deleteParts(uploadId, () -> System.nanoTime() - started > DELETE_TIMEOUT.toNanos());
+    cleaner.deleteNow(releaseParts(uploadId));
+  }
+
+  List<PendingFile> releaseParts(long uploadId) {
+    return uploads.releaseParts(uploadId);
   }
 
   void clearParts(long uploadId) {
@@ -164,31 +165,8 @@ public class ImportUploadSplitter implements DisposableBean {
         });
   }
 
-  boolean deleteParts(long uploadId, BooleanSupplier expired) {
-    List<Integer> deleted = new ArrayList<>();
-    RuntimeException failure = null;
-    boolean finished = true;
-    for (Part part : uploads.leftoverParts(uploadId)) {
-      if (expired.getAsBoolean()) {
-        finished = false;
-        break;
-      }
-      try {
-        objectStorage.delete(part.objectKey(), DELETE_TIMEOUT);
-        deleted.add(part.partNo());
-      } catch (RuntimeException exception) {
-        failure = exception;
-      }
-    }
-    uploads.deletePartRows(uploadId, deleted);
-    if (failure != null) {
-      throw failure;
-    }
-    return finished;
-  }
-
-  void deleteUnregisteredParts(BooleanSupplier expired) {
-    cleaner.deleteDue(PendingFiles.Kind.UPLOAD_PART, expired);
+  void deletePending(PendingFiles.Kind kind, BooleanSupplier expired) {
+    cleaner.deleteDue(kind, expired);
   }
 
   private void split(long uploadId) {

@@ -1,6 +1,7 @@
 package com.sairo.be.global.port.prod;
 
 import com.sairo.be.global.port.ObjectStorage;
+import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -48,7 +49,7 @@ class S3ObjectStorage implements ObjectStorage {
   public void put(String key, byte[] content, String contentType) {
     client.putObject(
         PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
-        RequestBody.fromBytes(content));
+        body(content, contentType));
   }
 
   @Override
@@ -60,7 +61,12 @@ class S3ObjectStorage implements ObjectStorage {
             .contentType(contentType)
             .overrideConfiguration(config -> config.apiCallTimeout(limit))
             .build(),
-        RequestBody.fromBytes(content));
+        body(content, contentType));
+  }
+
+  private static RequestBody body(byte[] content, String contentType) {
+    return RequestBody.fromContentProvider(
+        () -> new ByteArrayInputStream(content), content.length, contentType);
   }
 
   @Override
