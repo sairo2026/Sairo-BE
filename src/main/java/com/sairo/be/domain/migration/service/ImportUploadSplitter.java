@@ -133,6 +133,7 @@ public class ImportUploadSplitter implements DisposableBean {
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.clock = clock;
     this.queue = new StaffWorkQueue("import-split", importExecutor);
+    SpreadsheetTempFiles.deleteLeftovers();
   }
 
   public void dispatch(long uploadId) {

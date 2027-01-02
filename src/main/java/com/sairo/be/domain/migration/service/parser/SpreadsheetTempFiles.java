@@ -18,13 +18,13 @@ public final class SpreadsheetTempFiles {
   private static final Pattern NAME = Pattern.compile(PREFIX + "(\\d+)-\\d+\\.(?:part|strings)");
   private static final long PROCESS = ProcessHandle.current().pid();
 
-  static {
+  private SpreadsheetTempFiles() {}
+
+  public static void deleteLeftovers() {
     deleteLeftovers(
         Path.of(System.getProperty("java.io.tmpdir")),
         process -> process != PROCESS && ProcessHandle.of(process).isPresent());
   }
-
-  private SpreadsheetTempFiles() {}
 
   public static Path create(String suffix) throws IOException {
     return Files.createTempFile(PREFIX + PROCESS + "-", suffix);
