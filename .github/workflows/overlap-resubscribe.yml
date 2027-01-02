@@ -1,0 +1,75 @@
+name: Older and newer versions running together
+on:
+  push:
+    branches: ["work-0105/overlap-resubscribe"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: overlap-resubscribe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - run: |
+          set -euo pipefail
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context -t sairo-be:next .
+          docker save sairo-be:next | gzip > "$RUNNER_TEMP/image-newer.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-newer
+          path: ${{ runner.temp }}/image-newer.tar.gz
+          retention-days: 3
+          compression-level: 0
+  overlap:
+    name: overlap (${{ matrix.mode }})
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [locked, unlocked]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          load() {
+            gh run download "$1" -R "$GITHUB_REPOSITORY" -n "image-$2" -D images
+            docker load -i "images/image-$2.tar.gz"
+            rm -rf images
+          }
+          load 53212062046 prod
+          load 53308510910 next
+          docker tag sairo-be:next sairo-be:first
+          docker rmi sairo-be:next > /dev/null
+          load "$GITHUB_RUN_ID" newer
+          [ "$(docker image inspect -f '{{.Id}}' sairo-be:first)" != "$(docker image inspect -f '{{.Id}}' sairo-be:next)" ]
+          for entry in prod:132 first:169 next:173; do
+            [ "$(docker image inspect -f '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' "sairo-be:${entry%%:*}")" = "${entry##*:}" ]
+          done
+          bash .github/overlap-resubscribe/overlap.sh "$PWD" "$RUNNER_TEMP/overlap" "$MODE"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: overlap-${{ matrix.mode }}
+          path: ${{ runner.temp }}/overlap/out
+          retention-days: 14
