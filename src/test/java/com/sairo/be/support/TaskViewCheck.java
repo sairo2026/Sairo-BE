@@ -112,6 +112,7 @@ public final class TaskViewCheck {
       assertThat(jdbc.queryForList("SELECT * FROM task_view_delta")).isEmpty();
       return;
     }
+    assertThat(jdbc.queryForList("SELECT * FROM task_view_fault")).isEmpty();
     List<String> kinds = jdbc.queryForList(WRONG_KINDS, String.class);
     List<String> counts = jdbc.queryForList(WRONG_COUNTS, String.class);
     assertThat(kinds).as("업무 보기 구분이 공유와 배정 이력에 맞아야 한다").isEmpty();

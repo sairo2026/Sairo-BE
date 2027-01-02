@@ -134,7 +134,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(223);
+      assertThat(tables).hasSize(224);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -149,6 +149,7 @@ class V13UpgradeTest {
               "task_view_control",
               "task_view_count",
               "task_view_delta",
+              "task_view_fault",
               "visit_approver_condition",
               "tax_document",
               "pricing_change_notice",
@@ -199,7 +200,7 @@ class V13UpgradeTest {
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(count(conn, columns))
-          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4 + 16);
+          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4 + 19);
       assertThat(
               count(
                   conn,
@@ -438,7 +439,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(223);
+      assertThat(publicTables(conn)).hasSize(224);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");

@@ -126,6 +126,7 @@ class TaskViewMigrationTest {
   }
 
   private static void assertConsistent(Statement statement) throws SQLException {
+    assertThat(texts(statement, "SELECT place || error_code FROM task_view_fault")).isEmpty();
     assertThat(texts(statement, TaskViewCheck.WRONG_KINDS)).isEmpty();
     assertThat(texts(statement, TaskViewCheck.WRONG_COUNTS)).isEmpty();
   }
@@ -381,6 +382,93 @@ class TaskViewMigrationTest {
   }
 
   @Test
+  void 보기_구분_저장이_어디서_실패해도_원래_쓰기는_남고_끄고_다시_켜야_조회가_열린다() throws Exception {
+    migrate("latest", "off");
+    String kindFails = "ALTER FUNCTION sairo_task_view_kind(%s) RENAME TO %s";
+    String arguments = "bigint, bigint, bigint, text";
+    try (Connection conn = connect();
+        Statement statement = conn.createStatement()) {
+      List<List<String>> cases =
+          List.of(
+              List.of(
+                  "ASSIGN42883",
+                  kindFails.formatted(arguments, "moved_kind"),
+                  TASK.formatted(office, agent, 1),
+                  "SELECT count(*) FROM task",
+                  "ALTER FUNCTION moved_kind(" + arguments + ") RENAME TO sairo_task_view_kind"),
+              List.of(
+                  "SOURCE42883",
+                  kindFails.formatted(arguments, "moved_kind"),
+                  SHARE.formatted(other, agent, "t.id = 1"),
+                  "SELECT count(*) FROM work_share",
+                  "ALTER FUNCTION moved_kind(" + arguments + ") RENAME TO sairo_task_view_kind"),
+              List.of(
+                  "COUNT23514",
+                  "ALTER TABLE task_view_delta ADD CONSTRAINT broken CHECK (false) NOT VALID",
+                  "DELETE FROM task WHERE id = 60",
+                  "SELECT 1000 - count(*) FROM task",
+                  "ALTER TABLE task_view_delta DROP CONSTRAINT broken"));
+      for (List<String> failing : cases) {
+        assertThat(TaskViewCheck.run(postgres, "start-task-view.sql").getLast()).isEqualTo("READY");
+        assertConsistent(statement);
+        long before = number(statement, failing.get(3));
+        statement.execute(failing.get(1));
+        statement.execute(failing.get(2));
+        statement.execute(failing.get(4));
+        assertThat(number(statement, failing.get(3))).isEqualTo(before + 1);
+        assertThat(texts(statement, "SELECT place || error_code FROM task_view_fault"))
+            .containsExactly(failing.getFirst());
+        assertThatThrownBy(() -> statement.execute("SELECT sairo_task_view_finish()"))
+            .hasMessageContaining("switched off and on again");
+        TaskViewCheck.run(postgres, "stop-task-view.sql");
+      }
+      assertThat(TaskViewCheck.run(postgres, "start-task-view.sql").getLast()).isEqualTo("READY");
+      assertConsistent(statement);
+    }
+  }
+
+  @Test
+  void 되돌린_쓰기의_실패는_남지_않고_여러_연결이_함께_실패해도_서로_기다리지_않는다() throws Exception {
+    migrate("latest", "off");
+    try (Connection first = connect();
+        Connection second = connect();
+        Statement one = first.createStatement();
+        Statement two = second.createStatement()) {
+      TaskViewCheck.run(postgres, "start-task-view.sql");
+      one.execute("ALTER TABLE task_view_delta ADD CONSTRAINT broken CHECK (false) NOT VALID");
+      two.execute("SET statement_timeout = '5s'");
+      first.setAutoCommit(false);
+      one.execute(TASK.formatted(office, agent, 1));
+      two.execute(TASK.formatted(office, agent, 1));
+      first.rollback();
+      first.setAutoCommit(true);
+      two.execute(TASK.formatted(office, agent, 1));
+      assertThat(number(one, "SELECT count(*) FROM task_view_fault")).isOne();
+      assertThat(number(one, "SELECT count(*) FROM task")).isEqualTo(62);
+    }
+  }
+
+  @Test
+  void 한_트랜잭션에서_예순네_줄을_훨씬_넘게_한_줄씩_써도_실패_없이_맞는다() throws Exception {
+    migrate("latest", "off");
+    try (Connection conn = connect();
+        Statement statement = conn.createStatement()) {
+      TaskViewCheck.run(postgres, "start-task-view.sql");
+      conn.setAutoCommit(false);
+      for (int i = 0; i < 300; i++) {
+        statement.execute(TASK.formatted(office, agent, 1));
+        statement.execute(SHARE.formatted(other, agent, "t.id = (SELECT max(id) FROM task)"));
+      }
+      statement.execute("UPDATE task SET assignee_membership_id = " + other);
+      statement.execute(EVENT.formatted("HANDOVER", agent, owner, "true"));
+      conn.commit();
+      assertConsistent(statement);
+      assertThat(number(statement, "SELECT count(*) FROM task WHERE view_kind = 'SHARED'"))
+          .isGreaterThanOrEqualTo(300);
+    }
+  }
+
+  @Test
   void 변동분이_쌓이면_쓰기_끝에서_합치고_건수는_그대로다() throws Exception {
     migrate("latest", "on");
     try (Connection conn = connect();
@@ -415,7 +503,7 @@ class TaskViewMigrationTest {
         for (Future<Integer> future : pool.invokeAll(writers, 120, TimeUnit.SECONDS)) {
           written += future.get();
         }
-        assertThat(written).isGreaterThan(400);
+        assertThat(written).isEqualTo(600);
       } finally {
         pool.shutdownNow();
       }
@@ -434,34 +522,28 @@ class TaskViewMigrationTest {
         String target = "t.id = " + (1 + random.nextInt(tasks));
         long member = members[random.nextInt(3)];
         long actor = members[random.nextInt(3)];
-        try {
-          switch (random.nextInt(4)) {
-            case 0 -> statement.execute(SHARE.formatted(member, actor, target));
-            case 1 ->
-                statement.execute(
-                    "DELETE FROM work_share t WHERE "
-                        + target.replace("t.id", "t.target_id")
-                        + " AND t.membership_id = "
-                        + member);
-            case 2 -> {
+        statement.execute("SELECT FROM task t WHERE " + target + " FOR NO KEY UPDATE");
+        switch (random.nextInt(4)) {
+          case 0 -> statement.execute(SHARE.formatted(member, actor, target));
+          case 1 ->
               statement.execute(
-                  "UPDATE task t SET assignee_membership_id = " + member + " WHERE " + target);
-              statement.execute(EVENT.formatted("ASSIGN", actor, actor, target));
-            }
-            default ->
-                statement.execute(
-                    "UPDATE task t SET status = CASE WHEN status = 'TODO' THEN 'CANCELLED' ELSE"
-                        + " 'TODO' END WHERE "
-                        + target);
+                  "DELETE FROM work_share t WHERE "
+                      + target.replace("t.id", "t.target_id")
+                      + " AND t.membership_id = "
+                      + member);
+          case 2 -> {
+            statement.execute(
+                "UPDATE task t SET assignee_membership_id = " + member + " WHERE " + target);
+            statement.execute(EVENT.formatted("ASSIGN", actor, actor, target));
           }
-          conn.commit();
-          written++;
-        } catch (SQLException e) {
-          conn.rollback();
-          if (!"40P01".equals(e.getSQLState())) {
-            throw e;
-          }
+          default ->
+              statement.execute(
+                  "UPDATE task t SET status = CASE WHEN status = 'TODO' THEN 'CANCELLED' ELSE"
+                      + " 'TODO' END WHERE "
+                      + target);
         }
+        conn.commit();
+        written++;
       }
     }
     return written;

@@ -22,7 +22,8 @@ AND NOT EXISTS (
     SELECT FROM (VALUES
         ('task_view_control', ARRAY['singleton:boolean', 'state:character varying(10)', 'changed_at:timestamp with time zone']),
         ('task_view_count', ARRAY['office_id:bigint', 'view_kind:character varying(12)', 'status:character varying(10)', 'source_type:character varying(20)', 'assignee_membership_id:bigint', 'task_count:bigint']),
-        ('task_view_delta', ARRAY['office_id:bigint', 'view_kind:character varying(12)', 'status:character varying(10)', 'source_type:character varying(20)', 'assignee_membership_id:bigint', 'task_delta:bigint'])
+        ('task_view_delta', ARRAY['office_id:bigint', 'view_kind:character varying(12)', 'status:character varying(10)', 'source_type:character varying(20)', 'assignee_membership_id:bigint', 'task_delta:bigint']),
+        ('task_view_fault', ARRAY['place:character varying(10)', 'error_code:character varying(5)', 'failed_at:timestamp with time zone'])
     ) AS want(relation, columns)
     WHERE want.columns IS DISTINCT FROM (
         SELECT array_agg(a.attname::text || ':' || format_type(a.atttypid, a.atttypmod)
@@ -72,7 +73,7 @@ AND NOT EXISTS (
     WHERE want.relation IS NULL OR found.relation IS NULL
 )
 AND (
-    SELECT count(*) = 10
+    SELECT count(*) = 11
        AND bool_and(p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp'])
        AND bool_and(p.prosecdef OR p.proname = 'sairo_task_view_kind')
        AND bool_and(NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE'))
@@ -82,17 +83,17 @@ AND (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
-        ('sairo_member_runtime', 'SELECT'),
-        ('sairo_operator_runtime', '')
-    ) AS want(role_name, allowed)
-    CROSS JOIN unnest(ARRAY['task_view_control', 'task_view_count', 'task_view_delta']) AS relation
+        ('sairo_member_runtime', ARRAY['task_view_control', 'task_view_count', 'task_view_delta', 'task_view_fault']),
+        ('sairo_operator_runtime', ARRAY['task_view_control', 'task_view_fault'])
+    ) AS want(role_name, readable)
+    CROSS JOIN unnest(ARRAY['task_view_control', 'task_view_count', 'task_view_delta', 'task_view_fault']) AS relation
     CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS privilege
     WHERE has_table_privilege(want.role_name, 'public.' || relation, privilege)
-          IS DISTINCT FROM (privilege = want.allowed)
+          IS DISTINCT FROM (privilege = 'SELECT' AND relation = ANY (want.readable))
 )
 AND NOT EXISTS (
     SELECT FROM public.task t CROSS JOIN public.task_view_control c
-    WHERE (c.state = 'READY' AND t.view_kind IS NULL) OR (c.state = 'EMPTY' AND t.view_kind IS NOT NULL)
+    WHERE (c.state = 'READY' AND t.view_kind IS NULL AND NOT EXISTS (SELECT FROM public.task_view_fault)) OR (c.state = 'EMPTY' AND t.view_kind IS NOT NULL)
 )
 AND NOT EXISTS (
     SELECT FROM (
@@ -111,4 +112,5 @@ AND NOT EXISTS (
     ) stored USING (office_id, view_kind, status, source_type, assignee_membership_id)
     WHERE coalesce(actual.n, 0) <> coalesce(stored.n, 0)
       AND EXISTS (SELECT FROM public.task_view_control WHERE state <> 'STALE')
+      AND NOT EXISTS (SELECT FROM public.task_view_fault)
 );

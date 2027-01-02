@@ -298,7 +298,8 @@ public class TaskRepository {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT FROM task_view_control WHERE state = 'READY') AND NOT EXISTS"
-                + " (SELECT FROM task WHERE office_id = :office AND view_kind IS NULL)")
+                + " (SELECT FROM task_view_fault) AND NOT EXISTS (SELECT FROM task"
+                + " WHERE office_id = :office AND view_kind IS NULL)")
         .param("office", officeId)
         .query(Boolean.class)
         .single();

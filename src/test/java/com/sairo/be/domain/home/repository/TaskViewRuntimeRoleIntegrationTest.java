@@ -1,8 +1,10 @@
 package com.sairo.be.domain.home.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.ops.service.TaskViewFaultAlertService;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
@@ -25,10 +27,13 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
 
   private static final int MIGRATION = 182;
   private static final List<String> TABLES =
-      List.of("task_view_control", "task_view_count", "task_view_delta");
+      List.of("task_view_control", "task_view_count", "task_view_delta", "task_view_fault");
+  private static final List<String> OPERATOR_TABLES =
+      List.of("task_view_control", "task_view_fault");
   private static final List<String> FUNCTIONS =
       List.of(
           "sairo_task_view_kind(bigint, bigint, bigint, text)",
+          "sairo_task_view_failed(text, text)",
           "sairo_task_view_assign()",
           "sairo_task_view_sync(bigint[])",
           "sairo_task_view_backfill(bigint, integer)",
@@ -41,6 +46,9 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
+  @Autowired private TaskRepository tasks;
+  @Autowired private TaskViewFaultAlertService alerts;
+
   private DeployedRoles roles;
 
   @BeforeEach
@@ -59,7 +67,10 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
     List<String> changes = new ArrayList<>();
     for (String table : TABLES) {
       for (String change :
-          DeployedRoles.privilegeDrift("public." + table, List.of("SELECT"), List.of())) {
+          DeployedRoles.privilegeDrift(
+              "public." + table,
+              List.of("SELECT"),
+              OPERATOR_TABLES.contains(table) ? List.of("SELECT") : List.of())) {
         if (!change.contains("(id)") && !change.contains("GRANT OPTION")) {
           changes.add(change);
         }
@@ -214,6 +225,73 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
       assertThat(kinds(shared, removed)).containsExactly("PERSONAL");
       TaskViewCheck.assertConsistent(jdbcTemplate);
     }
+  }
+
+  @Test
+  void 보기_구분_저장이_실패해도_회원_권한의_업무와_공유는_저장되고_목록은_이전_조회로_돌아가며_운영자에게_알린다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    assertThat(tasks.viewsReady(office)).isTrue();
+    roles.admin("ALTER TABLE task_view_delta ADD CONSTRAINT broken CHECK (false) NOT VALID");
+    try {
+      RuntimeRoleDataSource.as(
+          dataSource,
+          DeployedRoles.MEMBER,
+          () -> {
+            long saved = task(owner);
+            jdbcTemplate.update(
+                "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+                    + " shared_by_membership_id, created_at) VALUES (?, 'TASK', ?, ?, ?, now())",
+                office,
+                saved,
+                agent.membership().getId(),
+                owner.membership().getId());
+            assertThat(
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM task WHERE id = ?", Long.class, saved))
+                .hasSize(1);
+            assertThat(
+                    jdbcTemplate.queryForList(
+                        "SELECT place || ' ' || error_code FROM task_view_fault", String.class))
+                .containsExactly("COUNT 23514");
+            assertThat(tasks.viewsReady(office)).isFalse();
+            for (String denied :
+                List.of(
+                    "INSERT INTO task_view_fault (place, error_code) VALUES ('COUNT', '23514')",
+                    "UPDATE task_view_fault SET error_code = '00000'",
+                    "DELETE FROM task_view_fault",
+                    "TRUNCATE task_view_fault",
+                    "SELECT sairo_task_view_failed('COUNT', '23514')",
+                    "UPDATE task_view_control SET state = 'READY'")) {
+              assertThatThrownBy(() -> jdbcTemplate.execute(denied))
+                  .as(denied)
+                  .rootCause()
+                  .hasMessageContaining("permission denied");
+            }
+          });
+      assertThat(roles.verified(MIGRATION)).isTrue();
+      for (int i = 0; i < 2; i++) {
+        RuntimeRoleDataSource.as(dataSource, DeployedRoles.OPERATOR, alerts::check);
+        assertThat(incidents("DETECTED")).isEqualTo(1);
+      }
+    } finally {
+      roles.admin("ALTER TABLE task_view_delta DROP CONSTRAINT broken");
+    }
+    TaskViewCheck.run(postgres, "stop-task-view.sql");
+    assertThat(TaskViewCheck.run(postgres, "start-task-view.sql").getLast()).isEqualTo("READY");
+    assertThat(tasks.viewsReady(office)).isTrue();
+    TaskViewCheck.assertConsistent(jdbcTemplate);
+    RuntimeRoleDataSource.as(dataSource, DeployedRoles.OPERATOR, alerts::check);
+    assertThat(incidents("DETECTED")).isZero();
+    assertThat(incidents("RECOVERED")).isEqualTo(1);
+    jdbcTemplate.update("DELETE FROM incident_log WHERE title LIKE '[업무 목록]%'");
+  }
+
+  private long incidents(String status) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM incident_log WHERE title LIKE '[업무 목록]%' AND status = ?",
+        Long.class, status);
   }
 
   private List<String> kinds(long first, long second) {
