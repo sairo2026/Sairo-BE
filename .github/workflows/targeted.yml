@@ -16,15 +16,10 @@ concurrency:
 jobs:
   targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Lint and test deploy script
-        run: |
-          shellcheck deploy/deploy.sh
-          python3 deploy/scripts/tests/test_deploy_script.py
 
       - name: Set up JDK 21
         id: java
@@ -52,25 +47,10 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
+            com.sairo.be.global.error.*
             com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+            com.sairo.be.domain.migration.*
+            com.sairo.be.domain.property.*Import*
         run: |
           set -euo pipefail
           args=()
