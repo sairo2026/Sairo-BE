@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+real=/usr/bin/docker
+again() { while read -r name sha; do "$real" tag "sairo-be:$name" "$REGISTRY:$sha"; done < "$WORK/images"; exit 0; }
+case "${1:-}" in
+  image)
+    if [ "${2:-}" = inspect ] && [[ "$*" == *RepoDigests* ]]; then
+      id=$("$real" image inspect --format '{{.Id}}' "${!#}") || exit 1
+      echo "$REGISTRY@$id"
+      exit 0
+    fi ;;
+  cp)
+    "$real" "$@" || exit $?
+    if [ -e "$WORK/grants-stop" ] && [[ "$*" == *:/app/runtime-grants/* ]]; then
+      file="${!#}/split-apply.sh"
+      sed -i 's/^    for script in apply-v139 .*; do$/&\n      [ "$script" != apply-v142 ] || { echo "synthetic: the grants stopped before V142" >\&2; exit 1; }/' "$file"
+      grep -q 'synthetic: the grants stopped' "$file" || echo "the stop was not added" >&2
+    fi
+    exit 0 ;;
+  login) cat >/dev/null; exit 0 ;;
+  pull) [[ "$*" == *"$REGISTRY"* ]] && again ;;
+  compose)
+    for word in "$@"; do
+      [ "$word" = pull ] && again
+      if [ "$word" = stop ] && [ -e "$WORK/cut" ]; then
+        rm -f "$WORK/cut"
+        "$real" exec -e PGPASSWORD="$ADMIN_WORD" pg psql -X -qAt -h 127.0.0.1 -U boundary_admin -d live \
+          -c "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE relation = 'public.shedlock'::regclass AND mode = 'ShareRowExclusiveLock' AND granted" > "$WORK/out/ended.txt" 2>&1
+      fi
+    done ;;
+esac
+exec "$real" "$@"

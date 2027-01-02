@@ -1,0 +1,96 @@
+name: Switch order with large files
+on:
+  push:
+    branches: ["tools-0104/server-switches-2"]
+permissions:
+  contents: read
+env:
+  IMAGES: "53212062046"
+jobs:
+  judge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python -B -X utf8 -m unittest -v test_server_switches
+        working-directory: .github/full-order
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6b1874d709e0b98b48f36f21bfaef8125a47dc3c
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+      - run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "6b1874d709e0b98b48f36f21bfaef8125a47dc3c" ]]
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context -t sairo-be:next .
+          docker save sairo-be:next | gzip -1 > image-next.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-next
+          path: image-next.tar.gz
+          retention-days: 3
+          compression-level: 0
+  switch:
+    name: switch (${{ matrix.scenario }})
+    runs-on: ubuntu-24.04
+    needs: image
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        scenario: [large]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
+          path: released
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6b1874d709e0b98b48f36f21bfaef8125a47dc3c
+          path: candidate
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v nginx >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq nginx; }
+          command -v jq >/dev/null
+          for tag in prod first next; do
+            run=$IMAGES; [ "$tag" != next ] || run=$GITHUB_RUN_ID
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+            rm -rf images
+          done
+      - run: sudo READER=1 NEXT_SHA=6b1874d709e0b98b48f36f21bfaef8125a47dc3c PUBLISHED=next MEMBER_HEAP=1024 XLSX_ROWS=15000 LARGE_BYTES=${{ matrix.scenario == 'large_back' && 104857600 || 209715200 }} bash .github/full-order/switch.sh "${{ matrix.scenario }}" "$PWD/released" "$PWD/candidate" "$RUNNER_TEMP/switch"
+      - if: always()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/switch/out" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: switch-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/switch/out
+          retention-days: 14
