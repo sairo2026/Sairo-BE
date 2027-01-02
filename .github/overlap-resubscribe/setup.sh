@@ -30,6 +30,7 @@ collect() {
   local name
   for name in $(docker ps -a --format '{{.Names}}'); do docker logs "$name" 2>&1 | quiet > "$out/app-$name.log"; done
   cp "$WORK/provider/calls" "$out/provider.calls"
+  if declare -F changed > /dev/null; then { changed && contract_choice; } > "$out/changes.txt" 2>&1 || true; fi
 }
 trap collect EXIT
 

@@ -13,6 +13,16 @@ clock() {
   [ $((seen - target)) -ge 0 ] && [ $((seen - target)) -lt 30 ] || { echo "the clock did not move: $seen"; exit 1; }
   echo "  clock $(admin live -c "SELECT to_char(clock_timestamp() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')")"
 }
+changed() {
+  local name who="CASE host(source)"
+  for name in first-member:older-member next-member:newer-member first-operator:older-jobs next-operator:newer-jobs; do
+    who+=" WHEN '$(address "${name%%:*}" 2>/dev/null || echo none)' THEN '${name##*:}'"
+  done
+  admin live -c "SELECT 'CHANGED ' || office_id || ' by ' || coalesce($who ELSE host(source) END, 'unknown') || ' at ' || to_char(at AT TIME ZONE 'Asia/Seoul', 'MM-DD HH24:MI:SS') || ': ' || change FROM audit.billing_change WHERE office_id IN (206, 210, 211) AND id > ${1:-0} ORDER BY id"
+}
+contract_choice() {
+  admin live -c "SELECT 'OLDER_CHOICE ' || office_id || ' reads round ' || contract_round || ' ' || kind || ' of ' || (SELECT count(*) FROM billing_flat_rate_contract x WHERE x.office_id = c.office_id) || ' contracts' FROM (SELECT DISTINCT ON (office_id) * FROM billing_flat_rate_contract WHERE office_id IN (206, 210, 211) AND NOT billing_launch_paid_promotion_withdrawn(id) AND NOT billing_launch_paid_promotion_refund_closed(id) ORDER BY office_id, (kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, id) c ORDER BY office_id"
+}
 cycles() { admin live -c "SELECT count(*) FROM audit.lock_event WHERE id > $since AND name = 'billing-cycle' AND kind = '$2' AND owner = '$(owner "$1")'"; }
 all_cycles() { admin live -c "SELECT count(*) FROM audit.lock_event WHERE id > $since AND name = 'billing-cycle' AND kind = 'start'"; }
 until_cycle() {
@@ -144,8 +154,9 @@ expect "the other offices did not change" "$(others)" "$before"
 expect "server errors shown to the offices that came back" "$(sed -n 's/^SERVER_ERRORS //p' "$out/come-back.txt")" 0
 for office in $LEAVERS; do
   expect "$office after it came back" "$(admin live -c "SELECT s.status || ' ' || (SELECT string_agg(i.status || ':' || i.amount, ' ' ORDER BY i.id) FROM billing_invoice i WHERE i.office_id = s.office_id) FROM subscription s WHERE s.office_id = $office")" "ACTIVE PAID:19500 PAID:39000"
-  admin live -c "SELECT '  the older server reads round ' || contract_round || ' of $office' FROM billing_flat_rate_contract WHERE office_id = $office AND NOT billing_launch_paid_promotion_withdrawn(id) AND NOT billing_launch_paid_promotion_refund_closed(id) ORDER BY id LIMIT 1"
 done
+contract_choice | tee "$out/choice.txt"
+change_seen=$(admin live -c "SELECT coalesce(max(id), 0) FROM audit.billing_change")
 charges=$((charges + 1))
 retry_at=$(admin live -c "SELECT coalesce(floor(extract(epoch FROM max(next_retry_at)))::bigint, 0) FROM billing_invoice WHERE office_id = 208 AND status = 'FAILED'")
 if [ "$retry_at" -gt 0 ]; then round "the declined card is tried again" "$((retry_at + 120))" "$from_first"; else fail "the declined invoice has no retry time"; fi
@@ -153,6 +164,9 @@ charges=$((charges + 6))
 round "the next month begins" "$(($(admin live -c "SELECT floor(extract(epoch FROM max(current_period_end)))::bigint FROM subscription WHERE office_id BETWEEN 206 AND 211") + 120))" "$from_first"
 sleep 75
 checks "the end"
+echo "== what the next renewal changed for the offices that came back"
+contract_choice
+changed "$change_seen"
 
 paid() { admin live -c "SELECT string_agg(i.status || ':' || i.amount, ' ' ORDER BY i.id) || ' attempts=' || (SELECT count(*) FROM billing_charge_attempt a JOIN billing_invoice x ON x.id = a.invoice_id WHERE x.office_id = $1) FROM billing_invoice i WHERE i.office_id = $1"; }
 notices() { admin live -c "SELECT count(*) FROM notification WHERE $1"; }
