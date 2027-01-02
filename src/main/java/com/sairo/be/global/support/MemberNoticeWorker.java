@@ -28,6 +28,7 @@ public class MemberNoticeWorker implements DisposableBean {
 
   static final String LOCK_PREFIX = "member-notice-";
   private static final Duration LOCK_AT_MOST = Duration.ofMinutes(5);
+  private static final Duration LONGEST_START_DELAY = Duration.ofSeconds(10);
   private static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(10);
   private static final Logger log = LoggerFactory.getLogger(MemberNoticeWorker.class);
 
@@ -76,7 +77,11 @@ public class MemberNoticeWorker implements DisposableBean {
             });
     for (MemberNoticeJob job : jobs) {
       long millis = job.interval().toMillis();
-      worker.scheduleWithFixedDelay(() -> runOnce(job), millis, millis, TimeUnit.MILLISECONDS);
+      worker.scheduleWithFixedDelay(
+          () -> runOnce(job),
+          Math.min(millis, LONGEST_START_DELAY.toMillis()),
+          millis,
+          TimeUnit.MILLISECONDS);
     }
     log.info("알림 작업을 시작합니다. mode={} jobs={}", mode, running());
   }

@@ -65,6 +65,7 @@ jobs:
             com.sairo.be.domain.home.*
             com.sairo.be.domain.auth.controller.*Device*
             com.sairo.be.domain.visit.service.VisitEvent*
+            com.sairo.be.domain.visit.service.MemberNotice*
             com.sairo.be.domain.ops.controller.OpsConsole*
             com.sairo.be.domain.auth.service.*
             com.sairo.be.domain.legal.seed.TermsNoticeGuard*
