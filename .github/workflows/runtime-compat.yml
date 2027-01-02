@@ -1,6 +1,9 @@
 name: Runtime compatibility
 
 on:
+  push:
+    branches:
+      - "work-0105/visit-compat"
   pull_request:
     branches:
       - dev
