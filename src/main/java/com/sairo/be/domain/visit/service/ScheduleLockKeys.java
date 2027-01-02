@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import com.sairo.be.global.support.CustomerScheduleLock;
+
 public final class ScheduleLockKeys {
 
   private ScheduleLockKeys() {}
@@ -9,7 +11,7 @@ public final class ScheduleLockKeys {
   }
 
   public static String customer(Long officeId, Long finalCustomerId) {
-    return "visit:" + officeId + ":customer:" + finalCustomerId;
+    return CustomerScheduleLock.key(officeId, finalCustomerId);
   }
 
   public static String property(Long propertyOfficeId, Long propertyId) {
