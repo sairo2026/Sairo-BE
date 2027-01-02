@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +30,28 @@ class SpreadsheetTempFilesTest {
     assertThat(left).doesNotExist();
     assertThat(strings).doesNotExist();
     assertThat(Set.of(running, other, export)).allMatch(Files::exists);
+  }
+
+  @Test
+  void 지우지_못한_파일이_있어도_나머지를_지운다() throws Exception {
+    List<Path> blocked = new ArrayList<>();
+    List<Path> left = new ArrayList<>();
+    for (int index = 0; index < 20; index++) {
+      Path stuck = directory.resolve("sairo-import-1-" + index + "1.part");
+      Files.writeString(Files.createDirectory(stuck).resolve("x"), "x");
+      blocked.add(stuck);
+      left.add(Files.writeString(directory.resolve("sairo-import-1-" + index + "2.part"), "x"));
+    }
+    left.add(Files.writeString(directory.resolve("sairo-import-1-3.strings"), "x"));
+    Path unreadable = directory.resolve("sairo-import-99999999999999999999-1.part");
+    Files.writeString(unreadable, "x");
+
+    assertThat(SpreadsheetTempFiles.deleteLeftovers(directory, process -> false))
+        .isEqualTo(left.size());
+
+    assertThat(left).noneMatch(Files::exists);
+    assertThat(blocked).allMatch(Files::exists);
+    assertThat(unreadable).exists();
   }
 
   @Test

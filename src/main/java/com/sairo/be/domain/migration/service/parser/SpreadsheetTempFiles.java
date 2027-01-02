@@ -40,19 +40,32 @@ public final class SpreadsheetTempFiles {
     int deleted = 0;
     try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, PREFIX + "*")) {
       for (Path file : files) {
-        Matcher name = NAME.matcher(file.getFileName().toString());
-        if (name.matches()
-            && !running.test(Long.parseLong(name.group(1)))
-            && Files.deleteIfExists(file)) {
+        if (deleteLeftover(file, running)) {
           deleted++;
         }
       }
     } catch (IOException | RuntimeException exception) {
-      log.warn("남은 가져오기 임시 파일을 지우지 못했습니다. failureType={}", exception.getClass().getSimpleName());
+      warn(exception);
     }
     if (deleted > 0) {
       log.info("앞선 실행이 남긴 가져오기 임시 파일을 지웠습니다. count={}", deleted);
     }
     return deleted;
+  }
+
+  private static boolean deleteLeftover(Path file, LongPredicate running) {
+    try {
+      Matcher name = NAME.matcher(file.getFileName().toString());
+      return name.matches()
+          && !running.test(Long.parseLong(name.group(1)))
+          && Files.deleteIfExists(file);
+    } catch (IOException | RuntimeException exception) {
+      warn(exception);
+      return false;
+    }
+  }
+
+  private static void warn(Exception exception) {
+    log.warn("남은 가져오기 임시 파일을 지우지 못했습니다. failureType={}", exception.getClass().getSimpleName());
   }
 }
