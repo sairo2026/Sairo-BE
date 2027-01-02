@@ -25,6 +25,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
@@ -86,6 +87,8 @@ public class HomeOverviewService {
     Map<Long, String> names =
         displayNames.names(
             principal.officeId(), rows.stream().map(Row::memberId).collect(Collectors.toSet()));
+    List<Row> waiting = sorted(sections, Section.WAITING, BY_TIME);
+    Map<Long, String> links = customerLinkStates(waiting, now);
 
     List<Row> todayRows = sorted(sections, Section.TODAY, BY_TIME);
     Comparator<Row> byDate = Comparator.comparing(Row::date).thenComparing(BY_TIME);
@@ -102,7 +105,12 @@ public class HomeOverviewService {
         priority.size() > PRIORITY_LIMIT,
         section(todayRows, TODAY_LIMIT, names),
         section(overdue, TODAY_LIMIT, names),
-        section(sorted(sections, Section.WAITING, BY_TIME), WAITING_LIMIT, names),
+        new OverviewSection(
+            waiting.stream()
+                .limit(WAITING_LIMIT)
+                .map(row -> item(row, names, customerTime(row) ? links.get(row.id()) : null))
+                .toList(),
+            waiting.size() > WAITING_LIMIT),
         section(sorted(sections, Section.RECENT, BY_TIME.reversed()), RECENT_LIMIT, names),
         section(sorted(sections, Section.RECONTACT, byDate), TODAY_LIMIT, names));
   }
@@ -128,6 +136,31 @@ public class HomeOverviewService {
         principal.officeId(), principal.membershipId(), type, id, clock.instant(), RECENT_KEEP);
   }
 
+  private Map<Long, String> customerLinkStates(List<Row> waiting, Instant now) {
+    List<Long> ids =
+        waiting.stream()
+            .limit(WAITING_LIMIT)
+            .filter(HomeOverviewService::customerTime)
+            .map(Row::id)
+            .toList();
+    Map<Long, Instant> expiries = repository.customerLinkExpiries(ids);
+    return ids.stream()
+        .collect(
+            Collectors.toMap(
+                Function.identity(),
+                id -> {
+                  Instant expiresAt = expiries.get(id);
+                  if (expiresAt == null) {
+                    return "NOT_ISSUED";
+                  }
+                  return expiresAt.isAfter(now) ? "OPEN" : "EXPIRED";
+                }));
+  }
+
+  private static boolean customerTime(Row row) {
+    return "CUSTOMER_TIME".equals(row.reason());
+  }
+
   private static List<Row> sorted(
       Map<Section, List<Row>> sections, Section section, Comparator<Row> order) {
     return sections.getOrDefault(section, List.of()).stream().sorted(order).toList();
@@ -139,6 +172,10 @@ public class HomeOverviewService {
   }
 
   private static OverviewItem item(Row row, Map<Long, String> names) {
+    return item(row, names, null);
+  }
+
+  private static OverviewItem item(Row row, Map<Long, String> names, String customerLinkState) {
     return new OverviewItem(
         row.kind(),
         row.id(),
@@ -153,6 +190,7 @@ public class HomeOverviewService {
         row.memberId() == null ? null : names.get(row.memberId()),
         row.sourceType(),
         row.sourceId(),
-        row.importance() == null ? null : TaskImportance.nameOf(row.importance()));
+        row.importance() == null ? null : TaskImportance.nameOf(row.importance()),
+        customerLinkState);
   }
 }

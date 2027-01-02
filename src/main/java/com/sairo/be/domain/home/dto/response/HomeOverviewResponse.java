@@ -65,5 +65,12 @@ public record HomeOverviewResponse(
               nullable = true,
               allowableValues = {"HIGH", "NORMAL", "LOW"},
               description = "TASK에서 업무의 중요도. 다른 종류에서는 null")
-          String importance) {}
+          String importance,
+      @Schema(
+              nullable = true,
+              allowableValues = {"NOT_ISSUED", "OPEN", "EXPIRED"},
+              description =
+                  "reason이 CUSTOMER_TIME일 때 고객 시간 링크의 상태. NOT_ISSUED는 쓸 수 있는 링크가 없음, OPEN은 고객의 답을"
+                      + " 기다림, EXPIRED는 답을 받지 못한 채 링크 기한이 지남. 그 밖에는 null")
+          String customerLinkState) {}
 }

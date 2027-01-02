@@ -156,6 +156,23 @@ public class HomeOverviewRepository {
         .list();
   }
 
+  public Map<Long, Instant> customerLinkExpiries(List<Long> coordinationIds) {
+    Map<Long, Instant> expiries = new HashMap<>();
+    if (!coordinationIds.isEmpty()) {
+      jdbcClient
+          .sql(
+              "SELECT coordination_id, expires_at FROM visit_customer_link WHERE coordination_id IN"
+                  + " (:ids) AND revoked_at IS NULL")
+          .param("ids", coordinationIds)
+          .query(
+              rs -> {
+                expiries.put(
+                    rs.getLong("coordination_id"), rs.getTimestamp("expires_at").toInstant());
+              });
+    }
+    return expiries;
+  }
+
   private static String head(
       String section,
       String kind,

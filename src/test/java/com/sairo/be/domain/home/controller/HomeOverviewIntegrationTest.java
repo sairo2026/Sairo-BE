@@ -25,8 +25,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -124,6 +126,60 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(values(body.get("waiting").get("items"), "reason"))
         .containsExactlyInAnyOrder("CUSTOMER_TIME", "VISIT_CONFIRM");
     assertThat(body.get("recent").get("items")).isEmpty();
+  }
+
+  @Test
+  void 시간_수집_중인_조율은_고객_링크를_만들_차례인지_답을_기다리는지_나눠_보여_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "홈 고객");
+    long none = coordination(owner, customer, "TIME_COLLECTING");
+    long open = coordination(owner, customer, "TIME_COLLECTING");
+    long expired = coordination(owner, customer, "TIME_COLLECTING");
+    long closed = coordination(owner, customer, "TIME_COLLECTING");
+    long reissued = coordination(owner, customer, "TIME_COLLECTING");
+    long confirming = coordination(owner, customer, "FINAL_CONFIRMATION_REQUIRED");
+    link(open, 1, false);
+    link(expired, -1, false);
+    link(closed, 1, true);
+    link(reissued, 1, true);
+    link(reissued, 1, false);
+    link(confirming, 1, false);
+    task(owner, "오늘 업무", today);
+
+    JsonNode body = overview(cookieOf(owner), "");
+
+    Map<Long, String> states = new HashMap<>();
+    body.get("waiting")
+        .get("items")
+        .forEach(
+            item ->
+                states.put(
+                    item.get("id").longValue(),
+                    item.get("customerLinkState").isNull()
+                        ? null
+                        : item.get("customerLinkState").asString()));
+    Map<Long, String> expected = new HashMap<>();
+    expected.put(none, "NOT_ISSUED");
+    expected.put(open, "OPEN");
+    expected.put(expired, "EXPIRED");
+    expected.put(closed, "NOT_ISSUED");
+    expected.put(reissued, "OPEN");
+    expected.put(confirming, null);
+    assertThat(states).isEqualTo(expected);
+    assertThat(values(body.get("waiting").get("items"), "reason"))
+        .containsOnly("CUSTOMER_TIME", "VISIT_CONFIRM");
+    assertThat(body.get("today").get("items").get(0).get("customerLinkState").isNull()).isTrue();
+  }
+
+  private void link(long coordination, int daysLeft, boolean revoked) {
+    jdbcTemplate.update(
+        "INSERT INTO visit_customer_link (coordination_id, token_hash, issued_at, expires_at,"
+            + " revoked_at, retention_until) VALUES (?, ?, now() - interval '2 days', now() +"
+            + " make_interval(days => ?), CASE WHEN ? THEN now() END, current_date + 30)",
+        coordination,
+        UUID.randomUUID().toString().replace("-", "").repeat(2),
+        daysLeft,
+        revoked);
   }
 
   @Test
