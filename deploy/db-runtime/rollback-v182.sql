@@ -5,7 +5,7 @@ SET LOCAL statement_timeout = '30s';
 DO $$
 BEGIN
     IF current_database() <> 'boundary_test' THEN
-        RAISE EXCEPTION 'V175 reversal requires the isolated smoke database';
+        RAISE EXCEPTION 'V182 reversal requires the isolated smoke database';
     END IF;
 END $$;
 

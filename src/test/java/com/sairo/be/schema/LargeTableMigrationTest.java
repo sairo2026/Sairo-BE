@@ -16,7 +16,7 @@ class LargeTableMigrationTest {
       List.of(
           "V151__add_work_calendar_and_personal_views.sql",
           "V154__add_contact_and_task_importance.sql",
-          "V175__summarize_task_views.sql");
+          "V182__summarize_task_views.sql");
   private static final Pattern EXISTING_TABLE_INDEX =
       Pattern.compile(
           "CREATE INDEX (\\w+)\\s+ON (?:public\\.)?(contract|contract_payment_schedule|contract_fee"

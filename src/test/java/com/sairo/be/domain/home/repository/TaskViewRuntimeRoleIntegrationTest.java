@@ -25,7 +25,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import(RuntimeRoleDataSource.Config.class)
 class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
 
-  private static final int MIGRATION = 175;
+  private static final int MIGRATION = 182;
   private static final List<String> TABLES = List.of("task_view_count", "task_view_delta");
   private static final List<String> FUNCTIONS =
       List.of(
@@ -112,14 +112,14 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 검사_조건을_확인한_이전의_검증은_조건이_없거나_확인되지_않으면_거절한다() throws Exception {
     roles.assertVerifyRejects(
-        178,
+        183,
         List.of(
             "ALTER TABLE public.task DROP CONSTRAINT task_view_kind_check",
             "ALTER TABLE public.task DROP CONSTRAINT task_view_kind_check,"
                 + " ADD CONSTRAINT task_view_kind_check CHECK (view_kind IN ('PERSONAL',"
                 + " 'ASSIGNED', 'SHARED', 'SHARED_AUTO')) NOT VALID"));
-    roles.rehearseRollback(178);
-    assertThat(roles.verified(178)).isTrue();
+    roles.rehearseRollback(183);
+    assertThat(roles.verified(183)).isTrue();
   }
 
   @Test
@@ -133,7 +133,7 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(roles.verified(MIGRATION)).isFalse();
 
     List<String> builds =
-        deployed("build-v175.sql")
+        deployed("build-v182.sql")
             .lines()
             .filter(line -> line.startsWith("CREATE INDEX CONCURRENTLY"))
             .toList();
@@ -141,7 +141,7 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
     for (String build : builds) {
       roles.admin(build);
     }
-    String backfill = deployed("backfill-v175.sql");
+    String backfill = deployed("backfill-v182.sql");
     int end = backfill.indexOf("\n$$;\n") + "\n$$;\n".length();
     roles.admin(backfill.substring(0, end));
     for (String statement : backfill.substring(end).split(";\\s*")) {

@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -100,6 +101,7 @@ public class TaskService {
   private final MemberDisplayNames displayNames;
   private final TaskKinds taskKinds;
   private final Clock clock;
+  private final boolean storedViews;
 
   public TaskService(
       TaskRepository repository,
@@ -109,7 +111,8 @@ public class TaskService {
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
       TaskKinds taskKinds,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.task.stored-views-enabled:false}") boolean storedViews) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
     this.notificationPublisher = notificationPublisher;
@@ -118,6 +121,11 @@ public class TaskService {
     this.displayNames = displayNames;
     this.taskKinds = taskKinds;
     this.clock = clock;
+    this.storedViews = storedViews;
+  }
+
+  private boolean viewsReady(StaffPrincipal principal) {
+    return storedViews && repository.viewsReady(principal.officeId());
   }
 
   public PageResponse<TaskListItem> list(
@@ -170,7 +178,7 @@ public class TaskService {
             keywordParam,
             view,
             participantMembershipId);
-    boolean ready = repository.viewsReady(principal.officeId());
+    boolean ready = viewsReady(principal);
     long total = repository.count(filter, ready);
     List<TaskListRow> rows =
         repository.list(filter, page.size(), (long) page.page() * page.size(), ready);
@@ -247,7 +255,7 @@ public class TaskService {
             order,
             decode(cursor, order),
             size + 1,
-            repository.viewsReady(principal.officeId()));
+            viewsReady(principal));
     boolean hasNext = rows.size() > size;
     List<TaskListRow> shown = hasNext ? rows.subList(0, size) : rows;
     return new TaskSliceResponse(

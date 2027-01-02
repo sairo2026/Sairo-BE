@@ -1,10 +1,10 @@
--- split-migration: V175__summarize_task_views.sql
+-- split-migration: V182__summarize_task_views.sql
 -- split-steps: apply build backfill
 -- split-rollback: yes
 SET search_path = pg_catalog, public;
 
-SELECT (SELECT count(*) = 1 AND bool_and(success AND script = 'V175__summarize_task_views.sql')
-        FROM public.flyway_schema_history WHERE version = '175')
+SELECT (SELECT count(*) = 1 AND bool_and(success AND script = 'V182__summarize_task_views.sql')
+        FROM public.flyway_schema_history WHERE version = '182')
 AND EXISTS (
     SELECT FROM pg_attribute a
     WHERE a.attrelid = to_regclass('public.task') AND a.attname = 'view_kind' AND NOT a.attisdropped

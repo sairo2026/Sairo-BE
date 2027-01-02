@@ -57,20 +57,24 @@ class TaskServiceTest {
   private final AssistantAssignments assignments = mock(AssistantAssignments.class);
   private final NotificationPublisher publisher = mock(NotificationPublisher.class);
   private final OfficeMembershipLock officeLock = mock(OfficeMembershipLock.class);
-  private final TaskService service =
-      new TaskService(
-          repository,
-          assignments,
-          publisher,
-          officeLock,
-          mock(WorkAssignmentEvents.class),
-          mock(MemberDisplayNames.class),
-          new TaskKinds(false),
-          Clock.fixed(NOW, ZoneOffset.UTC));
+  private final TaskService service = service(false);
   private final StaffPrincipal deputy =
       new StaffPrincipal(1L, DEPUTY_MEMBER, OFFICE, "보조원", StaffRole.DEPUTY);
   private final StaffPrincipal agent =
       new StaffPrincipal(2L, AGENT_MEMBER, OFFICE, "중개사", StaffRole.AGENT);
+
+  private TaskService service(boolean storedViews) {
+    return new TaskService(
+        repository,
+        assignments,
+        publisher,
+        officeLock,
+        mock(WorkAssignmentEvents.class),
+        mock(MemberDisplayNames.class),
+        new TaskKinds(false),
+        Clock.fixed(NOW, ZoneOffset.UTC),
+        storedViews);
+  }
 
   @BeforeEach
   void setUp() {
@@ -212,6 +216,23 @@ class TaskServiceTest {
 
     assertThat(field).isEqualTo("relatedCustomerId");
     verify(repository, never()).update(anyLong(), any(), any());
+  }
+
+  @Test
+  void 저장된_구분은_켠_서버에서_모두_채워진_사무소에만_쓴다() {
+    when(repository.list(any(), anyInt(), anyLong(), anyBoolean())).thenReturn(List.of());
+
+    service(false).list(agent, null, null, PageQuery.of(0, 25));
+    verify(repository, never()).viewsReady(anyLong());
+    verify(repository).list(any(), anyInt(), anyLong(), eq(false));
+
+    service(true).list(agent, null, null, PageQuery.of(0, 25));
+    verify(repository, times(2)).list(any(), anyInt(), anyLong(), eq(false));
+
+    when(repository.viewsReady(OFFICE)).thenReturn(true);
+    service(true).list(agent, null, null, PageQuery.of(0, 25));
+    verify(repository).list(any(), anyInt(), anyLong(), eq(true));
+    verify(repository).count(any(), eq(true));
   }
 
   @Test
