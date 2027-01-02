@@ -1,4 +1,4 @@
-package com.sairo.be.domain.migration.controller;
+package com.sairo.be.domain.migration.service;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,11 +16,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.migration.entity.BulkJobKind;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.NewJob;
-import com.sairo.be.domain.migration.service.BulkJobProcessor;
-import com.sairo.be.domain.migration.service.BulkJobPurger;
-import com.sairo.be.domain.migration.service.ImportWriteGate;
-import com.sairo.be.domain.migration.service.PropertyActivationRunner;
-import com.sairo.be.domain.migration.service.StaffWorkPoller;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
