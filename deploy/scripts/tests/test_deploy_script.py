@@ -4999,8 +4999,10 @@ class DeployScriptTests(unittest.TestCase):
         self.split_ready()
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("114\n", encoding="utf-8")
         if previous:
-            (self.stub / f"runtime-schema-{OLD_TAG}").write_text(previous + "\n", encoding="utf-8")
+            for name in (OLD_TAG, "5" * 64):
+                (self.stub / f"runtime-schema-{name}").write_text(previous + "\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("114\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("114\n", encoding="utf-8")
         return lambda: self.run_deploy(
             extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1", "WORK_DRAIN_SECONDS": "10", **env})
 
@@ -5054,7 +5056,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.stopped(), [])
 
     def test_route_is_not_returned_once_a_previous_instance_was_stopped(self):
-        for dead, stopped in (("8081", [["api"], ["api-ops"]]), ("8083", [["api"]])):
+        for dead in ("8081", "8083"):
             with self.subTest(dead=dead):
                 self.reset_run_state()
                 deploy = self.deploy_on_schema()
@@ -5064,7 +5066,7 @@ class DeployScriptTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertEqual(self.upstream_port(), "8081")
-                self.assertEqual(self.stopped(), stopped)
+                self.assertEqual(self.stopped(), [["api"]])
                 self.assertNotIn("nginx routes every path back", result.stderr)
 
     def test_short_break_or_slow_answer_does_not_return_the_route(self):
@@ -5089,27 +5091,31 @@ class DeployScriptTests(unittest.TestCase):
         result = deploy()
 
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn("is not ready, the previous one is not stopped", result.stderr)
+        self.assertIn("a routed instance does not answer, port 8080 is kept", result.stderr)
         self.assertNotIn("nginx routes every path back", result.stderr)
         self.assertEqual(self.upstream_port(), "8081")
         self.assertEqual(self.stopped(), [])
 
-    def test_operator_that_dies_while_the_member_starts_returns_its_route_at_once(self):
-        deploy = self.deploy_on_schema(HEALTH_WAIT_SECONDS="180")
-        (self.stub / "not-ready").write_text("8081", encoding="utf-8")
-        self.instance_dies(
-            "8083", 'grep -q "127.0.0.1:8083 max_fails=0;" "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"')
+    def test_operator_that_dies_before_the_member_switch_returns_its_route_at_once(self):
+        switched = 'grep -q "127.0.0.1:8083 max_fails=0;" "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"'
+        started = 'grep -q "up -d api-alt$" "${STUB_DIR}/docker.log"'
+        for when, stopped in ((switched, [["api-ops-alt"]]), (started, [["api-alt"], ["api-ops-alt"]])):
+            with self.subTest(when=when):
+                self.reset_run_state()
+                deploy = self.deploy_on_schema(HEALTH_WAIT_SECONDS="180")
+                (self.stub / "not-ready").write_text("8081", encoding="utf-8")
+                self.instance_dies("8083", when)
 
-        result = deploy()
+                result = deploy()
 
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("the new instance on port 8083 stopped answering", result.stderr)
-        self.assertIn("nginx routes the operator paths back to api-ops", result.stderr)
-        self.assertEqual(self.upstream_port(), "8080")
-        self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
-        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
-        self.assertLess(self.curl_count(), 60)
-        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("the new instance on port 8083 stopped answering", result.stderr)
+                self.assertIn("nginx routes the operator paths back to api-ops", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.stopped(), stopped)
+                self.assertLess(self.curl_count(), 60)
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_no_instance_is_stopped_when_neither_pair_answers_after_the_switch(self):
         self.split_ready()
