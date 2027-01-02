@@ -120,7 +120,7 @@ sums() { find "$NGINX" -type f ! -path '*/ssl/*' ! -name '*.pem' ! -name '*.key'
 lock() {
     [ -f "$LOCK" ] || refuse "$LOCK is missing"
     exec 9<>"$LOCK"
-    flock -n 9 || refuse "a deployment is running"
+    flock -w 35 9 || refuse "a deployment is running"
 }
 ready() {
     route_matches || refuse "the route files on disk are not the running route, use the route tool first"

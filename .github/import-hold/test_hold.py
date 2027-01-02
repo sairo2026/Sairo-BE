@@ -401,6 +401,7 @@ class HoldTest(Base):
             time.sleep(5)
             process.send_signal(sign)
             self.assertEqual(process.wait(timeout=60), code)
+            self.assertEqual(subprocess.run(["flock", "-w", "35", str(LOCK), "true"]).returncode, 0)
             if sign == signal.SIGTERM:
                 self.assertEqual(tree(), self.before)
                 self.assert_off()
@@ -408,6 +409,9 @@ class HoldTest(Base):
         self.assertEqual(self.finish(conn), (200, "member-2"))
         until(lambda: old_workers() == 0)
         self.assertEqual(self.run_hold("status").returncode, 10)
+        with subprocess.Popen(["flock", str(LOCK), "sleep", "5"]):
+            time.sleep(0.5)
+            self.assertEqual(self.run_hold("off").returncode, 0)
         self.assertEqual(self.run_hold("off").returncode, 0)
         self.assertEqual(tree(), self.before)
         self.assert_off()
@@ -430,7 +434,7 @@ class HoldTest(Base):
         late = "date -u -d '2027-01-02T21:10:00Z' +%s"
         for mode, clock in (("on", noon), ("on", late), ("off", noon)):
             self.assertEqual(self.run_hold(mode, clock=clock).returncode, 1)
-        with subprocess.Popen(["flock", str(LOCK), "sleep", "60"], start_new_session=True) as holder:
+        with subprocess.Popen(["flock", str(LOCK), "sleep", "300"], start_new_session=True) as holder:
             time.sleep(0.5)
             for mode in ("on", "off"):
                 result = self.run_hold(mode)
