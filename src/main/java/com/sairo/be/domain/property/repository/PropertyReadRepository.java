@@ -1295,11 +1295,14 @@ public class PropertyReadRepository {
     params.put("address", normalize(address));
     StringBuilder sql =
         new StringBuilder(
-            "SELECT p.id, p.address, p.address_detail, c.name, p.registration_stage"
-                + " FROM property p JOIN property_category c ON c.id = p.category_id"
+            "WITH same_address AS MATERIALIZED (SELECT p.id, p.address, p.address_detail,"
+                + " p.category_id, p.registration_stage FROM property p"
                 + " WHERE p.office_id = :officeId AND p.deleted_at IS NULL"
                 + " AND lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))"
-                + " = :address");
+                + " = :address)"
+                + " SELECT p.id, p.address, p.address_detail, c.name, p.registration_stage"
+                + " FROM same_address p JOIN property_category c ON c.id = p.category_id"
+                + " WHERE TRUE");
     if (exactDetail || (addressDetail != null && !addressDetail.isBlank())) {
       params.put("detail", normalize(addressDetail));
       sql.append(
