@@ -256,7 +256,8 @@ public class ImportUploadSplitter implements DisposableBean {
                   store(principal, upload, token, piece);
                 }
                 progress.tick();
-              }));
+              }),
+          progress::tick);
     } finally {
       Files.deleteIfExists(file);
     }
@@ -284,7 +285,7 @@ public class ImportUploadSplitter implements DisposableBean {
       StaffPrincipal principal, Upload upload, int token, Path file, Progress progress) {
     ImportPieceWriter counter =
         new ImportPieceWriter(upload.selectedSheet(), piece -> progress.tick());
-    SpreadsheetParser.stream(file, upload.fileName(), counter);
+    SpreadsheetParser.stream(file, upload.fileName(), counter, progress::tick);
     List<String> filled = counter.filledSheets();
     if (filled.isEmpty()) {
       throw new Rejected("NO_ROWS");

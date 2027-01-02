@@ -749,7 +749,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   private static byte[] workbookOverTheLimit() throws Exception {
     var output = new ByteArrayOutputStream();
     try (var zip = new ZipOutputStream(output)) {
-      zip.putNextEntry(new ZipEntry("xl/worksheets/sheet1.xml"));
+      zip.putNextEntry(new ZipEntry("xl/styles.xml"));
       byte[] blank = new byte[1024 * 1024];
       Arrays.fill(blank, (byte) ' ');
       for (int written = 0; written < 64; written++) {

@@ -1,18 +1,15 @@
 package com.sairo.be.domain.migration.service.parser;
 
 import com.sairo.be.global.error.BusinessException;
-import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.apache.poi.openxml4j.opc.OPCPackage;
-import org.apache.poi.openxml4j.opc.PackageAccess;
 import org.apache.poi.openxml4j.util.ZipSecureFile;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DateUtil;
@@ -22,6 +19,7 @@ import org.apache.poi.xssf.eventusermodel.ReadOnlySharedStringsTable;
 import org.apache.poi.xssf.eventusermodel.XSSFReader;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler.SheetContentsHandler;
+import org.apache.poi.xssf.model.SharedStrings;
 import org.apache.poi.xssf.model.StylesTable;
 import org.apache.poi.xssf.usermodel.XSSFComment;
 import org.xml.sax.Attributes;
@@ -42,25 +40,25 @@ final class XlsxSheetReader {
   static void read(byte[] content, SheetRows rows) throws Exception {
     requireWithinBudget(new ByteArrayInputStream(content));
     try (OPCPackage pkg = OPCPackage.open(new ByteArrayInputStream(content))) {
-      read(pkg, rows);
+      read(pkg, new BoundedSharedStrings(pkg), rows, () -> {});
     }
   }
 
-  static void read(Path file, SheetRows rows) throws Exception {
-    try (InputStream input = new BufferedInputStream(Files.newInputStream(file))) {
-      requireWithinBudget(input);
-    }
-    try (OPCPackage pkg = OPCPackage.open(file.toFile(), PackageAccess.READ)) {
-      read(pkg, rows);
+  static void read(Path file, SheetRows rows, Runnable progress) throws Exception {
+    try (XlsxArchive archive = XlsxArchive.open(file, progress);
+        OPCPackage pkg = OPCPackage.open(archive)) {
+      read(pkg, new BoundedSharedStrings(pkg), rows, archive::startSheets);
     }
   }
 
-  private static void read(OPCPackage pkg, SheetRows rows) throws Exception {
-    ReadOnlySharedStringsTable strings = new BoundedSharedStrings(pkg);
+  private static void read(
+      OPCPackage pkg, SharedStrings strings, SheetRows rows, Runnable beforeSheets)
+      throws Exception {
     XSSFReader reader = new XSSFReader(pkg);
     StylesTable styles = reader.getStylesTable();
     DataFormatter rawFormatter = new RawValueFormatter(uses1904Dates(reader));
     XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
+    beforeSheets.run();
     while (sheets.hasNext()) {
       try (InputStream stream = sheets.next()) {
         rows.start(sheets.getSheetName());
@@ -123,7 +121,7 @@ final class XlsxSheetReader {
     }
   }
 
-  private static BusinessException tooLarge() {
+  static BusinessException tooLarge() {
     return SpreadsheetParser.limitExceeded(
         SpreadsheetParser.CONTENT_FIELD,
         "XLSX의 압축을 푼 내용이 너무 큽니다. 엑셀에서 시트를 CSV로 저장한 뒤 그 파일을 올려 주세요.");

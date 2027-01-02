@@ -62,6 +62,10 @@ public final class SpreadsheetParser {
   }
 
   public static void stream(Path file, String fileName, SheetRows rows) {
+    stream(file, fileName, rows, () -> {});
+  }
+
+  public static void stream(Path file, String fileName, SheetRows rows, Runnable progress) {
     Relay relay = new Relay(rows);
     try {
       byte[] head;
@@ -78,7 +82,7 @@ public final class SpreadsheetParser {
       }
       switch (detect(head, fileName)) {
         case CSV -> CsvSheetReader.read(file, relay);
-        case XLSX -> XlsxSheetReader.read(file, relay);
+        case XLSX -> XlsxSheetReader.read(file, relay, () -> relay.pass(progress));
         case XLS -> throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
       }
     } catch (Exception | StackOverflowError e) {

@@ -52,8 +52,8 @@ public class ImportUploadController {
   @Operation(
       summary = "큰 이전 파일 올리기 시작",
       description =
-          "CSV·XLSX, 기본 최대 50MB·100만 줄. 지금 한도는 이력의 largeUpload.maxBytes로 알린다. 압축을 푼 시트가"
-              + " 64MB를 넘는 XLSX는 XLSX_TOO_LARGE로 끝나므로 CSV로 저장해 올린다. 같은 직원이 같은 내용으로 다시"
+          "CSV·XLSX, 기본 최대 50MB·100만 줄. 지금 한도는 이력의 largeUpload.maxBytes로 알린다. XLSX 안의 사진은"
+              + " 읽지 않으며, 글자가 너무 많은 XLSX는 XLSX_TOO_LARGE로 끝나므로 CSV로 저장해 올린다. 같은 직원이 같은 내용으로 다시"
               + " 부르면 진행 중인 올리기를 돌려준다. 이미 나누기를 시작했거나 끝난 같은 파일은 409"
               + " IMPORT_UPLOAD_ALREADY_EXISTS와 existingUploadId·existingStatus로 알리며, 사용자가 확인하면"
               + " confirmDuplicate를 true로 보낸다. 다 받은 뒤 1만 줄 이하 파일로 나눠 묶음에 넣는다.")
