@@ -34,6 +34,7 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
 
   private static final int PAGE = 1 << 16;
   private static final int WINDOW = 1 << 16;
+  private static final int SCATTERED = 1 << 12;
   private static final int CHECKED_BYTES = 16 * 1024 * 1024;
   private static final int CACHED = 1 << 12;
   private static final int CACHED_CHARACTERS = 64;
@@ -215,6 +216,9 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
 
   @Override
   public RichTextString getItemAt(int item) {
+    if (item < 0) {
+      throw new IndexOutOfBoundsException(item);
+    }
     if (item >= items) {
       throw new IllegalStateException("없는 공유 문자열입니다. 번호 " + item + ", 개수 " + items);
     }
@@ -242,8 +246,10 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
       return new String(content, StandardCharsets.UTF_16BE);
     }
     if (start < windowStart || start + length > windowStart + windowLength) {
+      boolean forward = start >= windowStart && start <= windowStart + windowLength + WINDOW;
+      int wanted = forward ? WINDOW : Math.max(SCATTERED, length);
+      int available = (int) Math.min(wanted, written - start);
       windowLength = 0;
-      int available = (int) Math.min(WINDOW, written - start);
       fill(window, start, available);
       windowStart = start;
       windowLength = available;
