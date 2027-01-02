@@ -130,7 +130,8 @@ public class ContractFollowupService {
     LocalDate limit = ContractSupport.today(now).plusDays(ContractSupport.D90_WINDOW_DAYS);
     List<Long> targets = followups.d90Targets(limit, support.extendedFrom());
     if (support.extendedFollowups()) {
-      return createEach(targets, now);
+      List<Long> skipped = new ArrayList<>();
+      return createExtended(targets, now, skipped) + createExtended(skipped, now, null);
     }
     int done = 0;
     for (Long id : targets) {
@@ -176,7 +177,7 @@ public class ContractFollowupService {
       last = schedules.pageEnd(after, pageSize);
     }
     done += createExtended(later, now, skipped);
-    return done + createExtended(List.copyOf(skipped), now, new ArrayList<>());
+    return done + createExtended(skipped, now, null);
   }
 
   private int createExtended(List<Long> contractIds, Instant now, List<Long> skipped) {
@@ -184,7 +185,7 @@ public class ContractFollowupService {
     for (Long id : contractIds) {
       if (createIsolated(id, now)) {
         done++;
-      } else {
+      } else if (skipped != null) {
         skipped.add(id);
       }
     }
@@ -200,21 +201,14 @@ public class ContractFollowupService {
     }
   }
 
-  private int createEach(List<Long> contractIds, Instant now) {
-    int done = 0;
-    for (Long id : contractIds) {
-      if (createIsolated(id, now)) {
-        done++;
-      }
-    }
-    return done;
-  }
-
   private boolean create(Long contractId, Instant now) {
     return Boolean.TRUE.equals(
         transactionTemplate.execute(
             status -> {
-              schedules.officeOf(contractId).ifPresent(support::lockOffice);
+              Optional<Long> office = schedules.officeOf(contractId);
+              if (office.isEmpty() || !support.tryLockOffice(office.get())) {
+                return false;
+              }
               Optional<ContractRow> locked = contracts.lockById(contractId);
               if (locked.isEmpty()) {
                 return false;

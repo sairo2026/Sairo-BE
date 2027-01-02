@@ -1,7 +1,9 @@
 package com.sairo.be.domain.contract.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -11,15 +13,18 @@ import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
 import com.sairo.be.domain.home.service.NotificationPublisherService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -612,22 +617,157 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     }
   }
 
-  private int publishWhile(String change, Object... args) throws Exception {
+  private void publishWhile(long contractId, String change, Object... args) throws Exception {
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      new TransactionTemplate(transactionManager)
+          .executeWithoutResult(
+              tx -> {
+                jdbcTemplate.update(change, args);
+                Future<Integer> submitted = pool.submit(() -> noticeService.publishDue());
+                assertThat(finished(submitted)).isZero();
+              });
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(
+            text(
+                "SELECT status || ' ' || error_code FROM system_job_run WHERE idempotency_key = ?",
+                balanceKey(contractId)))
+        .isEqualTo("FAILED CONTRACT_LOCKED");
+  }
+
+  private static <V> V finished(Future<V> other) {
+    try {
+      return other.get(60, TimeUnit.SECONDS);
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private long inAnotherOffice(LocalDate start) throws Exception {
+    TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(other);
+    return create(
+            addressedProperty(cookie, "다른 사무소 매물", "서울시 마포구 합정동 7"),
+            jeonse(other.membership().getId(), today(), start, today().plusYears(2), ""),
+            cookie)
+        .get("contractId")
+        .longValue();
+  }
+
+  private void holdOffice() {
+    jdbcTemplate.queryForList(
+        "SELECT pg_advisory_xact_lock(hashtextextended('office-members:"
+            + officeId
+            + "', 0))::text");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 잠긴_계약이나_사무소가_있어도_뒤_사무소에_알리고_풀리면_끝에_다시_보낸다(boolean wholeOffice) throws Exception {
+    long held = dueContract();
+    long later = inAnotherOffice(today().plusDays(7));
+    var reached = new CountDownLatch(1);
+    var released = new CountDownLatch(1);
+    doAnswer(
+            call -> {
+              if (Long.valueOf(later).equals(call.<Notice>getArgument(0).targetId())) {
+                reached.countDown();
+                assertThat(released.await(60, TimeUnit.SECONDS)).isTrue();
+              }
+              return call.callRealMethod();
+            })
+        .when(publisher)
+        .publish(any());
     var pool = Executors.newSingleThreadExecutor();
     try {
       Future<Integer> published =
           new TransactionTemplate(transactionManager)
               .execute(
                   tx -> {
-                    jdbcTemplate.update(change, args);
+                    if (wholeOffice) {
+                      holdOffice();
+                    } else {
+                      jdbcTemplate.queryForList(
+                          "SELECT id FROM contract WHERE id = ? FOR UPDATE", held);
+                    }
                     Future<Integer> submitted = pool.submit(() -> noticeService.publishDue());
-                    assertThat(waitsForUs(submitted)).isTrue();
+                    try {
+                      assertThat(reached.await(60, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                      throw new IllegalStateException(e);
+                    }
                     return submitted;
                   });
-      return published.get(60, TimeUnit.SECONDS);
+      assertThat(notices(held, "")).isZero();
+      released.countDown();
+      assertThat(finished(published)).isEqualTo(4);
+    } finally {
+      released.countDown();
+      pool.shutdownNow();
+    }
+    for (long id : List.of(held, later)) {
+      assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(1);
+      assertThat(notices(id, "입주 예정일이 7일 남았습니다")).isEqualTo(1);
+    }
+    assertThat(noticeService.publishDue()).isZero();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 잠긴_사무소가_있어도_뒤_사무소의_업무를_만들고_풀리면_끝에_다시_만든다(boolean maturity) throws Exception {
+    long held = createJeonse(property, today(), today().plusYears(2));
+    long later = inAnotherOffice(today());
+    String type = maturity ? "CONTRACT_MATURITY" : "CONTRACT_MOVE_IN";
+    if (maturity) {
+      jdbcTemplate.update(
+          "UPDATE contract SET lease_end_date = ?", Date.valueOf(today().plusDays(60)));
+    } else {
+      jdbcTemplate.update("DELETE FROM task WHERE source_type = ?", type);
+    }
+    TransactionTemplate office = new TransactionTemplate(transactionManager);
+    office.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Integer> created =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.execute("LOCK TABLE task IN SHARE MODE");
+                    return office.execute(
+                        inner -> {
+                          holdOffice();
+                          Future<Integer> submitted =
+                              pool.submit(
+                                  () ->
+                                      maturity
+                                          ? followupService.createDue()
+                                          : followupService.createExtendedDue());
+                          assertThat(writesTask(submitted)).isTrue();
+                          return submitted;
+                        });
+                  });
+      assertThat(finished(created)).isEqualTo(2);
     } finally {
       pool.shutdownNow();
     }
+    assertThat(task(type, held)).containsEntry("status", "TODO");
+    assertThat(task(type, later)).containsEntry("status", "TODO");
+  }
+
+  private boolean writesTask(Future<?> other) {
+    boolean waiting = false;
+    for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
+      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+      waiting =
+          Boolean.TRUE.equals(
+              jdbcTemplate.queryForObject(
+                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND relation ="
+                      + " 'task'::regclass)",
+                  Boolean.class));
+    }
+    return waiting;
   }
 
   private long dueContract() throws Exception {
@@ -639,6 +779,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     long id = dueContract();
 
     publishWhile(
+        id,
         "UPDATE contract SET balance_due_date = ? WHERE id = ?",
         Date.valueOf(today().plusDays(5)),
         id);
@@ -652,7 +793,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
   void 알림을_보내기_직전에_잔금이_끝나면_보내지_않고_되돌리면_다시_보낸다() throws Exception {
     long id = dueContract();
 
-    publishWhile("UPDATE contract SET settlement_status = 'COMPLETE' WHERE id = ?", id);
+    publishWhile(id, "UPDATE contract SET settlement_status = 'COMPLETE' WHERE id = ?", id);
     assertThat(notices(id, "잔금 예정일")).isZero();
 
     jdbcTemplate.update("UPDATE contract SET settlement_status = 'SCHEDULED' WHERE id = ?", id);
@@ -671,9 +812,11 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
         id);
 
     publishWhile(
+        id,
         "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
         after.membership().getId(),
         id);
+    noticeService.publishDue();
 
     assertThat(scheduleNoticesOf(before)).isZero();
     assertThat(scheduleNoticesOf(after)).isPositive();

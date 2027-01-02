@@ -33,6 +33,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -247,21 +248,35 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
   void 배치가_도는_중에_알림을_끄면_보내지_않는다() throws Exception {
     long id = contract(today().plusDays(20), today().plusYears(2));
     interim(id, today().plusDays(5));
+    TransactionTemplate separate = new TransactionTemplate(transactionManager);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     var pool = Executors.newSingleThreadExecutor();
     try {
       Future<Integer> published =
           new TransactionTemplate(transactionManager)
               .execute(
                   tx -> {
-                    jdbcTemplate.queryForList(
-                        "SELECT id FROM contract WHERE id = ? FOR UPDATE", id);
+                    tx.setRollbackOnly();
+                    jdbcTemplate.update(
+                        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status,"
+                            + " scheduled_at) VALUES ('contract-schedule-notice', ?, ?,"
+                            + " 'RUNNING', now())",
+                        officeId,
+                        "contract-schedule-notice:"
+                            + id
+                            + ":INTERIM:1:"
+                            + today().plusDays(5)
+                            + ":D7");
                     Future<Integer> submitted = pool.submit(() -> scheduleNotices.publishDue());
                     assertThat(waitsForUs(submitted)).isTrue();
-                    try {
-                      changed("INTERIM", "[]");
-                    } catch (Exception e) {
-                      throw new IllegalStateException(e);
-                    }
+                    separate.executeWithoutResult(
+                        inner -> {
+                          try {
+                            changed("INTERIM", "[]");
+                          } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                          }
+                        });
                     return submitted;
                   });
       assertThat(published.get(60, TimeUnit.SECONDS)).isZero();
@@ -271,9 +286,10 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
     assertThat(scheduled(id, "")).isZero();
     assertThat(
             text(
-                "SELECT status FROM system_job_run WHERE idempotency_key LIKE ?",
+                "SELECT status || ' ' || error_code FROM system_job_run WHERE"
+                    + " idempotency_key LIKE ?",
                 "contract-schedule-notice:" + id + ":INTERIM:%"))
-        .isEqualTo("FAILED");
+        .isEqualTo("FAILED SETTING_CHANGED");
   }
 
   private boolean waitsForUs(Future<?> other) {

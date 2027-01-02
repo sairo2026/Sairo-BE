@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -42,6 +43,13 @@ public class ContractScheduleNoticeService {
   private final ContractNoticeTimings timings;
 
   private record Due(NoticeTarget target, long daysLeft, int stage) {}
+
+  private record Busy(Set<Long> offices, List<Due> dues) {
+
+    Busy() {
+      this(new HashSet<>(), new ArrayList<>());
+    }
+  }
 
   public ContractScheduleNoticeService(
       ContractScheduleRepository schedules,
@@ -70,34 +78,45 @@ public class ContractScheduleNoticeService {
     }
     Instant now = support.now();
     jobRunService.reclaimStale(List.of(JOB_NAME), now.minus(STALE_JOB_AFTER));
+    LocalDate today = ContractSupport.today(now);
+    Busy busy = new Busy();
     int done = 0;
     long after = 0;
     Optional<Long> last = schedules.pageEnd(after, pageSize);
     while (last.isPresent()) {
-      done += publishPage(after, last.get(), now);
+      done += publishPage(after, last.get(), today, now, busy);
       after = last.get();
       last = schedules.pageEnd(after, pageSize);
     }
-    return done;
+    return done + publish(busy.dues(), today, now, new Busy());
   }
 
-  private int publishPage(long after, long last, Instant now) {
-    LocalDate today = ContractSupport.today(now);
+  private int publishPage(long after, long last, LocalDate today, Instant now, Busy busy) {
     List<Due> candidates = current(targets(after, last, today), today);
     Set<String> finished =
         jobRunService.succeededKeys(
             candidates.stream().map(due -> key(due.target(), due.stage())).toList());
+    return publish(
+        candidates.stream()
+            .filter(due -> !finished.contains(key(due.target(), due.stage())))
+            .toList(),
+        today,
+        now,
+        busy);
+  }
+
+  private int publish(List<Due> dues, LocalDate today, Instant now, Busy busy) {
     int done = 0;
-    for (Due due : candidates) {
-      String key = key(due.target(), due.stage());
-      if (!finished.contains(key)
-          && jobRunService.runOnceAtomically(
-              JOB_NAME,
-              due.target().officeId(),
-              key,
-              now,
-              transactionTemplate,
-              () -> notify(due, today))) {
+    for (Due due : dues) {
+      if (busy.offices().contains(due.target().officeId())) {
+        busy.dues().add(due);
+      } else if (jobRunService.runOnceAtomically(
+          JOB_NAME,
+          due.target().officeId(),
+          key(due.target(), due.stage()),
+          now,
+          transactionTemplate,
+          () -> notify(due, today, busy))) {
         done++;
       }
     }
@@ -162,9 +181,20 @@ public class ContractScheduleNoticeService {
     return name + " 계약의 " + subject + (daysLeft == 0 ? "오늘입니다" : daysLeft + "일 남았습니다");
   }
 
-  private NoticeTarget lockCurrent(NoticeTarget target, LocalDate today) {
+  private NoticeTarget lockCurrent(Due candidate, LocalDate today, Busy busy) {
+    NoticeTarget target = candidate.target();
     long id = target.contractId();
-    return (schedules.lockContract(id) ? targets(id - 1, id, today) : List.<NoticeTarget>of())
+    if (!support.tryLockOffice(target.officeId())) {
+      busy.offices().add(target.officeId());
+      busy.dues().add(candidate);
+      throw new SystemJobFailure("OFFICE_LOCKED");
+    }
+    boolean locked = schedules.tryLockContract(id);
+    if (!locked && schedules.officeOf(id).isPresent()) {
+      busy.dues().add(candidate);
+      throw new SystemJobFailure("CONTRACT_LOCKED");
+    }
+    return (locked ? targets(id - 1, id, today) : List.<NoticeTarget>of())
         .stream()
             .filter(row -> row.kind().equals(target.kind()))
             .filter(row -> row.sequenceNo() == target.sequenceNo())
@@ -173,9 +203,8 @@ public class ContractScheduleNoticeService {
             .orElseThrow(() -> new SystemJobFailure("TARGET_CHANGED"));
   }
 
-  private void notify(Due candidate, LocalDate today) {
-    support.lockOffice(candidate.target().officeId());
-    NoticeTarget target = lockCurrent(candidate.target(), today);
+  private void notify(Due candidate, LocalDate today, Busy busy) {
+    NoticeTarget target = lockCurrent(candidate, today, busy);
     if (current(List.of(target), today).stream()
         .noneMatch(due -> due.stage() == candidate.stage())) {
       throw new SystemJobFailure(ContractNoticeTimings.SETTING_CHANGED);

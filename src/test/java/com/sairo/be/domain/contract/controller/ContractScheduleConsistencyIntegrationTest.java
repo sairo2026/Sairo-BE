@@ -707,16 +707,13 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"업무 배치", "만기 업무 배치", "알림 배치", "대금 입력", "후속업무 제출"})
+  @ValueSource(strings = {"대금 입력", "후속업무 제출"})
   void 담당자_인계가_먼저_구성원을_잠가도_서로_기다리다_멈추지_않는다(String other) throws Exception {
     TestData.Staff agent = managedByAgent();
     long membership = agent.membership().getId();
     Cookie agentCookie = cookieOf(agent);
     Callable<Object> work =
         switch (other) {
-          case "업무 배치" -> () -> followupService.createExtendedDue();
-          case "만기 업무 배치" -> () -> followupService.createDue();
-          case "알림 배치" -> () -> noticeService.publishDue();
           case "후속업무 제출" -> submission(agentCookie);
           default ->
               () ->
@@ -732,15 +729,6 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
                       .getResponse()
                       .getStatus();
         };
-    if (other.equals("업무 배치")) {
-      withoutTasks().run(this);
-    }
-    if (other.equals("만기 업무 배치")) {
-      jdbcTemplate.update(
-          "UPDATE contract SET lease_end_date = ? WHERE id = ?",
-          Date.valueOf(today().plusDays(60)),
-          contractId);
-    }
     var pool = Executors.newSingleThreadExecutor();
     try {
       Future<Object> running =
@@ -767,8 +755,6 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
       assertThat(result)
           .isEqualTo(
               switch (other) {
-                case "업무 배치", "만기 업무 배치" -> 1;
-                case "알림 배치" -> 3;
                 case "후속업무 제출" -> 200;
                 default -> 201;
               });
@@ -777,6 +763,61 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
     }
     assertThat(text("SELECT managing_membership_id::text FROM contract WHERE id = ?", contractId))
         .isEqualTo(String.valueOf(ownerMembership));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"업무 배치", "만기 업무 배치", "알림 배치"})
+  void 담당자_인계가_먼저_구성원을_잠그면_배치는_기다리지_않고_다음에_새_담당자로_처리한다(String batch) throws Exception {
+    TestData.Staff agent = managedByAgent();
+    Callable<Integer> work =
+        switch (batch) {
+          case "업무 배치" -> () -> followupService.createExtendedDue();
+          case "만기 업무 배치" -> () -> followupService.createDue();
+          default -> () -> noticeService.publishDue();
+        };
+    if (batch.equals("업무 배치")) {
+      withoutTasks().run(this);
+    }
+    if (batch.equals("만기 업무 배치")) {
+      jdbcTemplate.update(
+          "UPDATE contract SET lease_end_date = ? WHERE id = ?",
+          Date.valueOf(today().plusDays(60)),
+          contractId);
+    }
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      new TransactionTemplate(transactionManager)
+          .executeWithoutResult(
+              tx -> {
+                jdbcTemplate.queryForList(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('office-members:"
+                        + officeId
+                        + "', 0))::text");
+                jdbcTemplate.queryForList(
+                    "SELECT id FROM office_membership WHERE id = ? FOR UPDATE",
+                    agent.membership().getId());
+                jdbcTemplate.update(
+                    "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+                    ownerMembership,
+                    contractId);
+                try {
+                  assertThat(pool.submit(work).get(60, TimeUnit.SECONDS)).isZero();
+                } catch (Exception e) {
+                  throw new IllegalStateException(e);
+                }
+              });
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertThat(work.call()).isEqualTo(batch.equals("알림 배치") ? 3 : 1);
+
+    assertThat(
+            longValue(
+                "SELECT count(*) FROM notification WHERE recipient_user_id = ? AND"
+                    + " notification_type = 'CONTRACT_SCHEDULE_DUE'",
+                agent.user().getId()))
+        .isZero();
   }
 
   private Callable<Object> submission(Cookie cookie) {

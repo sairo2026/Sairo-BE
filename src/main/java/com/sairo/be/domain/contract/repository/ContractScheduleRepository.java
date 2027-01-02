@@ -192,9 +192,9 @@ public class ContractScheduleRepository {
         + ".office_id = c.office_id";
   }
 
-  public boolean lockContract(Long contractId) {
+  public boolean tryLockContract(Long contractId) {
     return jdbcClient
-        .sql("SELECT id FROM contract WHERE id = :contract FOR UPDATE")
+        .sql("SELECT id FROM contract WHERE id = :contract FOR UPDATE SKIP LOCKED")
         .param("contract", contractId)
         .query(Long.class)
         .optional()
