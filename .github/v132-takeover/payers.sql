@@ -32,5 +32,5 @@ INSERT INTO billing_customer
      billing_key_registered_at, card_issuer, card_last4, billing_key_pg_environment, billing_key_pg_merchant_id,
      billing_key_pg_credential_ref)
 SELECT id, 'synthetic-payer-' || id, now() - interval '20 days', now() + interval '1 year', :'billing_key',
-       now() - interval '20 days', '합성카드', '12*4', 'TEST', 'sairo-stub', 'sairo-stub-credential' FROM payer;
+       now() - interval '20 days', '합성카드', '12*4', 'TEST', 'synthetic-merchant', :'credential' FROM payer;
 COMMIT;

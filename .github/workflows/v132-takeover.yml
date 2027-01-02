@@ -1,7 +1,7 @@
-name: V132 to V169 payment rehearsal
+name: V132 to V169 payment takeover
 on:
   push:
-    branches: ["check-0103/v132-payments"]
+    branches: ["check-0103/v132-takeover"]
 permissions:
   contents: read
 env:
@@ -10,7 +10,7 @@ env:
   NEXT: 874be453fed22beaffab32256d6230c9073591a6
   IMAGES: "53212062046"
 jobs:
-  payments:
+  takeover:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -35,10 +35,10 @@ jobs:
           done
           rm -rf images
           python3 -m pip install --quiet --break-system-packages "psycopg[binary]==3.2.13" cryptography==46.0.3
-      - run: bash .github/v132-payments/payments.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
+      - run: bash .github/v132-takeover/takeover.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: payments
+          name: takeover
           path: ${{ runner.temp }}/rehearsal/out
           retention-days: 14

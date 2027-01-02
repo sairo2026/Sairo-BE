@@ -82,7 +82,8 @@ start_app() {
     -e SPRING_PROFILES_ACTIVE=db-runtime-smoke -e SPRING_DATASOURCE_URL="jdbc:postgresql://pg:5432/$db" \
     -e SPRING_DATASOURCE_USERNAME="sairo_${role}_runtime" -e SPRING_DATASOURCE_PASSWORD="isolated-$role" \
     -e SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10 -e SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=1 \
-    -e SPRING_FLYWAY_ENABLED=false -e REDIS_HOST=redis -e TOSS_API_BASE_URL=http://127.0.0.1:9 \
+    -e SPRING_FLYWAY_ENABLED=false -e REDIS_HOST=redis -e TOSS_API_BASE_URL=http://provider:8080 \
+    -e TOSS_SECRET_KEY="$provider_secret" -e TOSS_MERCHANT_ID=synthetic-merchant \
     -e SPRING_APPLICATION_JSON='{"sairo.integrations.kakao-oauth":"stub","sairo.launch.customer-intake":true}' \
     -e JAVA_TOOL_OPTIONS=-Xmx512m \
     "sairo-be:$tag" "--sairo.db.runtime-mode=$mode" "--sairo.batch.enabled=$batch" >/dev/null
