@@ -161,7 +161,7 @@ public class PushDeliveryService {
       return false;
     }
     Optional<PushCategory> category = PushCategory.ofType(row.type());
-    String block = category.map(found -> block(row, found, now)).orElse("NOT_PUSHED");
+    String block = category.isEmpty() ? "NOT_PUSHED" : block(row, category.get(), now);
     if (block != null) {
       repository.finish(row, "SKIPPED", block, now);
       return false;

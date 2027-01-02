@@ -3,10 +3,21 @@ package com.sairo.be.domain.visit.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.sairo.be.domain.home.repository.NotificationAccessRepository;
+import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
+import com.sairo.be.domain.home.repository.PushDeliveryRepository;
+import com.sairo.be.domain.home.repository.PushPreferenceRepository;
+import com.sairo.be.domain.home.service.PushAudience;
+import com.sairo.be.domain.home.service.PushDeliveryJob;
+import com.sairo.be.domain.home.service.PushDeliveryService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.port.MemberNoticeJob;
+import com.sairo.be.global.port.NotificationPublisher;
+import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.port.fcm.FcmPushSender;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.MemberNoticeWorker;
+import com.sairo.be.global.support.NotificationFeed;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
@@ -28,7 +39,12 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.convert.ApplicationConversionService;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.convert.ConversionService;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -40,12 +56,19 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
 
   private static final List<String> SENT = new CopyOnWriteArrayList<>();
   private static final HttpServer PROVIDER = provider();
+  private static String account;
 
   @Autowired private List<MemberNoticeJob> jobs;
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
   @Autowired private Clock clock;
   @Autowired private TextCipher cipher;
+  @Autowired private NotificationPublisher publisher;
+  @Autowired private PushDeliveryRepository deliveries;
+  @Autowired private PushPreferenceRepository preferences;
+  @Autowired private NotificationAccessRepository access;
+  @Autowired private NotificationDeliveryRepository emails;
+  @Autowired private NotificationFeed feed;
 
   @Value("${sairo.batch.enabled}")
   private boolean batchEnabled;
@@ -78,6 +101,10 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
     }
   }
 
+  private static String base() {
+    return "http://127.0.0.1:" + PROVIDER.getAddress().getPort();
+  }
+
   @DynamicPropertySource
   static void memberServer(DynamicPropertyRegistry registry) throws Exception {
     KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
@@ -89,14 +116,14 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
                 .encodeToString(generator.generateKeyPair().getPrivate().getEncoded())
             + "\n-----END "
             + "PRIVATE KEY-----\n";
-    String account =
+    account =
         Base64.getEncoder()
             .encodeToString(
                 JsonMapper.builder()
                     .build()
                     .writeValueAsBytes(
                         Map.of("client_email", "push@example.test", "private_key", key)));
-    String base = "http://127.0.0.1:" + PROVIDER.getAddress().getPort();
+    String base = base();
     registry.add("sairo.batch.enabled", () -> "false");
     registry.add("sairo.push.enabled", () -> "true");
     registry.add("sairo.push.audience", () -> "ALL");
@@ -118,8 +145,117 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
         "SELECT count(*) FROM notification WHERE notification_type = ?", Long.class, type);
   }
 
+  private void device(TestData.Staff staff, String address) {
+    jdbcTemplate.update(
+        "INSERT INTO mobile_device (user_id, platform, token_hash, token_cipher,"
+            + " app_build, token_kind, session_hash) VALUES (?, 'ANDROID', ?, ?, 1,"
+            + " 'FID', ?)",
+        staff.user().getId(),
+        HmacSupport.sha256Hex(address),
+        cipher.encrypt(address),
+        HmacSupport.sha256Hex("session-" + address));
+  }
+
+  private void assigned(TestData.Staff staff) {
+    publisher.publish(
+        new Notice(
+            staff.office().getId(),
+            staff.user().getId(),
+            "ASSIGNEE_CHANGED",
+            "합성 알림",
+            "NONE",
+            null));
+  }
+
+  private ApplicationContextRunner configuredServer(String officeIds) {
+    Map<String, Object> environment =
+        Map.of(
+            "SAIRO_DB_RUNTIME_MODE", "MEMBER",
+            "SAIRO_BATCH_ENABLED", "false",
+            "SAIRO_PUSH_ENABLED", "true",
+            "SAIRO_PUSH_AUDIENCE", "LISTED",
+            "SAIRO_PUSH_OFFICE_IDS", officeIds,
+            "SAIRO_PUSH_FCM_PROJECT_ID", "sairo-push-test",
+            "SAIRO_PUSH_FCM_SERVICE_ACCOUNT", account,
+            "SAIRO_PUSH_FCM_BASE_URL", base(),
+            "SAIRO_PUSH_FCM_TOKEN_URL", base() + "/token");
+    return new ApplicationContextRunner()
+        .withInitializer(
+            context ->
+                context
+                    .getEnvironment()
+                    .getPropertySources()
+                    .addFirst(new SystemEnvironmentPropertySource("server", environment)))
+        .withBean("conversionService", ConversionService.class, ApplicationConversionService::new)
+        .withBean(Clock.class, () -> clock)
+        .withBean(JdbcTemplate.class, () -> jdbcTemplate)
+        .withBean(PushDeliveryRepository.class, () -> deliveries)
+        .withBean(PushPreferenceRepository.class, () -> preferences)
+        .withBean(NotificationAccessRepository.class, () -> access)
+        .withBean(NotificationDeliveryRepository.class, () -> emails)
+        .withBean(NotificationFeed.class, () -> feed)
+        .withBean(TextCipher.class, () -> cipher)
+        .withUserConfiguration(
+            PushAudience.class,
+            FcmPushSender.class,
+            PushDeliveryService.class,
+            PushDeliveryJob.class,
+            MemberNoticeWorker.class);
+  }
+
+  @Test
+  void 운영에서_켤_환경_값으로_적은_사무소의_알림만_끝까지_나간다() throws Exception {
+    SENT.clear();
+    TestData.Staff first = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff second = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff outside = newStaff(OfficeMembershipRole.OWNER);
+    device(first, "listed-first");
+    device(second, "listed-second");
+    device(outside, "not-listed");
+    DeployedRoles roles = new DeployedRoles(postgres);
+    roles.apply();
+    try {
+      RuntimeRoleDataSource.as(
+          dataSource,
+          DeployedRoles.MEMBER,
+          () ->
+              configuredServer(first.office().getId() + "," + second.office().getId())
+                  .run(
+                      context -> {
+                        assertThat(context).hasNotFailed();
+                        MemberNoticeWorker worker = context.getBean(MemberNoticeWorker.class);
+                        worker.start();
+                        assertThat(worker.running()).containsExactly("push");
+                        await()
+                            .atMost(Duration.ofSeconds(60))
+                            .until(
+                                () ->
+                                    jdbcTemplate.queryForObject(
+                                            "SELECT count(*) FROM notification_feed_state",
+                                            Long.class)
+                                        == 1);
+                        for (TestData.Staff staff : List.of(first, second, outside)) {
+                          assigned(staff);
+                        }
+                        await()
+                            .atMost(Duration.ofSeconds(60))
+                            .untilAsserted(() -> assertThat(SENT).hasSize(2));
+                        worker.destroy();
+                      }));
+    } finally {
+      roles.remove();
+    }
+    assertThat(SENT)
+        .allSatisfy(body -> assertThat(body).contains("업무 안내", "notificationId"))
+        .anySatisfy(body -> assertThat(body).contains("listed-first"))
+        .anySatisfy(body -> assertThat(body).contains("listed-second"));
+    assertThat(jdbcTemplate.queryForList("SELECT status FROM push_delivery", String.class))
+        .containsExactly("ACCEPTED", "ACCEPTED");
+  }
+
   @Test
   void 주기_작업이_꺼진_회원_서버에서_회원_역할로_세_작업이_실제로_돈다() throws Exception {
+    SENT.clear();
     assertThat(batchEnabled).isFalse();
     jdbcTemplate.update(
         "INSERT INTO notification_feed_state (name, active_since, last_run_at) SELECT"
@@ -138,14 +274,7 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
         office,
         member,
         member);
-    jdbcTemplate.update(
-        "INSERT INTO mobile_device (user_id, platform, token_hash, token_cipher,"
-            + " app_build, token_kind, session_hash) VALUES (?, 'ANDROID', ?, ?, 1,"
-            + " 'FID', ?)",
-        f.owner().user().getId(),
-        HmacSupport.sha256Hex("member-notice-device"),
-        cipher.encrypt("member-notice-device"),
-        HmacSupport.sha256Hex("member-notice-session"));
+    device(f.owner(), "member-notice-device");
     DeployedRoles roles = new DeployedRoles(postgres);
     roles.apply();
     MemberNoticeWorker worker =

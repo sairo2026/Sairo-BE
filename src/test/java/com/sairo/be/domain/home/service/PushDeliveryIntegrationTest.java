@@ -392,7 +392,7 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
     notice(owner.user().getId(), owner.office().getId(), "CONTRACT_EXPIRY", "NONE", null);
     service.run();
     assertThat(provider.messages).isEmpty();
-    while (time.instant().isBefore(Instant.parse("2027-01-04T23:58:00Z"))) {
+    while (time.instant().isBefore(Instant.parse("2027-01-04T23:56:00Z"))) {
       time.pass(Duration.ofMinutes(4));
       service.run();
     }
@@ -567,13 +567,35 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
     roles.apply();
     long office = owner.office().getId();
     long user = owner.user().getId();
+    long registration =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+                + " registration_authority, real_estate_license_number,"
+                + " business_registration_number, requested_office_name,"
+                + " requested_representative_name, requested_representative_phone,"
+                + " requested_address, applicant_registration_relation, rejection_reason,"
+                + " reviewed_at) VALUES (?, 'REJECTED', 'INDIVIDUAL', '서울', 'LIC-PUSH',"
+                + " '1234567890', '사무소', '홍대표', '010-0000-0000', '서울', '대표', '반려 사유',"
+                + " now()) RETURNING id",
+            Long.class,
+            user);
+    long inquiry =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO support_inquiry (office_id, requester_user_id, category, status, content,"
+                + " response_due_at) VALUES (?, ?, 'BUG', 'OPEN', '문의 본문', now()) RETURNING id",
+            Long.class,
+            office,
+            user);
     try {
       RuntimeRoleDataSource.as(
           dataSource,
           DeployedRoles.OPERATOR,
           () -> {
-            publisher.publish(new Notice(null, user, "OFFICE_REVIEW", "심사 결과", "NONE", null));
-            publisher.publish(new Notice(office, user, "SUPPORT_REPLY", "문의 답변", "NONE", null));
+            publisher.publish(
+                new Notice(
+                    null, user, "OFFICE_REVIEW", "심사 결과", "OFFICE_REGISTRATION", registration));
+            publisher.publish(
+                new Notice(office, user, "SUPPORT_REPLY", "문의 답변", "SUPPORT_TICKET", inquiry));
             publisher.publishToOwners(
                 office,
                 new Notice(
@@ -652,7 +674,11 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
     roles.apply();
     try {
       assertThat(roles.verified(MIGRATION)).isTrue();
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> roles.rehearseRollback(MIGRATION))
+          .hasMessageContaining("preserve the schema");
+      jdbcTemplate.update("DELETE FROM mobile_device WHERE id = ?", device);
       roles.rehearseRollback(MIGRATION);
+      device(owner.user().getId(), "owner-phone", START);
       long id = security();
       RuntimeRoleDataSource.as(
           dataSource,
