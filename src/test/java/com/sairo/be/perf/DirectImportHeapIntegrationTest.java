@@ -264,6 +264,9 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
   private static String sheetRow(int row, int strings) {
     StringBuilder text = new StringBuilder("<row r=\"").append(row).append("\">");
     for (int column = 0; column < 5; column++) {
+      if (row > 1 && (column == 2 || column == 3)) {
+        continue;
+      }
       char name = (char) ('A' + column);
       boolean number = column == 0 && row > 1;
       text.append("<c r=\"").append(name).append(row);
