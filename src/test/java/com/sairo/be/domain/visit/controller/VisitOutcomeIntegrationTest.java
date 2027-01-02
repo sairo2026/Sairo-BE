@@ -12,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
+import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Map;
@@ -296,6 +297,106 @@ class VisitOutcomeIntegrationTest extends VisitOutcomeTestBase {
                 String.class,
                 coordination))
         .isNull();
+  }
+
+  @Test
+  void 일부만_다녀온_뒤_고객이_시간을_다시_보낸_조율도_취소하면_결과를_남기고_방문_완료로_끝난다() throws Exception {
+    PartlyVisited visit = partlyVisited(completedBody(20));
+    sendCustomerTimes(visit.customerToken(), resubmittedSlot());
+    assertThat(coordinationStatus(visit.coordinationId())).isEqualTo("COORDINATABLE");
+
+    cancel(visit.cookie(), visit.coordinationId(), "{\"reason\":\"나머지는 취소\"}")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("VISIT_COMPLETED"));
+
+    assertEnded(visit, "COMPLETED", "VISIT_COMPLETED", "COORDINATABLE");
+  }
+
+  @Test
+  void 일부만_다녀온_뒤_고객이_시간을_거둔_조율도_취소하면_결과를_남기고_방문_완료로_끝난다() throws Exception {
+    PartlyVisited visit = partlyVisited(completedBody(20));
+    sendCustomerTimes(visit.customerToken(), resubmittedSlot());
+    sendCustomerTimes(visit.customerToken(), "");
+    assertThat(coordinationStatus(visit.coordinationId())).isEqualTo("TIME_COLLECTING");
+
+    cancel(visit.cookie(), visit.coordinationId(), "{}")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("VISIT_COMPLETED"));
+
+    assertEnded(visit, "COMPLETED", "VISIT_COMPLETED", "TIME_COLLECTING");
+  }
+
+  @Test
+  void 나타나지_않은_방문만_있으면_시간을_다시_보낸_뒤_취소해도_방문_미완료로_끝난다() throws Exception {
+    PartlyVisited visit = partlyVisited("{\"result\":\"NO_SHOW\"}");
+    sendCustomerTimes(visit.customerToken(), resubmittedSlot());
+
+    cancel(visit.cookie(), visit.coordinationId(), "{}")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("VISIT_INCOMPLETE"));
+
+    assertEnded(visit, "NO_SHOW", "VISIT_INCOMPLETE", "COORDINATABLE");
+  }
+
+  private record PartlyVisited(
+      Cookie cookie, long coordinationId, long visitedItemId, String customerToken) {}
+
+  private PartlyVisited partlyVisited(String resultBody) throws Exception {
+    RequestFixture f = requestFixture();
+    addCandidateWithApproval(f);
+    long requestId = submit(f);
+    selectNow(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()), requestId)
+        .andExpect(status().isOk());
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("FINAL_CONFIRMATION_REQUIRED");
+    long item = itemOfCandidate(f.coordinationId(), f.candidateId());
+    patchResult(f.cookie(), item, resultBody, coordinationVersion(f.coordinationId()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.coordinationStatus").value("FINAL_CONFIRMATION_REQUIRED"));
+    return new PartlyVisited(
+        f.cookie(), f.coordinationId(), item, reissueCustomerToken(f.cookie(), f.coordinationId()));
+  }
+
+  private static String resubmittedSlot() {
+    return "{\"startsAt\":\""
+        + visitDay()
+        + "T14:00:00+09:00\",\"endsAt\":\""
+        + visitDay()
+        + "T17:00:00+09:00\"}";
+  }
+
+  private void sendCustomerTimes(String token, String slots) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + token + "/available-times",
+                "{\"timeSlots\":["
+                    + slots
+                    + "],\"acknowledgedNoticeVersion\":\""
+                    + NOTICE_VERSION
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
+                null))
+        .andExpect(status().isOk());
+  }
+
+  private void assertEnded(PartlyVisited visit, String result, String ended, String from) {
+    assertThat(itemResult(visit.visitedItemId())).isEqualTo(result);
+    assertThat(coordinationStatus(visit.coordinationId())).isEqualTo(ended);
+    assertThat(
+            count(
+                "SELECT count(*) FROM visit_customer_link WHERE coordination_id = ? AND revoked_at"
+                    + " IS NULL",
+                visit.coordinationId()))
+        .isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM visit_coordination_status_history WHERE coordination_id = ?"
+                    + " AND from_status = ? AND to_status = ?",
+                visit.coordinationId(),
+                from,
+                ended))
+        .isEqualTo(1);
   }
 
   @Test
