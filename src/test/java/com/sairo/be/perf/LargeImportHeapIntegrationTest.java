@@ -52,6 +52,7 @@ import javax.management.openmbean.CompositeData;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -242,9 +243,13 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private Path csv(String fileName, long limit) throws IOException {
+    return csv(fileName, limit, (int) (limit / MAX_LINES));
+  }
+
+  private Path csv(String fileName, long limit, int rowBytes) throws IOException {
     Path file = directory.resolve(fileName);
     long written = 0;
-    String memo = "가".repeat((int) Math.max(0, (limit / MAX_LINES - 100) / 3 + 1));
+    String memo = "가".repeat((int) Math.max(0, (rowBytes - 100) / 3 + 1));
     try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(file))) {
       byte[] line = (CUSTOMER_HEADER + "\n").getBytes(StandardCharsets.UTF_8);
       for (int row = 1; written + line.length <= limit; row++) {
@@ -312,6 +317,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
               "<Types xmlns=\"" + packaged + "content-types\">",
               "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package"
                   + ".relationships+xml\"/>",
+              "<Default Extension=\"png\" ContentType=\"image/png\"/>",
               "<Override PartName=\"/xl/workbook.xml\" ContentType=\""
                   + type
                   + "sheet.main+xml\"/>",
@@ -406,7 +412,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         zip.closeEntry();
       }
       for (int picture = 0; picture < pictures; picture++) {
-        zip.putNextEntry(new ZipEntry("xl/media/image" + picture + ".bin"));
+        zip.putNextEntry(new ZipEntry("xl/media/image" + picture + ".png"));
         for (long written = 0; written < left / pictures; written += MIB) {
           random.nextBytes(noise);
           zip.write(noise);
@@ -518,7 +524,124 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     }
   }
 
+  private static final String SPLITS = System.getenv("PERF_CASE_SPLIT");
+  private static final int PREVIEWS = setting("PERF_CASE_PREVIEWS", 2);
+  private static final int RUNS = setting("PERF_CASE_RUNS", 2);
+  private static final int ROW_BYTES = setting("PERF_CASE_ROW_BYTES", 100);
+
   @Test
+  @EnabledIfEnvironmentVariable(named = "PERF_CASE_SPLIT", matches = ".+")
+  void 나누기와_미리보기와_실행이_겹쳐도_힙이_모자라지_않는다() throws Exception {
+    for (int held = 0; held < BALLAST_MB * 64; held++) {
+      ballast.add(new byte[MIB / 64 - 16]);
+    }
+    PerfReport.section("겹친 일의 힙");
+    PerfReport.line(
+        "- 최대 힙 %dMB, 잡아 둔 양 %dMB, 파일 %dMB, 나누기 %s, 미리보기 %d건, 실행 %d건, 한 줄 %d바이트."
+            .formatted(
+                Runtime.getRuntime().maxMemory() / MIB,
+                BALLAST_MB,
+                SIZE_MB,
+                SPLITS,
+                PREVIEWS,
+                RUNS,
+                ROW_BYTES));
+    Path pieces = csv("pieces.csv", 120_000L * ROW_BYTES, ROW_BYTES);
+    List<Path> splits = new ArrayList<>();
+    if (SPLITS.contains("csv")) {
+      splits.add(csv("large.csv", MAX_BYTES));
+    }
+    if (SPLITS.contains("xlsx")) {
+      splits.add(
+          SIZE_MB >= 50
+              ? workbook("large.xlsx", 300_000, 480_000, 11_172)
+              : workbook("large.xlsx", 120_000, 480_000, 2));
+    }
+    for (Path file : splits) {
+      PerfReport.line("- %s %,d바이트.".formatted(file.getFileName(), Files.size(file)));
+    }
+    Cookie busy = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long uploadId = send(busy, pieces);
+    split(busy, uploadId);
+    List<Long> batches = files(uploadId);
+    PerfReport.line(
+        "- 1만 줄 파일 %d개, 평균 %,d바이트.".formatted(batches.size(), Files.size(pieces) / batches.size()));
+    assertThat(batches.size()).isGreaterThan(10);
+    for (long batchId : batches) {
+      mapIfNew(busy, batchId);
+    }
+    PerfReport.line("");
+    PerfReport.line(
+        "| 작업 | 시간(ms) | 시작 전 MB | 최고 MB | 수거 뒤 최고 MB | 수거 횟수 | 수거 시간(ms) | 가장 긴 멈춤(ms) |");
+    PerfReport.line("|---|---|---|---|---|---|---|---|");
+    AtomicLong previews = new AtomicLong();
+    AtomicLong finished = new AtomicLong();
+    for (int round = 0; round < 3; round++) {
+      List<Long> running = batches.subList(round * 2, round * 2 + RUNS);
+      String name = "%d번째".formatted(round + 1);
+      latency(
+          name,
+          busy,
+          () -> measured(name, () -> overlap(busy, running, batches, splits, previews, finished)));
+    }
+    PerfReport.line("");
+    PerfReport.line("- 그동안 끝난 미리보기 %d건, 나누기 %d건.".formatted(previews.get(), finished.get()));
+    assertThat(ballast).hasSize(BALLAST_MB * 64);
+  }
+
+  private Void overlap(
+      Cookie busy,
+      List<Long> running,
+      List<Long> batches,
+      List<Path> splits,
+      AtomicLong previews,
+      AtomicLong finished)
+      throws Exception {
+    AtomicBoolean working = new AtomicBoolean(true);
+    long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    List<Callable<Void>> jobs = new ArrayList<>();
+    for (long batchId : running) {
+      executeBatch(busy, batchId);
+    }
+    jobs.add(
+        () -> {
+          try {
+            finish(running);
+            while (System.nanoTime() < until) {
+              Thread.sleep(200);
+            }
+            return null;
+          } finally {
+            working.set(false);
+          }
+        });
+    for (int viewer = 0; viewer < PREVIEWS; viewer++) {
+      int first = 6 + viewer;
+      jobs.add(
+          () -> {
+            for (int turn = first; working.get(); turn += 2) {
+              preview(busy, batches.get(6 + turn % (batches.size() - 6)));
+              previews.incrementAndGet();
+            }
+            return null;
+          });
+    }
+    for (Path file : splits) {
+      jobs.add(
+          () -> {
+            do {
+              Cookie office = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+              split(office, send(office, file));
+              finished.incrementAndGet();
+            } while (working.get());
+            return null;
+          });
+    }
+    return all(jobs);
+  }
+
+  @Test
+  @DisabledIfEnvironmentVariable(named = "PERF_CASE_SPLIT", matches = ".+")
   void 운영_회원_서버와_같은_힙에서_한도_크기의_CSV와_XLSX를_나눈다() throws Exception {
     long heap = Runtime.getRuntime().maxMemory();
     assertThat(heap).isLessThanOrEqualTo(1024L * MIB);
