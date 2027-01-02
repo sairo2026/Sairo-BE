@@ -70,7 +70,7 @@ AND NOT EXISTS (
         ('property_activation', $d$CHECK (((status)::text = ANY (ARRAY['WAITING'::character varying, 'RUNNING'::character varying, 'COMPLETED'::character varying, 'STOPPED'::character varying, 'CANCELLED'::character varying])))$d$),
         ('property_activation', $d$CHECK (((scope)::text = ANY (ARRAY['IMPORT_SESSION'::character varying, 'IMPORT_BATCH'::character varying, 'FILTER'::character varying, 'ITEMS'::character varying])))$d$),
         ('property_activation', $d$CHECK ((total_count >= 0))$d$),
-        ('property_activation', $d$CHECK (((status)::text = ANY (ARRAY['WAITING'::character varying, 'RUNNING'::character varying])) = (finished_at IS NULL))$d$),
+        ('property_activation', $d$CHECK ((((status)::text = ANY (ARRAY['WAITING'::character varying, 'RUNNING'::character varying])) = (finished_at IS NULL)))$d$),
         ('property_activation', $d$FOREIGN KEY (office_id) REFERENCES office(id)$d$),
         ('property_activation', $d$FOREIGN KEY (session_id) REFERENCES import_session(id) ON DELETE SET NULL$d$),
         ('property_activation', $d$FOREIGN KEY (batch_id) REFERENCES import_batch(id) ON DELETE SET NULL$d$),

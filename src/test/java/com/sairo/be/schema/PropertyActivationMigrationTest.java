@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 import org.flywaydb.core.Flyway;
@@ -50,6 +51,18 @@ class PropertyActivationMigrationTest {
     }
   }
 
+  private static List<String> broken() throws Exception {
+    String sql = deployed("verify");
+    String checks = sql.substring(sql.indexOf("SELECT EXISTS") + "SELECT ".length());
+    List<String> failed = new ArrayList<>();
+    for (String check : checks.replaceAll(";\\s*$", "").split("\nAND ")) {
+      if (!"t".equals(value("SELECT (" + check + ")"))) {
+        failed.add(check);
+      }
+    }
+    return failed;
+  }
+
   private static void migrateAgain() throws Exception {
     roles.admin("BEGIN; " + migration + " COMMIT;");
   }
@@ -77,6 +90,7 @@ class PropertyActivationMigrationTest {
   @Test
   void 두_번_적용해도_같고_되돌린_뒤_다시_적용해도_원래_일괄_작업을_지킨다() throws Exception {
     assertThat(flyway().migrate().migrationsExecuted).isZero();
+    assertThat(broken()).isEmpty();
     roles.admin(deployed("apply"));
     assertThat(roles.verified(version)).isTrue();
     assertThatThrownBy(PropertyActivationMigrationTest::migrateAgain)

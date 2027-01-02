@@ -21,7 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
 
   private static final List<String> ADDED =
-      List.of("recent_record", "view_preference", "contract_notice_timing");
+      List.of("recent_record", "view_preference", "contract_notice_timing", "property_activation");
 
   @Autowired private OfficeDataPurger purger;
   @Autowired private PlatformTransactionManager transactions;
@@ -61,6 +61,12 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
         agent,
         member);
     jdbcTemplate.update(
+        "INSERT INTO property_activation (office_id, kind, status, scope,"
+            + " created_by_membership_id, created_at, updated_at)"
+            + " VALUES (?, 'ACTIVATE', 'RUNNING', 'FILTER', ?, now(), now())",
+        office,
+        member);
+    jdbcTemplate.update(
         "UPDATE office SET closed_at = now() - interval '60 days' WHERE id = ?", office);
   }
 
@@ -95,7 +101,8 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
                   "apply-v142.sql",
                   "apply-v144.sql",
                   "apply-v146.sql",
-                  "apply-v150.sql");
+                  "apply-v150.sql",
+                  "apply-v171.sql");
               roles.applyWork();
               if (withheld != null) {
                 jdbcTemplate.execute(
