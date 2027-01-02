@@ -308,7 +308,7 @@ public class ImportRunTransactions {
             ImportRecordLink.of(
                 batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
     if (type == ImportTargetType.PROPERTY) {
-      recordSavedProperty(link.getId(), targetId, normalized.values());
+      recordSavedProperty(link.getId(), targetId, normalized);
     } else if (type == ImportTargetType.CUSTOMER) {
       recordSavedCustomer(link.getId(), targetId, normalized.values());
     }
@@ -509,12 +509,14 @@ public class ImportRunTransactions {
         yield customerImportService.create(
             principal, body, CustomerDemandReader.bodies(normalized.values()));
       }
-      case PROPERTY ->
-          propertyImportService.create(
-              principal,
-              bodyBuilder.property(normalized.values(), managingMembershipId),
-              normalized.managerMembershipId(),
-              offer(normalized.values()));
+      case PROPERTY -> {
+        ObjectNode body = bodyBuilder.property(normalized.values(), managingMembershipId);
+        if (normalized.managerIssue() != null) {
+          body.putNull("managingMembershipId");
+        }
+        yield propertyImportService.create(
+            principal, body, normalized.managerMembershipId(), offer(normalized.values()));
+      }
       case CONTRACT ->
           contractImportService.create(
               principal,
@@ -532,13 +534,18 @@ public class ImportRunTransactions {
     }
   }
 
-  private void recordSavedProperty(long linkId, long propertyId, Map<String, Object> values) {
-    Object manager = values.get(ImportTargetFields.PROPERTY_MANAGER_NAME);
-    if (manager != null || values.get(ImportTargetFields.PROPERTY_DEAL_TYPE) != null) {
+  private void recordSavedProperty(long linkId, long propertyId, NormalizedRow row) {
+    Object manager = row.values().get(ImportTargetFields.PROPERTY_MANAGER_NAME);
+    String dealIssue = row.dealIssue();
+    if (manager != null
+        || dealIssue != null
+        || row.values().get(ImportTargetFields.PROPERTY_DEAL_TYPE) != null) {
       links.recordSavedProperty(
           linkId,
           propertyId,
-          manager == null ? null : PropertyManagerLinker.compact(manager.toString()));
+          manager == null ? null : PropertyManagerLinker.compact(manager.toString()),
+          row.managerIssue(),
+          dealIssue);
     }
   }
 

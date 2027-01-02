@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -24,7 +25,15 @@ public record ImportBatchDetailResponse(
     OffsetDateTime updatedAt,
     Long version,
     @Schema(description = "실패했거나 처리하지 못한 줄을 다시 처리할 수 있으면 true") boolean retryable,
-    @Schema(nullable = true, description = "가져오기 묶음 번호") Long sessionId) {
+    @Schema(nullable = true, description = "가져오기 묶음 번호") Long sessionId,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            nullable = true,
+            description = "저장했지만 사람이 확인해야 하는 매물 줄. 담당자나 거래 조건을 연결한 파일이 끝나면 온다.")
+        NeedsCheck needsCheck) {
+
+  @Schema(description = "counts.succeeded에 들어 있는 줄이다. 한 줄이 두 건수에 모두 들어갈 수 있다.")
+  public record NeedsCheck(long managerUnresolved, long dealNotSaved) {}
 
   @Schema(
       description =

@@ -64,5 +64,8 @@ public record ImportPreviewResponse(
       int duplicateInFileCount,
       int duplicateExistingCount,
       @Schema(description = "전체 페이지의 신규 반입 가능 행 중 담당자 직접 지정이 필요한 매물이 있는지 여부")
-          boolean recoveryManagerRequired) {}
+          boolean recoveryManagerRequired,
+      @Schema(description = "newCount 가운데 담당자를 정하지 못해 비운 채 저장할 매물 줄 수") int managerUnresolvedCount,
+      @Schema(description = "newCount 가운데 거래유형이나 금액을 읽지 못해 거래 조건을 비운 채 저장할 매물 줄 수")
+          int dealNotSavedCount) {}
 }

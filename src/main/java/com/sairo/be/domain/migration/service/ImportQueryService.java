@@ -11,6 +11,8 @@ import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository.RowCounts;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.MarkedRows;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository.ActiveRequest;
@@ -43,6 +45,7 @@ public class ImportQueryService {
   private final ImportRowResultRepository rowResultRepository;
   private final ImportSupportLinkRepository supportLinkRepository;
   private final ImportLargeUploadPolicy largeUploadPolicy;
+  private final ImportLinkJdbcRepository linkRepository;
 
   private final ImportNewFields newFields;
   private final ImportSessionPolicy sessionPolicy;
@@ -62,7 +65,9 @@ public class ImportQueryService {
       ImportSessionPolicy sessionPolicy,
       GoogleSheetsPolicy googleSheetsPolicy,
       LaunchAccess launchAccess,
-      ImportWriteGate writeGate) {
+      ImportWriteGate writeGate,
+      ImportLinkJdbcRepository linkRepository) {
+    this.linkRepository = linkRepository;
     this.launchAccess = launchAccess;
     this.writeGate = writeGate;
     this.googleSheetsPolicy = googleSheetsPolicy;
@@ -211,7 +216,21 @@ public class ImportQueryService {
         jdbcRepository.findSheets(batchId),
         counts,
         cancelSummary,
-        supportLinkRepository.findActive(batchId).isPresent());
+        supportLinkRepository.findActive(batchId).isPresent(),
+        needsCheck(batch));
+  }
+
+  private ImportBatchDetailResponse.NeedsCheck needsCheck(ImportBatch batch) {
+    if (batch.getTargetType() != ImportTargetType.PROPERTY
+        || batch.getSucceededCount() == null
+        || batch.getStatus() == ImportBatchStatus.EXECUTING
+        || batch.getStatus() == ImportBatchStatus.CANCELLED
+        || !linkRepository.mapsPropertyDeal(batch.getId())) {
+      return null;
+    }
+    MarkedRows marked = linkRepository.countMarked(batch.getId());
+    return new ImportBatchDetailResponse.NeedsCheck(
+        marked.managerUnresolved(), marked.dealNotSaved());
   }
 
   private ImportBatchDetailResponse.Counts counts(ImportBatch batch) {

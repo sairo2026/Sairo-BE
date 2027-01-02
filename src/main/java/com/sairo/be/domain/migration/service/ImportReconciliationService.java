@@ -10,6 +10,7 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.MarkedRows;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.SavedContracts;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.SavedOffers;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
@@ -72,21 +73,32 @@ public class ImportReconciliationService {
             total, succeeded, failed, skipped, Math.max(0, total - succeeded - failed - skipped));
     if (batch.getExecutedAt() == null) {
       return new ImportReconciliationResponse(
-          false, false, rows, saved, List.of(), List.of(), null);
+          false, false, rows, saved, List.of(), List.of(), null, null);
     }
     List<ContractGroup> contracts =
         batch.getTargetType() == ImportTargetType.CONTRACT ? contracts(batch) : List.of();
     List<OfferGroup> offers = List.of();
     Managers managers = null;
+    Long dealNotSaved = null;
     if (batch.getTargetType() == ImportTargetType.PROPERTY
         && linkRepository.mapsPropertyDeal(batchId)) {
       Sources sources = sources(batch);
       offers = offers(batchId, sources.deals());
-      managers = new Managers(sources.named(), linkRepository.countNamedManagers(batchId));
+      MarkedRows marked = linkRepository.countMarked(batchId);
+      managers =
+          new Managers(
+              sources.named(),
+              linkRepository.countNamedManagers(batchId),
+              marked.managerUnresolved(),
+              marked.managerNotFound(),
+              marked.managerAmbiguous(),
+              marked.managerUnavailable());
+      dealNotSaved = marked.dealNotSaved();
     }
     boolean matched =
         succeeded == saved
             && (managers == null || managers.sourceRows() == managers.savedRows())
+            && (dealNotSaved == null || dealNotSaved == 0)
             && offers.stream()
                 .allMatch(
                     group ->
@@ -98,7 +110,7 @@ public class ImportReconciliationService {
                         group.sourceRows() == group.savedContracts()
                             && group.source().equals(group.saved()));
     return new ImportReconciliationResponse(
-        true, matched, rows, saved, contracts, offers, managers);
+        true, matched, rows, saved, contracts, offers, managers, dealNotSaved);
   }
 
   private List<OfferGroup> offers(long batchId, Map<String, Source> sources) {

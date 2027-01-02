@@ -211,6 +211,7 @@ public class ImportRowNormalizer {
           ImportTargetFields.PROPERTY_ADDRESS,
           ImportTargetFields.PROPERTY_ADDRESS_DETAIL);
       checkOffer(values, warnings);
+      setAsideOffer(values, rawByField, columnByField, conversions, warnings, dropped);
     } else if (type == ImportTargetType.CONTRACT) {
       splitExplicitPropertyUnit(
           values,
@@ -507,6 +508,70 @@ public class ImportRowNormalizer {
               ImportTargetFields.PROPERTY_DEAL_TYPE,
               "금액을 저장하려면 거래유형이 필요합니다."));
     }
+  }
+
+  private static void setAsideOffer(
+      Map<String, Object> values,
+      Map<String, String> rawByField,
+      Map<String, String> columnByField,
+      List<UnitConversion> conversions,
+      List<RowWarning> warnings,
+      List<ImportExtraValue> dropped) {
+    List<RowWarning> failed =
+        warnings.stream()
+            .filter(w -> w.severity() == Severity.ERROR)
+            .filter(w -> ImportTargetFields.isPropertyOffer(w.field()))
+            .toList();
+    if (failed.isEmpty()
+        || failed.stream().anyMatch(w -> "SENSITIVE_DATA_DETECTED".equals(w.code()))) {
+      return;
+    }
+    warnings.replaceAll(
+        w ->
+            failed.contains(w)
+                ? warning(w.code(), w.field(), w.message() + " 거래 조건을 비우고 원본 값은 메모에 남깁니다.")
+                : w);
+    conversions.removeIf(conversion -> ImportTargetFields.isPropertyOffer(conversion.field()));
+    for (String field : ImportTargetFields.PROPERTY_OFFER) {
+      if (!rawByField.containsKey(field)) {
+        continue;
+      }
+      values.put(field, null);
+      String label = label(columnByField.get(field), field);
+      dropped.removeIf(extra -> label.equals(extra.column()));
+      String raw = clean(rawByField.get(field));
+      if (raw != null) {
+        dropped.add(
+            ImportTargetFields.isMoney(field)
+                ? ImportExtraValue.originalNumber(label, raw)
+                : ImportExtraValue.original(label, raw));
+      }
+    }
+  }
+
+  static NormalizedRow withoutManager(NormalizedRow row, String name, String code, String message) {
+    String memo =
+        row.values().get(ImportTargetFields.PROPERTY_MEMO) instanceof String text ? text : "";
+    String line = "\n담당자" + ORIGINAL_SUFFIX + ": " + name.replace("\n", "\n  ");
+    boolean listed = ("\n" + memo).contains("\n" + ImportTargetFields.EXTRA_INFO_HEADING + "\n");
+    String combined =
+        memo.isBlank()
+            ? ImportTargetFields.EXTRA_INFO_HEADING + line
+            : listed ? memo + line : memo + "\n\n" + ImportTargetFields.EXTRA_INFO_HEADING + line;
+    int max = MAX_LENGTH.get(ImportTargetFields.PROPERTY_MEMO);
+    if (InputRules.length(combined) > max) {
+      return row.withIssue(
+          error(
+              "EXTRA_INFO_TOO_LONG",
+              ImportTargetFields.PROPERTY_MEMO,
+              "찾지 못한 담당자 이름을 메모에 합치면 " + max + "자를 넘습니다. 메모를 줄여 주세요. 글자를 자르지 않습니다."));
+    }
+    Map<String, Object> values = new LinkedHashMap<>(row.values());
+    values.put(ImportTargetFields.PROPERTY_MEMO, combined);
+    return row.withUnresolvedManager(
+        values,
+        warning(
+            code, ImportTargetFields.PROPERTY_MANAGER_NAME, message + " 담당자를 비우고 이름은 메모에 남깁니다."));
   }
 
   private static void checkContract(Map<String, Object> values, List<RowWarning> warnings) {

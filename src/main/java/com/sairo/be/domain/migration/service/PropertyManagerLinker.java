@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -19,6 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class PropertyManagerLinker {
   static final String RECOVERY_MANAGER_REQUIRED = "RECOVERY_MANAGER_REQUIRED";
+  static final Set<String> UNRESOLVED =
+      Set.of("MANAGER_NOT_FOUND", "MANAGER_AMBIGUOUS", "MANAGER_UNAVAILABLE");
+
+  private record Choice(Long membershipId, String code, String message) {}
 
   private final ImportSupportJdbcRepository members;
   private final OfficeMembershipLock officeLock;
@@ -141,14 +146,14 @@ public class PropertyManagerLinker {
       }
       return;
     }
-    NormalizedRow again =
-        link(
-            row,
+    Choice again =
+        choose(
             byName(members.lockNamedMembers(officeId)).getOrDefault(compact(name(row)), List.of()));
-    if (again.hasError()) {
-      throw new ImportRowRejectedException(again.errorSummary());
+    if (again.membershipId() == null) {
+      throw new ImportRowRejectedException(
+          row.withIssue(issue(again.code(), again.message())).errorSummary());
     }
-    if (!row.managerMembershipId().equals(again.managerMembershipId())) {
+    if (!row.managerMembershipId().equals(again.membershipId())) {
       throw new ImportRowRejectedException(
           row.withIssue(issue("MANAGER_CHANGED", "처리하는 사이 이 이름의 담당자가 바뀌어 저장하지 않았습니다."))
               .errorSummary());
@@ -164,17 +169,24 @@ public class PropertyManagerLinker {
   }
 
   private static NormalizedRow link(NormalizedRow row, List<NamedMember> found) {
+    Choice choice = choose(found);
+    return choice.membershipId() == null
+        ? ImportRowNormalizer.withoutManager(row, name(row), choice.code(), choice.message())
+        : row.withManager(choice.membershipId());
+  }
+
+  private static Choice choose(List<NamedMember> found) {
     if (found.isEmpty()) {
-      return row.withIssue(issue("MANAGER_NOT_FOUND", "이 이름의 직원을 찾지 못했습니다."));
+      return new Choice(null, "MANAGER_NOT_FOUND", "이 이름의 직원을 찾지 못했습니다.");
     }
     if (found.stream().map(NamedMember::userId).distinct().count() > 1) {
-      return row.withIssue(issue("MANAGER_AMBIGUOUS", "이름이 같은 직원이 둘 이상이라 한 사람으로 정할 수 없습니다."));
+      return new Choice(null, "MANAGER_AMBIGUOUS", "이름이 같은 직원이 둘 이상이라 한 사람으로 정할 수 없습니다.");
     }
     return found.stream()
         .filter(NamedMember::manageable)
         .findFirst()
-        .map(member -> row.withManager(member.membershipId()))
-        .orElseGet(() -> row.withIssue(issue("MANAGER_UNAVAILABLE", "지금 매물을 담당할 수 없는 직원입니다.")));
+        .map(member -> new Choice(member.membershipId(), null, null))
+        .orElseGet(() -> new Choice(null, "MANAGER_UNAVAILABLE", "지금 매물을 담당할 수 없는 직원입니다."));
   }
 
   private static String name(NormalizedRow row) {

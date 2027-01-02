@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
 
   private static final double MIN_CONFIDENCE = 0.5;
+  private static final String BUILDING_HEADER = "건물명";
   private static final List<String> UNIT_SUFFIXES = List.of("만원", "원", "㎡", "평", "m2");
 
   private static final Map<String, List<String>> STRONG = new LinkedHashMap<>();
@@ -90,6 +91,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.PROPERTY_SOURCE_ID, "번호", "id", "no", "seq", "일련번호", "관리번호", "코드");
     strong(ImportTargetFields.PROPERTY_NAME, "매물명", "물건명", "건물명", "단지명", "매물이름", "propertyname");
     strong(ImportTargetFields.PROPERTY_BUILDING_NAME, "매물건물명", "건물명칭", "buildingname");
+    weak(ImportTargetFields.PROPERTY_BUILDING_NAME, BUILDING_HEADER);
     weak(ImportTargetFields.PROPERTY_NAME, "이름", "name", "명칭", "상호");
     strong(
         ImportTargetFields.PROPERTY_ADDRESS,
@@ -168,6 +170,9 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
 
   @Override
   public List<Suggestion> suggest(List<ImportTargetField> fields, List<String> headers) {
+    boolean buildingName =
+        fields.stream()
+            .anyMatch(field -> ImportTargetFields.PROPERTY_BUILDING_NAME.equals(field.field()));
     List<Candidate> candidates = new ArrayList<>();
     for (int index = 0; index < headers.size(); index++) {
       String normalized = normalize(headers.get(index));
@@ -176,6 +181,11 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
       }
       for (ImportTargetField field : fields) {
         Score score = score(normalized, field.field());
+        if (buildingName
+            && normalized.equals(BUILDING_HEADER)
+            && ImportTargetFields.PROPERTY_NAME.equals(field.field())) {
+          score = new Score(0.9, score.reason());
+        }
         if (score.confidence() >= MIN_CONFIDENCE) {
           candidates.add(new Candidate(index, field.field(), score.confidence(), score.reason()));
         }

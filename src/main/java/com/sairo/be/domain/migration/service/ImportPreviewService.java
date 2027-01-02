@@ -387,6 +387,8 @@ public class ImportPreviewService {
     int existing = 0;
     int relationRows = 0;
     boolean recoveryManagerRequired = false;
+    int managerUnresolved = 0;
+    int dealNotSaved = 0;
     for (Computed item : resolved) {
       boolean error = false;
       boolean warning = false;
@@ -411,6 +413,12 @@ public class ImportPreviewService {
       } else if (!error) {
         newRows++;
         recoveryManagerRequired |= needsManager;
+        if (item.normalized().managerIssue() != null) {
+          managerUnresolved++;
+        }
+        if (item.normalized().dealIssue() != null) {
+          dealNotSaved++;
+        }
       }
       if (!item.matches().isEmpty()) {
         relationRows++;
@@ -426,7 +434,9 @@ public class ImportPreviewService {
         alreadyImported,
         inFile,
         existing,
-        recoveryManagerRequired);
+        recoveryManagerRequired,
+        managerUnresolved,
+        dealNotSaved);
   }
 
   private PreviewRow toRow(ImportLoadedData data, Computed item) {

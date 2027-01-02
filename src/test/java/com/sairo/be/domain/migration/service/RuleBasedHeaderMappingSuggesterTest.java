@@ -51,6 +51,17 @@ class RuleBasedHeaderMappingSuggesterTest {
   }
 
   @Test
+  void 매물명과_건물명이_함께_있으면_순서와_상관없이_따로_제안하고_건물명만_있으면_매물명으로_쓴다() {
+    for (String[] headers : new String[][] {{"건물명", "매물명"}, {"매물명", "건물명"}}) {
+      Map<String, Suggestion> result = suggest(ImportTargetType.PROPERTY, headers);
+      assertThat(result.get("매물명").targetField()).isEqualTo("propertyName");
+      assertThat(result.get("건물명").targetField()).isEqualTo("propertyBuildingName");
+    }
+    assertThat(suggest(ImportTargetType.PROPERTY, "건물명").get("건물명").targetField())
+        .isEqualTo("propertyName");
+  }
+
+  @Test
   void 매물_머리글은_단위_표기가_붙어도_찾는다() {
     Map<String, Suggestion> result =
         suggest(

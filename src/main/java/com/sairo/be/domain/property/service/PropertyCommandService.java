@@ -108,7 +108,7 @@ public class PropertyCommandService {
     if (importing) {
       Long requested = attributes.managingMembershipId();
       Long manager = requested;
-      if (requested == null) {
+      if (requested == null && !parsed.values().containsKey("managingMembershipId")) {
         manager = guard.defaultManager(principal);
       }
       // An explicitly selected manager who became unavailable must never be replaced silently.

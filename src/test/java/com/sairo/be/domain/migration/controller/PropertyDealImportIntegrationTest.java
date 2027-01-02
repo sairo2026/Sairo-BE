@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItems;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -130,6 +131,30 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 모두_켜면_거래_조건과_건물명과_담당자를_목록과_제안에_모두_넣는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch =
+        uploadBatch(
+            cookie,
+            "매물.csv",
+            csvWith(HEADER + ",건물명", "P1,가,서울 합성로 1,매매,50000,,,합성대표,합성빌딩"),
+            "PROPERTY");
+    String[] fields = {
+      "propertyBuildingName",
+      "propertyDealType",
+      "propertySalePrice",
+      "propertyDepositAmount",
+      "propertyMonthlyRentAmount",
+      "propertyManagerName"
+    };
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batch + "/mapping-suggestion", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.availableTargetFields[*].field", hasItems(fields)))
+        .andExpect(jsonPath("$.suggestedMappings[*].targetField", hasItems(fields)));
+  }
+
+  @Test
   void 저장한_금액이_원본과_다르면_대조에서_드러난다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long batch = ready(cookie, "P1,첫째,서울 합성로 1,매매,50000,,,");
@@ -146,7 +171,7 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 섞인_거래와_맞지_않는_금액은_저장하지_않고_줄마다_이유를_남긴다() throws Exception {
+  void 섞인_거래와_맞지_않는_금액은_매물만_저장하고_거래를_비운_까닭과_원본_값을_남긴다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     List<String> codes =
         List.of(
@@ -171,23 +196,75 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
             "P8,아,서울 합성로 8,매매,5억~6억,,,");
     JsonNode rows = preview(cookie, batch);
     for (int index = 0; index < codes.size(); index++) {
-      assertThat(rows.get(index).get("warnings").toString())
-          .as("%d", index)
-          .contains(codes.get(index));
+      assertThat(severity(rows.get(index), codes.get(index))).as("%d", index).isEqualTo("WARNING");
+      assertThat(rows.get(index).get("warnings").toString()).doesNotContain("ERROR");
+      assertThat(rows.get(index).get("unitConversions")).as("%d", index).isEmpty();
     }
+    assertThat(summary(cookie, batch).get("errorRowCount").asInt()).isZero();
+    assertThat(summary(cookie, batch).get("dealNotSavedCount").asInt()).isEqualTo(8);
+    assertThat(summary(cookie, batch).get("managerUnresolvedCount").asInt()).isZero();
 
     executeBatch(cookie, batch);
 
-    assertThat(count("property")).isZero();
+    assertThat(count("property")).isEqualTo(8);
     assertThat(count("property_offer")).isZero();
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM import_row_result WHERE result = 'FAILED'", Long.class))
-        .isEqualTo(8);
+    assertThat(memo("가"))
+        .contains("거래유형(원본값): 매매/전세", "매매가(만원)(원본값): 50000", "보증금(만원)(원본값): 20000")
+        .doesNotContain("월세(만원)(원본값)");
+    assertThat(memo("아")).contains("거래유형(원본값): 매매", "매매가(만원)(원본값): 5억~6억");
+    JsonNode detail = detail(cookie, batch);
+    assertThat(detail.get("counts").get("succeeded").asInt()).isEqualTo(8);
+    assertThat(detail.get("counts").get("failed").asInt()).isZero();
+    assertThat(detail.get("needsCheck").get("dealNotSaved").asInt()).isEqualTo(8);
+    assertThat(detail.get("needsCheck").get("managerUnresolved").asInt()).isZero();
+    JsonNode report = get(cookie, "/api/import-batches/" + batch + "/reconciliation");
+    assertThat(report.get("matched").asBoolean()).isFalse();
+    assertThat(report.get("offers")).isEmpty();
+    assertThat(report.get("dealNotSavedRows").asInt()).isEqualTo(8);
   }
 
   @Test
-  void 한_사람으로_정할_수_없거나_담당할_수_없는_직원은_기본값으로_바꾸지_않는다() throws Exception {
+  void 읽지_못한_금액에_민감한_번호가_있으면_메모로도_옮기지_않고_그_줄을_실패로_남긴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch =
+        ready(
+            cookie,
+            "P1,가,서울 합성로 1,매매,900101-1234567,,,",
+            "P2,나,서울 합성로 2,900101-1234567,50000,,,",
+            "P3,다,서울 합성로 3,매매,50000,,,");
+
+    executeBatch(cookie, batch);
+
+    assertThat(jdbcTemplate.queryForList("SELECT name FROM property", String.class))
+        .containsExactly("다");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT failure_reason FROM import_row_result WHERE result = 'FAILED'",
+                String.class))
+        .hasSize(2)
+        .allSatisfy(reason -> assertThat(reason).doesNotContain("900101"));
+  }
+
+  private static String severity(JsonNode row, String code) {
+    for (JsonNode warning : row.get("warnings")) {
+      if (code.equals(warning.get("code").asString())) {
+        return warning.get("severity").asString();
+      }
+    }
+    return null;
+  }
+
+  private JsonNode summary(Cookie cookie, long batch) throws Exception {
+    return get(cookie, "/api/import-batches/" + batch + "/preview?page=0&size=1").get("summary");
+  }
+
+  private String memo(String name) {
+    return jdbcTemplate.queryForObject(
+        "SELECT memo FROM property WHERE name = ?", String.class, name);
+  }
+
+  @Test
+  void 담당자를_정할_수_없으면_매물은_저장하고_담당자를_비운_까닭과_이름을_남긴다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var first = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var twin = staffIn(owner.office(), OfficeMembershipRole.AGENT);
@@ -200,6 +277,11 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
     rename(gone, "퇴사자");
     rename(deputy, "보조원");
     rename(stranger, "남의대표");
+    var suspended = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    rename(suspended, "정지자");
+    jdbcTemplate.update(
+        "UPDATE office_membership SET status = 'SUSPENDED', suspended_at = now() WHERE id = ?",
+        suspended.membership().getId());
     jdbcTemplate.update(
         "UPDATE office_membership SET status = 'REVOKED', revoked_at = now(), revoked_by_type ="
             + " 'OWNER' WHERE id = ?",
@@ -211,16 +293,91 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
             "P1,가,서울 합성로 1,,,,,동명",
             "P2,나,서울 합성로 2,,,,,퇴사자",
             "P3,다,서울 합성로 3,,,,,보조원",
-            "P4,라,서울 합성로 4,,,,,남의대표");
+            "P4,라,서울 합성로 4,,,,,남의대표",
+            "P5,마,서울 합성로 5,,,,,정지자",
+            "P6,바,서울 합성로 6,매매,50000,,,합성대표",
+            "P7,사,서울 합성로 7,,,,,");
     JsonNode rows = preview(cookie, batch);
-    assertThat(rows.get(0).get("warnings").toString()).contains("MANAGER_AMBIGUOUS");
-    assertThat(rows.get(1).get("warnings").toString()).contains("MANAGER_UNAVAILABLE");
-    assertThat(rows.get(2).get("warnings").toString()).contains("MANAGER_UNAVAILABLE");
-    assertThat(rows.get(3).get("warnings").toString()).contains("MANAGER_NOT_FOUND");
+    assertThat(severity(rows.get(0), "MANAGER_AMBIGUOUS")).isEqualTo("WARNING");
+    assertThat(severity(rows.get(1), "MANAGER_UNAVAILABLE")).isEqualTo("WARNING");
+    assertThat(severity(rows.get(2), "MANAGER_UNAVAILABLE")).isEqualTo("WARNING");
+    assertThat(severity(rows.get(3), "MANAGER_NOT_FOUND")).isEqualTo("WARNING");
+    assertThat(severity(rows.get(4), "MANAGER_UNAVAILABLE")).isEqualTo("WARNING");
+    assertThat(rows.get(5).get("warnings")).isEmpty();
+    assertThat(summary(cookie, batch).get("newCount").asInt()).isEqualTo(7);
+    assertThat(summary(cookie, batch).get("managerUnresolvedCount").asInt()).isEqualTo(5);
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-batches/"
+                    + batch
+                    + "/execute?managingMembershipId="
+                    + first.membership().getId(),
+                "",
+                cookie))
+        .andExpect(status().isOk());
+
+    for (String name : List.of("가", "나", "다", "라", "마")) {
+      assertThat(saved(name)).as(name).containsEntry("managing_membership_id", null);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT registration_stage FROM property WHERE name = ?", String.class, name))
+          .isEqualTo("DRAFT");
+    }
+    assertThat(memo("가")).endsWith("담당자(원본값): 동명");
+    assertThat(memo("라")).endsWith("담당자(원본값): 남의대표");
+    assertThat(memo("바")).isNull();
+    assertThat(saved("바"))
+        .containsEntry("managing_membership_id", owner.membership().getId())
+        .containsEntry("sale_price", 500_000_000L);
+    assertThat(saved("사")).containsEntry("managing_membership_id", first.membership().getId());
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT l.saved_values->>'managerIssue' FROM import_record_link l"
+                    + " JOIN property p ON p.id = l.target_entity_id WHERE l.batch_id = ?"
+                    + " ORDER BY p.name COLLATE \"C\"",
+                String.class,
+                batch))
+        .containsExactly(
+            "MANAGER_AMBIGUOUS",
+            "MANAGER_UNAVAILABLE",
+            "MANAGER_UNAVAILABLE",
+            "MANAGER_NOT_FOUND",
+            "MANAGER_UNAVAILABLE",
+            null,
+            null);
+    assertThat(detail(cookie, batch).get("needsCheck").get("managerUnresolved").asInt())
+        .isEqualTo(5);
+    JsonNode report = get(cookie, "/api/import-batches/" + batch + "/reconciliation");
+    assertThat(report.get("matched").asBoolean()).isFalse();
+    JsonNode managers = report.get("managers");
+    assertThat(managers.get("sourceRows").asInt()).isEqualTo(6);
+    assertThat(managers.get("savedRows").asInt()).isEqualTo(1);
+    assertThat(managers.get("unresolvedRows").asInt()).isEqualTo(5);
+    assertThat(managers.get("notFoundRows").asInt()).isEqualTo(1);
+    assertThat(managers.get("ambiguousRows").asInt()).isEqualTo(1);
+    assertThat(managers.get("unavailableRows").asInt()).isEqualTo(3);
+
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batch + "/cancel", "", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.notCancelled.length()").value(0));
+    assertThat(count("property")).isZero();
+  }
+
+  @Test
+  void 담당자와_거래를_모두_읽지_못해도_한_메모에_원본_값을_함께_남긴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = ready(cookie, "P1,가,서울 합성로 1,교환,50000,,,없는사람");
 
     executeBatch(cookie, batch);
 
-    assertThat(count("property")).isZero();
+    assertThat(memo("가"))
+        .isEqualTo("[이전 자료 원본 열]\n거래유형(원본값): 교환\n매매가(만원)(원본값): 50000\n담당자(원본값): 없는사람");
+    JsonNode check = detail(cookie, batch).get("needsCheck");
+    assertThat(check.get("managerUnresolved").asInt()).isEqualTo(1);
+    assertThat(check.get("dealNotSaved").asInt()).isEqualTo(1);
   }
 
   @Test

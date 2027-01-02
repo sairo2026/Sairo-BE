@@ -26,7 +26,12 @@ class ImportNewFieldsDisabledIntegrationTest extends ImportIntegrationTestBase {
   void 스위치가_꺼져_있으면_옛_서버가_모르는_항목은_제안도_연결도_하지_않는다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long batch =
-        uploadBatch(cookie, "매물.csv", csvWith("매물명,주소,거래유형,담당자", "가,서울 합성로 1,매매,합성대표"), "PROPERTY");
+        uploadBatch(
+            cookie,
+            "매물.csv",
+            csvWith(
+                "매물명,주소,거래유형,매매가(만원),보증금(만원),월세(만원),건물명칭,담당자", "가,서울 합성로 1,매매,50000,,,합성빌딩,합성대표"),
+            "PROPERTY");
     String url = "/api/import-batches/" + batch;
 
     String suggestion =
@@ -38,7 +43,13 @@ class ImportNewFieldsDisabledIntegrationTest extends ImportIntegrationTestBase {
             .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
     assertThat(suggestion)
         .contains("propertyName", "propertyAddress")
-        .doesNotContain("propertyDealType", "propertySalePrice", "propertyManagerName");
+        .doesNotContain(
+            "propertyBuildingName",
+            "propertyDealType",
+            "propertySalePrice",
+            "propertyDepositAmount",
+            "propertyMonthlyRentAmount",
+            "propertyManagerName");
     for (String field : new String[] {"propertyDealType", "propertyManagerName"}) {
       assertError(
           mockMvc.perform(

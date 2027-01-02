@@ -98,7 +98,8 @@ public final class ImportBatchMapper {
       List<ImportSheetInfo> sheets,
       ImportBatchDetailResponse.Counts counts,
       ImportBatchDetailResponse.CancelSummary cancelSummary,
-      boolean managedBySupport) {
+      boolean managedBySupport,
+      ImportBatchDetailResponse.NeedsCheck needsCheck) {
     return new ImportBatchDetailResponse(
         batch.getId(),
         batch.getFileName(),
@@ -119,7 +120,8 @@ public final class ImportBatchMapper {
         batch.getVersion(),
         counts != null
             && retryable(batch, managedBySupport, counts.failed() + counts.unprocessed()),
-        batch.getSessionId());
+        batch.getSessionId(),
+        needsCheck);
   }
 
   public static ImportBatchListResponse.Item toListItem(

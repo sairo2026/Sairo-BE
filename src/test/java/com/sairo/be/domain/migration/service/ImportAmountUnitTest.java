@@ -205,7 +205,11 @@ class ImportAmountUnitTest {
                       issue -> {
                         assertThat(issue.code()).isEqualTo("AMOUNT_NOT_WHOLE_WON");
                         assertThat(issue.field()).isEqualTo(field);
-                        assertThat(issue.severity()).isEqualTo(Severity.ERROR);
+                        assertThat(issue.severity())
+                            .isEqualTo(
+                                type == ImportTargetType.PROPERTY
+                                    ? Severity.WARNING
+                                    : Severity.ERROR);
                       });
             });
   }
