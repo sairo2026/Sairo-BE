@@ -327,7 +327,8 @@ class PropertyBuildingLookupServiceTest {
                 "주건축물",
                 "공동주택",
                 null,
-                new BigDecimal("84.97")));
+                new BigDecimal("84.97"),
+                null));
     when(registerClient.areas(any(), eq("101동"), eq("1001호"), any()))
         .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
 
@@ -361,7 +362,8 @@ class PropertyBuildingLookupServiceTest {
                 "주건축물",
                 "창고",
                 null,
-                new BigDecimal("30")));
+                new BigDecimal("30"),
+                null));
     when(registerClient.areas(any(), any(), any(), any()))
         .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
 
@@ -460,7 +462,8 @@ class PropertyBuildingLookupServiceTest {
                     "도로",
                     "지번",
                     missing,
-                    area)),
+                    area,
+                    "2026-11-05")),
             false);
     var units =
         Units.ok(
@@ -485,7 +488,8 @@ class PropertyBuildingLookupServiceTest {
                             "공동주택",
                             null,
                             new BigDecimal("84.97"),
-                            area.pyeong())))),
+                            area.pyeong())),
+                    "2026-11-05")),
             true);
 
     for (Object value : List.of(candidates, register, units, unitAreas)) {
@@ -515,7 +519,8 @@ class PropertyBuildingLookupServiceTest {
                 "주건축물",
                 "공동주택",
                 null,
-                new BigDecimal("40")));
+                new BigDecimal("40"),
+                null));
     when(registerClient.areas(any(), any(), any(), any()))
         .thenReturn(BuildingUpstream.ok(new Page<>(rows, false)));
 
@@ -553,7 +558,8 @@ class PropertyBuildingLookupServiceTest {
         "주건축물",
         "공동주택",
         null,
-        area == null ? null : new BigDecimal(area));
+        area == null ? null : new BigDecimal(area),
+        null);
   }
 
   @Test

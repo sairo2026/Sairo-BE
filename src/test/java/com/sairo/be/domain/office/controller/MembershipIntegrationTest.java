@@ -24,6 +24,7 @@ import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -706,13 +707,64 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
         ErrorCode.INVALID_REQUEST);
     pendingRequest(target, "AGENT");
     assertError(
-        post(url, "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}", ownerCookie),
-        ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+            post(url, "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}", ownerCookie),
+            ErrorCode.PENDING_MEMBERSHIP_EXISTS)
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist());
     Cookie agent = cookieOf(staffIn(OfficeMembershipRole.AGENT));
     assertError(
         post(url, "{\"email\":\"a@b.com\",\"role\":\"AGENT\"}", agent), ErrorCode.FORBIDDEN);
     assertError(
         post(url, "{\"email\":\"a@b.com\",\"role\":\"AGENT\"}", null), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 초대할_수_없는_주소의_답은_이유와_관계없이_같고_고칠_입력을_알려_준다() throws Exception {
+    AppUser unverified = plainUser();
+    jdbcTemplate.update(
+        "UPDATE app_user SET email_verified_at = NULL WHERE id = ?", unverified.getId());
+    AppUser withdrawn = plainUser();
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?",
+        withdrawn.getId());
+    AppUser reference = plainUser();
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at = NULL,"
+            + " kakao_provider_key = 'reference-only', kakao_reference_email ="
+            + " 'reference@example.com' WHERE id = ?",
+        reference.getId());
+    AppUser joinedElsewhere = plainUser();
+    pendingRequest(joinedElsewhere, "AGENT");
+    AppUser unassigned = plainUser();
+
+    String unknown = invitationRefusal("none@example.com");
+    assertThat(unknown).contains("\"field\":\"email\"", "이 주소로는 초대할 수 없습니다.");
+    for (String email :
+        List.of(unverified.getEmail(), withdrawn.getEmail(), "reference@example.com")) {
+      assertThat(invitationRefusal(email)).isEqualTo(unknown);
+    }
+
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        office.getId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+    for (String email :
+        List.of("none@example.com", unassigned.getEmail(), joinedElsewhere.getEmail())) {
+      assertThat(invitationRefusal(email)).isEqualTo(unknown);
+    }
+  }
+
+  private String invitationRefusal(String email) throws Exception {
+    return assertError(
+            post(
+                "/api/offices/current/memberships/invite",
+                "{\"email\":\"" + email + "\",\"role\":\"AGENT\"}",
+                ownerCookie),
+            ErrorCode.RESOURCE_NOT_FOUND)
+        .andReturn()
+        .getResponse()
+        .getContentAsString(StandardCharsets.UTF_8)
+        .replaceFirst("\"traceId\":\"[^\"]*\"", "");
   }
 
   @Test

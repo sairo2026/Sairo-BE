@@ -13,17 +13,22 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.TokenGenerator;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class EvidenceSubmissionService {
@@ -35,6 +40,7 @@ public class EvidenceSubmissionService {
   private final ObjectStorage objectStorage;
   private final TokenGenerator tokenGenerator;
   private final LegalNoticeService legalNoticeService;
+  private final PartUploads partUploads;
 
   public EvidenceSubmissionService(
       OfficeRegistrationRepository registrationRepository,
@@ -43,7 +49,8 @@ public class EvidenceSubmissionService {
       EvidenceCommitService commitService,
       ObjectStorage objectStorage,
       TokenGenerator tokenGenerator,
-      LegalNoticeService legalNoticeService) {
+      LegalNoticeService legalNoticeService,
+      PartUploads partUploads) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
     this.validator = validator;
@@ -51,24 +58,23 @@ public class EvidenceSubmissionService {
     this.objectStorage = objectStorage;
     this.tokenGenerator = tokenGenerator;
     this.legalNoticeService = legalNoticeService;
+    this.partUploads = partUploads;
   }
 
   public OfficeRegistrationEvidenceResponse submit(
       Long userId,
       Long registrationId,
       List<String> typeNames,
-      List<MultipartFile> files,
+      List<MultipartFile> submittedFiles,
+      List<Long> uploadIds,
       String noticeItemCode,
       String noticeVersion,
       String noticeContentHash) {
-    OfficeRegistration registration =
-        registrationRepository
-            .findById(registrationId)
-            .filter(found -> found.getApplicantUserId().equals(userId))
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (!registration.acceptsEvidence()) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    boolean parted = uploadIds != null && !uploadIds.isEmpty();
+    if (parted) {
+      partUploads.requireAssembling(PartUploads.Kind.REGISTRATION_EVIDENCE);
     }
+    OfficeRegistration registration = accepting(userId, registrationId);
     LegalNotice legalNotice = null;
     if (registration.getStatus() == RegistrationStatus.DRAFT
         || registration.getStatus() == RegistrationStatus.SUPPLEMENT_REQUESTED) {
@@ -77,6 +83,17 @@ public class EvidenceSubmissionService {
               userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash);
     }
 
+    if (parted && submittedFiles != null && !submittedFiles.isEmpty()) {
+      throw invalid("uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
+    }
+    if (parted && uploadIds.stream().distinct().count() != uploadIds.size()) {
+      throw invalid("uploadId", FieldErrorCode.INVALID_VALUE, "같은 파일을 두 번 보낼 수 없습니다.");
+    }
+    PartUploads.Target target = target(userId, registrationId);
+    List<MultipartFile> files =
+        parted
+            ? uploadIds.stream().map(id -> partUploads.read(target, id)).toList()
+            : submittedFiles;
     List<EvidenceType> types = parseTypes(typeNames, files);
     requireComplete(registration, types);
     Map<EvidenceType, EvidenceFileValidator.ValidatedFile> validated =
@@ -86,6 +103,8 @@ public class EvidenceSubmissionService {
     }
 
     Map<EvidenceType, String> uploaded = new EnumMap<>(EvidenceType.class);
+    AtomicBoolean committing = new AtomicBoolean();
+    OfficeRegistrationEvidenceResponse response;
     try {
       validated.forEach(
           (type, file) -> {
@@ -95,11 +114,73 @@ public class EvidenceSubmissionService {
             objectStorage.put(key, file.content(), file.contentType());
             uploaded.put(type, key);
           });
-      return commitService.commit(userId, registrationId, uploaded, legalNotice);
+      response = commitService.commit(userId, registrationId, uploaded, legalNotice, committing);
     } catch (RuntimeException e) {
-      uploaded.values().forEach(objectStorage::delete);
+      if (committing.get()) {
+        log.error(
+            "증빙 제출의 커밋 여부를 확인할 수 없어 파일을 남깁니다. registrationId={} failureType={}",
+            registrationId,
+            e.getClass().getSimpleName());
+      } else {
+        uploaded.values().forEach(objectStorage::delete);
+      }
       throw e;
     }
+    if (parted) {
+      uploadIds.forEach(id -> finish(target, id));
+    }
+    return response;
+  }
+
+  private void finish(PartUploads.Target target, long uploadId) {
+    try {
+      partUploads.finish(target, uploadId);
+      partUploads.clearParts(uploadId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "제출한 증빙의 조각을 정리하지 못했습니다. uploadId={} failureType={}",
+          uploadId,
+          e.getClass().getSimpleName());
+    }
+  }
+
+  public PartUploads.Progress startUpload(
+      Long userId, Long registrationId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.REGISTRATION_EVIDENCE);
+    accepting(userId, registrationId);
+    return partUploads.start(target(userId, registrationId), request);
+  }
+
+  public PartUploads.Progress uploadProgress(Long userId, Long registrationId, Long uploadId) {
+    return partUploads.progress(target(userId, registrationId), uploadId);
+  }
+
+  public void uploadPart(
+      Long userId, Long registrationId, Long uploadId, int index, InputStream body, long length) {
+    partUploads.requireReceiving(PartUploads.Kind.REGISTRATION_EVIDENCE);
+    accepting(userId, registrationId);
+    partUploads.receive(target(userId, registrationId), uploadId, index, body, length);
+  }
+
+  public void cancelUpload(Long userId, Long registrationId, Long uploadId) {
+    partUploads.cancel(target(userId, registrationId), uploadId);
+  }
+
+  private static PartUploads.Target target(Long userId, Long registrationId) {
+    return new PartUploads.Target(
+        PartUploads.Kind.REGISTRATION_EVIDENCE, registrationId, userId, null, null);
+  }
+
+  private OfficeRegistration accepting(Long userId, Long registrationId) {
+    OfficeRegistration registration =
+        registrationRepository
+            .findById(registrationId)
+            .filter(found -> found.getApplicantUserId().equals(userId))
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (!registration.acceptsEvidence()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return registration;
   }
 
   private List<EvidenceType> parseTypes(List<String> typeNames, List<MultipartFile> files) {

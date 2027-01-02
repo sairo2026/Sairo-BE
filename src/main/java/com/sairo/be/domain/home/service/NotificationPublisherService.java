@@ -91,6 +91,21 @@ public class NotificationPublisherService implements NotificationPublisher {
 
   @Override
   @Transactional(propagation = Propagation.REQUIRED)
+  public Optional<Long> publishWithoutFailingCaller(Notice notice) {
+    repository.markBeforePublish();
+    try {
+      Optional<Long> id = publish(notice);
+      repository.keepPublished();
+      return id;
+    } catch (RuntimeException e) {
+      repository.undoPublish();
+      log.warn("알림 저장 실패 type={} failureType={}", notice.type(), e.getClass().getSimpleName());
+      return Optional.empty();
+    }
+  }
+
+  @Override
+  @Transactional(propagation = Propagation.REQUIRED)
   public Optional<Long> publishToMembership(Long membershipId, Notice notice) {
     return repository
         .userOfMembership(membershipId)

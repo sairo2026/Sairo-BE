@@ -486,6 +486,7 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   @Test
   void 환불_검토는_사건_ID를_채우고_권리액을_고정하며_거절은_사유가_필요하다() throws Exception {
+    stepUp(billingSession);
     long invoiceId = invoice("PAID", 30_000);
     long cancellation = refund(invoiceId, "CANCELLATION", "SUBSCRIPTION_CANCELLATION", null);
     long duplicate = refund(invoiceId, "DUPLICATE_CHARGE", "INVOICE", invoiceId);
@@ -648,8 +649,8 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     long invoiceId = invoice("PAID", 30_000);
     attempt(invoiceId, 1, "SUCCESS", "ORDER-C1", Instant.now());
     long failing = refund(invoiceId, "INCORRECT_CHARGE", "INVOICE", invoiceId);
-    post(REFUNDS + "/" + failing + "/review", "{\"decision\":\"APPROVE\"}", billingSession);
     stepUp(billingSession);
+    post(REFUNDS + "/" + failing + "/review", "{\"decision\":\"APPROVE\"}", billingSession);
     paymentGateway.respondToCancelWith(PaymentStatus.FAILED);
     post(REFUNDS + "/" + failing + "/execute", "", billingSession)
         .andExpect(jsonPath("$.status").value("FAILED"))
@@ -903,6 +904,7 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   @Test
   void 보상_환불_승인은_금액을_받아_환불_가능_잔액_안에서_고정하고_범위_밖이면_400이다() throws Exception {
+    stepUp(billingSession);
     long invoiceId = invoice("PAID", 30_000);
     attempt(invoiceId, 1, "SUCCESS", "ORDER-D1", Instant.now());
     long failure = refund(invoiceId, "SERVICE_FAILURE", "SERVICE_INCIDENT", 11L);
@@ -963,6 +965,7 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   @Test
   void 정책_외_보상_환불도_승인_금액을_받는다() throws Exception {
+    stepUp(billingSession);
     long invoiceId = invoice("PAID", 30_000);
     long policy = refund(invoiceId, "POLICY_COMPENSATION", "POLICY_COMPENSATION", 21L);
 
@@ -987,9 +990,9 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
         jdbcTemplate.queryForObject(
             "SELECT amount FROM billing_invoice WHERE id = ?", Long.class, invoiceId));
     long refundId = refund(invoiceId, "INCORRECT_CHARGE", "INVOICE", invoiceId);
+    stepUp(billingSession);
     post(REFUNDS + "/" + refundId + "/review", "{\"decision\":\"APPROVE\"}", billingSession)
         .andExpect(status().isOk());
-    stepUp(billingSession);
     paymentGateway.respondToCancelWith(PaymentStatus.FAILED);
     post(REFUNDS + "/" + refundId + "/execute", "", billingSession)
         .andExpect(jsonPath("$.status").value("FAILED"));
@@ -1180,6 +1183,7 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
     long invoiceId = invoice("PAID", 30_000);
     attempt(invoiceId, 1, "SUCCESS", "ORDER-R6", Instant.now());
+    stepUp(billingSession);
     long policy = refund(invoiceId, "POLICY_COMPENSATION", "POLICY_COMPENSATION", null);
     post(
             REFUNDS + "/" + policy + "/review",

@@ -144,7 +144,11 @@ public final class OpsPrivacyOpsResponses {
       @Schema(nullable = true) OffsetDateTime cancelledAt,
       @Schema(nullable = true) Long cancelledByOperatorId,
       @Schema(nullable = true) String cancelReason,
-      OffsetDateTime createdAt) {}
+      OffsetDateTime createdAt,
+      @Schema(
+              description = "실행했지만 끝나지 않은 건을 지금 막고 있는 보류 이유. 막는 보류가 없으면 빈 목록이고 목록 조회에서는 null이다",
+              nullable = true)
+          List<String> holdReasons) {}
 
   @Schema(description = "파기 저장소 대상")
   public record TargetRef(String targetType, Long targetId) {}

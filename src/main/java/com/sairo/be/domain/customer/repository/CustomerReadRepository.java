@@ -3,10 +3,14 @@ package com.sairo.be.domain.customer.repository;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.RecentRecords;
 import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.SharedTaskVisibility;
+import com.sairo.be.global.support.VersionedId;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -17,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
@@ -265,7 +270,9 @@ public class CustomerReadRepository {
       BigDecimal areaMin,
       BigDecimal areaMax,
       LocalDate moveInDate,
-      Instant createdAt) {}
+      Instant createdAt,
+      Instant endedAt,
+      String endReason) {}
 
   public record RegionRow(long regionId, long conditionId, String regionName) {}
 
@@ -292,7 +299,8 @@ public class CustomerReadRepository {
       int revisionCount,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      String contactMethod) {}
 
   public record VisitRow(
       long coordinationId,
@@ -301,7 +309,8 @@ public class CustomerReadRepository {
       LocalDate periodEndDate,
       int candidatePropertyCount) {}
 
-  public record TaskRow(long taskId, String title, LocalDate dueDate, String status) {}
+  public record TaskRow(
+      long taskId, String title, LocalDate dueDate, String status, String taskKind) {}
 
   public record DuplicateRow(
       long customerId,
@@ -320,6 +329,11 @@ public class CustomerReadRepository {
       Long monthlyRentAmount) {}
 
   public long finalCustomerId(long officeId, long customerId) {
+    return findFinalCustomerId(officeId, customerId)
+        .orElseThrow(() -> new IllegalStateException("사무소 내 최종 병합 고객을 확인할 수 없습니다."));
+  }
+
+  public Optional<Long> findFinalCustomerId(long officeId, long customerId) {
     return jdbcClient
         .sql(
             """
@@ -333,13 +347,15 @@ public class CustomerReadRepository {
             )
             SELECT id FROM chain
             WHERE NOT EXISTS (
-                SELECT 1 FROM customer_merge_log edge WHERE edge.merged_customer_id = chain.id)
+                SELECT 1 FROM customer_merge_log edge
+                JOIN customer target ON target.id = edge.primary_customer_id
+                    AND target.office_id = :officeId
+                WHERE edge.merged_customer_id = chain.id)
             """)
         .param("officeId", officeId)
         .param("id", customerId)
         .query(Long.class)
-        .optional()
-        .orElseThrow(() -> new IllegalStateException("사무소 내 최종 병합 고객을 확인할 수 없습니다."));
+        .optional();
   }
 
   public boolean isMerged(long customerId) {
@@ -351,20 +367,21 @@ public class CustomerReadRepository {
             .single());
   }
 
+  static final String MERGED_SET =
+      """
+      WITH RECURSIVE members(id) AS (
+          SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+          UNION
+          SELECT child.id FROM members
+          JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
+          JOIN customer child ON child.id = edge.merged_customer_id
+              AND child.office_id = :officeId
+      )
+      """;
+
   public List<Long> mergedSet(long officeId, long finalCustomerId) {
     return jdbcClient
-        .sql(
-            """
-            WITH RECURSIVE members(id) AS (
-                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
-                UNION
-                SELECT child.id FROM members
-                JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
-                JOIN customer child ON child.id = edge.merged_customer_id
-                    AND child.office_id = :officeId
-            )
-            SELECT id FROM members ORDER BY id
-            """)
+        .sql(MERGED_SET + "SELECT id FROM members ORDER BY id")
         .param("officeId", officeId)
         .param("id", finalCustomerId)
         .query(Long.class)
@@ -548,6 +565,17 @@ public class CustomerReadRepository {
   public List<ListRow> findSeekRows(
       long officeId, ListFilter filter, LocalDate today, int limit, Seek seek) {
     if (filter.keyword() != null) {
+      if (prefixFirstEligible(filter, limit, 0)
+          && seek.sort().column().equals("c.updated_at")
+          && seek.sort().descending()) {
+        Map<String, Object> seekParams = new HashMap<>();
+        seekParams.put("officeId", officeId);
+        seekParams.put("offset", 0L);
+        seekParams.put("limit", limit);
+        seek.bind(seekParams);
+        List<ListRow> prefix = prefixPage(filter, seekParams, limit, 0, seek);
+        if (prefix != null) return prefix;
+      }
       return keywordPage(
               officeId,
               filter,
@@ -878,18 +906,28 @@ public class CustomerReadRepository {
 
   private List<ListRow> prefixPage(
       ListFilter filter, Map<String, Object> params, int limit, long offset) {
+    return prefixPage(filter, params, limit, offset, null);
+  }
+
+  private List<ListRow> prefixPage(
+      ListFilter filter, Map<String, Object> params, int limit, long offset, Seek seek) {
     long need = offset + limit;
     if (prefixBudget > PREFIX_FIRST_STAGE && need <= PREFIX_FIRST_STAGE) {
-      List<ListRow> first = prefixPage(filter, params, limit, offset, PREFIX_FIRST_STAGE);
+      List<ListRow> first = prefixPage(filter, params, limit, offset, PREFIX_FIRST_STAGE, seek);
       if (first != null) {
         return first;
       }
     }
-    return prefixPage(filter, params, limit, offset, prefixBudget);
+    return prefixPage(filter, params, limit, offset, prefixBudget, seek);
   }
 
   private List<ListRow> prefixPage(
-      ListFilter filter, Map<String, Object> params, int limit, long offset, long budget) {
+      ListFilter filter,
+      Map<String, Object> params,
+      int limit,
+      long offset,
+      long budget,
+      Seek seek) {
     long need = offset + limit;
     boolean other = otherRole(filter);
     if (budget <= 0
@@ -899,6 +937,10 @@ public class CustomerReadRepository {
         || need > budget) {
       return null;
     }
+    // 커서 조건은 예산을 적용하기 전 후보에만 건다. 연결된 고객까지 같은 경계로 자르면
+    // 병합된 사람의 이름이나 번호로 찾은 대표 고객이 사라질 수 있다.
+    String boundary = seek == null ? "" : seek.predicate("c.id");
+    String direction = seek != null && seek.reverse() ? " ASC" : " DESC";
     String with = other ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
     String rootRole = other ? OTHER_MERGED_ROOT_EXCLUSION : "";
     String memberOffice = other ? " AND l.office_id = :officeId" : "";
@@ -915,7 +957,11 @@ public class CustomerReadRepository {
                 + " c.secondary_phone FROM customer c WHERE c.office_id = :officeId AND"
                 + " c.deleted_at IS NULL"
                 + (other ? " AND NOT c.has_role_relation" : "")
-                + " ORDER BY c.updated_at DESC, c.id DESC"
+                + boundary
+                + " ORDER BY c.updated_at"
+                + direction
+                + ", c.id"
+                + direction
                 + " LIMIT :prefixBudget), prefix AS MATERIALIZED (SELECT c.* FROM ordered_prefix c"
                 + " WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log l"
                 + " WHERE l.merged_customer_id = c.id)"
@@ -939,9 +985,16 @@ public class CustomerReadRepository {
                 + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
                 + " c.created_at, c.updated_at, c.version, proof.enough FROM proof"
                 + " LEFT JOIN LATERAL (SELECT m.id FROM matched m WHERE proof.enough"
-                + " ORDER BY m.updated_at DESC, m.id DESC LIMIT :limit OFFSET :offset) page ON true"
+                + " ORDER BY m.updated_at"
+                + direction
+                + ", m.id"
+                + direction
+                + " LIMIT :limit OFFSET :offset) page ON true"
                 + " LEFT JOIN customer c ON c.id = page.id AND c.office_id = :officeId"
-                + " ORDER BY c.updated_at DESC, c.id DESC")
+                + " ORDER BY c.updated_at"
+                + direction
+                + ", c.id"
+                + direction)
         .params(prefixParams)
         .query(
             rs -> {
@@ -1010,11 +1063,36 @@ public class CustomerReadRepository {
     return count == null ? 0 : count;
   }
 
+  public List<VersionedId> findTargets(long officeId, ListFilter filter, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("countProbe", limit);
+    String hits =
+        filter.keyword() == null
+            ? "SELECT c.id, c.version FROM customer c" + listWhere(officeId, filter, params)
+            : probeBranches(filter, params, "c.id, c.version", "countProbe", false, "");
+    Supplier<List<VersionedId>> read =
+        () ->
+            jdbcClient
+                .sql(
+                    closureWith(filter, params)
+                        + "SELECT hit.id, hit.version FROM ("
+                        + hits
+                        + " LIMIT :countProbe) hit ORDER BY hit.id")
+                .params(params)
+                .query((rs, rowNum) -> new VersionedId(rs.getLong(1), rs.getLong(2)))
+                .list();
+    return filter.keyword() == null
+        ? read.get()
+        : KeywordPageProbe.withoutSeqScan(jdbcClient, read);
+  }
+
   public long countListBounded(long officeId, ListFilter filter, long limit) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("countProbe", limit + 1);
     String hits;
+    boolean reuseMembers = false;
     if (filter.keyword() == null) {
       hits = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params);
     } else if (filter.role() == null
@@ -1033,17 +1111,15 @@ public class CustomerReadRepository {
     } else {
       String digits =
           filter.role() == null && !filter.archived() ? filter.keyword().replaceAll("\\D", "") : "";
-      boolean projected = contiguousDigits(filter, digits) && smallOffice(params);
-      hits = probeBranches(filter, params, "c.id", "countProbe", false, projected ? digits : "");
+      // 목록과 같이 대형 사무소의 좁은 숫자 검색 결과를 병합 대표와 직접 일치에 공유한다.
+      reuseMembers = digits.length() >= 4 && !smallOffice(params);
+      hits = probeBranches(filter, params, "c.id", "countProbe", reuseMembers, digits);
     }
+    String closure = closureWith(filter, params, reuseMembers);
     java.util.function.Supplier<Long> readCount =
         () ->
             jdbcClient
-                .sql(
-                    closureWith(filter, params)
-                        + "SELECT count(*) FROM ("
-                        + hits
-                        + " LIMIT :countProbe) bounded_hits")
+                .sql(closure + "SELECT count(*) FROM (" + hits + " LIMIT :countProbe) bounded_hits")
                 .params(params)
                 .query(Long.class)
                 .single();
@@ -1499,7 +1575,7 @@ public class CustomerReadRepository {
   private String mergedBranch(ListFilter filter, Map<String, Object> params, String columns) {
     String notDirectMatch = " AND (" + directKeyword(filter, params, "c", false) + ") IS NOT TRUE";
     String roots = mergedMemberRoots(filter, params);
-    if (otherRole(filter)) {
+    if (otherRole(filter) || (filter.role() == null && params.containsKey("countProbe"))) {
       // 검색으로 이미 찾은 병합 대표만 읽는다. 직접 검색용 부분 색인으로 사무소 전체를 읽지 않는다.
       return "SELECT "
           + columns
@@ -1573,8 +1649,9 @@ public class CustomerReadRepository {
   private static String roleClause(String role) {
     String demand =
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
-            + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
-            + " closure cl JOIN customer_demand_condition d ON d.customer_id = cl.member_id)";
+            + " d.customer_id WHERE dc.office_id = :officeId AND d.deleted_at IS NULL UNION ALL"
+            + " SELECT cl.root_id FROM closure cl JOIN customer_demand_condition d"
+            + " ON d.customer_id = cl.member_id AND d.deleted_at IS NULL)";
     String occupant = partyRole("OCCUPANT");
     return switch (role) {
       case "DEMAND" -> " AND " + demand;
@@ -1610,7 +1687,8 @@ public class CustomerReadRepository {
         .sql(
             CLOSURE_OF_IDS
                 + "SELECT c.id, EXISTS (SELECT 1 FROM closure cl JOIN customer_demand_condition d"
-                + " ON d.customer_id = cl.member_id WHERE cl.root_id = c.id), EXISTS (SELECT 1"
+                + " ON d.customer_id = cl.member_id AND d.deleted_at IS NULL"
+                + " WHERE cl.root_id = c.id), EXISTS (SELECT 1"
                 + " FROM closure cl JOIN property_owner_occupant oo ON oo.customer_id ="
                 + " cl.member_id WHERE cl.root_id = c.id AND oo.role = 'OWNER'), EXISTS (SELECT 1"
                 + " FROM closure cl JOIN property_owner_occupant oo ON oo.customer_id ="
@@ -1626,6 +1704,59 @@ public class CustomerReadRepository {
         .list()
         .forEach(entry -> roles.put(entry.getKey(), entry.getValue()));
     return roles;
+  }
+
+  public RoleFlags findRoles(Collection<Long> memberIds) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id IN (:ids) AND"
+                + " deleted_at IS NULL), EXISTS (SELECT 1 FROM property_owner_occupant WHERE"
+                + " customer_id IN (:ids) AND role = 'OWNER'), EXISTS (SELECT 1 FROM"
+                + " property_owner_occupant WHERE customer_id IN (:ids) AND role = 'OCCUPANT')")
+        .param("ids", memberIds)
+        .query((rs, rowNum) -> new RoleFlags(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3)))
+        .single();
+  }
+
+  public record ContactDates(Instant lastContactAt, LocalDate nextContactOn) {}
+
+  public Map<Long, ContactDates> findContactDates(
+      long officeId, Collection<Long> customerIds, Long sharedViewer) {
+    Map<Long, ContactDates> dates = new LinkedHashMap<>();
+    customerIds.forEach(id -> dates.put(id, new ContactDates(null, null)));
+    if (customerIds.isEmpty()) {
+      return dates;
+    }
+    Map<String, Object> params = new HashMap<>(Map.of("officeId", officeId, "ids", customerIds));
+    if (sharedViewer != null) {
+      params.put("taskViewer", sharedViewer);
+    }
+    jdbcClient
+        .sql(
+            CLOSURE_OF_IDS
+                + "SELECT c.id, (SELECT max(k.occurred_at) FROM closure cl CROSS JOIN LATERAL"
+                + " (SELECT x.occurred_at FROM customer_consultation x WHERE x.customer_id ="
+                + " cl.member_id ORDER BY x.occurred_at DESC, x.id DESC LIMIT 1) k WHERE"
+                + " cl.root_id = c.id) AS last_contact, (SELECT min(n.due_date) FROM closure cl"
+                + " CROSS JOIN LATERAL (SELECT t.due_date FROM task t WHERE t.related_customer_id ="
+                + " cl.member_id AND t.office_id = :officeId AND t.task_kind = 'RECONTACT' AND"
+                + " t.status = 'TODO'"
+                + SharedTaskVisibility.condition(sharedViewer)
+                + " ORDER BY t.due_date LIMIT 1) n WHERE cl.root_id = c.id) AS next_contact FROM"
+                + " customer c WHERE c.id IN (:ids)")
+        .params(params)
+        .query(
+            (rs, rowNum) -> {
+              Timestamp last = rs.getTimestamp("last_contact");
+              return Map.entry(
+                  rs.getLong("id"),
+                  new ContactDates(
+                      last == null ? null : last.toInstant(),
+                      rs.getObject("next_contact", LocalDate.class)));
+            })
+        .list()
+        .forEach(entry -> dates.put(entry.getKey(), entry.getValue()));
+    return dates;
   }
 
   public List<RelatedProperty> findRelatedProperties(Collection<Long> customerIds) {
@@ -1687,8 +1818,9 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             "SELECT id, customer_id, deal_type, category_id, price_min, price_max, deposit_min,"
-                + " deposit_max, rent_min, rent_max, area_min, area_max, move_in_date, created_at"
-                + " FROM customer_demand_condition WHERE customer_id IN (:ids) ORDER BY id")
+                + " deposit_max, rent_min, rent_max, area_min, area_max, move_in_date, created_at,"
+                + " ended_at, end_reason FROM customer_demand_condition"
+                + " WHERE customer_id IN (:ids) AND deleted_at IS NULL ORDER BY id")
         .param("ids", customerIds)
         .query(this::mapCondition)
         .list();
@@ -1699,7 +1831,8 @@ public class CustomerReadRepository {
         .sql(
             "SELECT id, customer_id, deal_type, category_id, price_min, price_max,"
                 + " deposit_min, deposit_max, rent_min, rent_max, area_min, area_max,"
-                + " move_in_date, created_at FROM customer_demand_condition WHERE id = :id")
+                + " move_in_date, created_at, ended_at, end_reason FROM customer_demand_condition"
+                + " WHERE id = :id AND deleted_at IS NULL")
         .param("id", conditionId)
         .query(this::mapCondition)
         .optional();
@@ -1720,7 +1853,9 @@ public class CustomerReadRepository {
         rs.getBigDecimal(11),
         rs.getBigDecimal(12),
         rs.getObject(13, LocalDate.class),
-        instant(rs, 14));
+        instant(rs, 14),
+        instant(rs, 15),
+        rs.getString(16));
   }
 
   public List<RegionRow> findRegions(Collection<Long> conditionIds) {
@@ -1782,8 +1917,9 @@ public class CustomerReadRepository {
             "SELECT cc.id, cc.customer_id, cc.consultation_type, cc.occurred_at, cc.content,"
                 + " cc.author_membership_id, u.name, (u.account_status = 'WITHDRAWN'),"
                 + " m.withdrawn_alias_no, (SELECT count(*) FROM customer_consultation_revision r"
-                + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version"
-                + " FROM customer_consultation cc JOIN office_membership m ON m.id ="
+                + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version,"
+                + " cc.contact_method FROM customer_consultation cc JOIN office_membership m ON"
+                + " m.id ="
                 + " cc.author_membership_id JOIN app_user u ON u.id = m.user_id WHERE"
                 + " cc.customer_id IN (:ids) ORDER BY cc.occurred_at DESC, cc.id DESC")
         .param("ids", customerIds)
@@ -1805,7 +1941,8 @@ public class CustomerReadRepository {
         rs.getInt(10),
         instant(rs, 11),
         instant(rs, 12),
-        rs.getLong(13));
+        rs.getLong(13),
+        rs.getString(14));
   }
 
   public List<VisitRow> findVisits(long officeId, Collection<Long> customerIds) {
@@ -1828,20 +1965,27 @@ public class CustomerReadRepository {
         .list();
   }
 
-  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds) {
+  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds, Long sharedViewer) {
+    Map<String, Object> params = new HashMap<>(Map.of("ids", customerIds, "officeId", officeId));
+    if (sharedViewer != null) {
+      params.put("taskViewer", sharedViewer);
+    }
     return jdbcClient
         .sql(
-            "SELECT id, title, due_date, status FROM task WHERE related_customer_id IN (:ids) AND"
-                + " office_id = :officeId AND status <> 'CANCELLED' ORDER BY due_date, id")
-        .param("ids", customerIds)
-        .param("officeId", officeId)
+            "SELECT t.id, t.title, t.due_date, t.status, t.task_kind FROM task t WHERE"
+                + " t.related_customer_id IN (:ids) AND t.office_id = :officeId AND t.status <>"
+                + " 'CANCELLED'"
+                + SharedTaskVisibility.condition(sharedViewer)
+                + " ORDER BY t.due_date, t.id")
+        .params(params)
         .query(
             (rs, rowNum) ->
                 new TaskRow(
                     rs.getLong(1),
                     rs.getString(2),
                     rs.getObject(3, LocalDate.class),
-                    rs.getString(4)))
+                    rs.getString(4),
+                    rs.getString(5)))
         .list();
   }
 
@@ -1882,7 +2026,12 @@ public class CustomerReadRepository {
         .sql("DELETE FROM entity_lifecycle_event WHERE customer_id = :id")
         .param("id", customerId)
         .update();
-    jdbcClient.sql("DELETE FROM customer WHERE id = :id").param("id", customerId).update();
+    jdbcClient
+        .sql("DELETE FROM customer WHERE id = :id RETURNING office_id")
+        .param("id", customerId)
+        .query(Long.class)
+        .optional()
+        .ifPresent(office -> RecentRecords.forget(jdbcClient, "CUSTOMER", office, customerId));
   }
 
   public List<DuplicateRow> findDuplicates(long officeId, String name, String phone) {
@@ -1957,6 +2106,10 @@ public class CustomerReadRepository {
       }
       sql.append(")");
     }
+    params.put("conditionId", condition.conditionId());
+    sql.append(
+        " AND NOT EXISTS (SELECT FROM demand_match_exclusion x WHERE x.demand_condition_id ="
+            + " :conditionId AND x.property_id = p.id AND x.restored_at IS NULL)");
     sql.append(" ORDER BY p.updated_at DESC, p.id DESC LIMIT 200");
     return jdbcClient
         .sql(sql.toString())
@@ -1998,7 +2151,8 @@ public class CustomerReadRepository {
       boolean correctorWithdrawn,
       Integer correctorAliasNo,
       Instant correctedAt,
-      String correctionReason) {}
+      String correctionReason,
+      String previousContactMethod) {}
 
   public List<Long> firstInquiryIds(Collection<Long> customerIds) {
     return jdbcClient
@@ -2032,7 +2186,8 @@ public class CustomerReadRepository {
                     + " y.result = 'SCHEDULED' AND x.scheduled_start_at IS NOT NULL AND"
                     + " y.scheduled_start_at IS NOT NULL AND x.scheduled_end_at IS NOT NULL AND"
                     + " y.scheduled_end_at IS NOT NULL AND x.scheduled_start_at <"
-                    + " y.scheduled_end_at AND y.scheduled_start_at < x.scheduled_end_at)")
+                    + " GREATEST(y.scheduled_end_at, y.travel_ends_at) AND y.scheduled_start_at <"
+                    + " GREATEST(x.scheduled_end_at, x.travel_ends_at))")
             .param("first", first)
             .param("second", second)
             .query(Boolean.class)
@@ -2044,7 +2199,8 @@ public class CustomerReadRepository {
         .sql(
             "SELECT r.previous_occurred_at, r.previous_content, r.previous_consultation_type,"
                 + " u.name, (u.account_status = 'WITHDRAWN'), m.withdrawn_alias_no,"
-                + " r.corrected_at, r.correction_reason FROM customer_consultation_revision r"
+                + " r.corrected_at, r.correction_reason, r.previous_contact_method"
+                + " FROM customer_consultation_revision r"
                 + " JOIN office_membership m ON m.id = r.corrected_by_membership_id JOIN app_user u"
                 + " ON u.id = m.user_id WHERE r.consultation_id = :id ORDER BY r.id")
         .param("id", consultationId)
@@ -2058,7 +2214,8 @@ public class CustomerReadRepository {
                     rs.getBoolean(5),
                     (Integer) rs.getObject(6),
                     instant(rs, 7),
-                    rs.getString(8)))
+                    rs.getString(8),
+                    rs.getString(9)))
         .list();
   }
 

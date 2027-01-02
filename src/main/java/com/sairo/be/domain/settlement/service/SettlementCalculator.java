@@ -51,25 +51,38 @@ public class SettlementCalculator {
 
   /** 호출한 트랜잭션 안에서 계산한다. 지난 달이면 저장값을 만들거나 고친다. */
   public Result settle(Long officeId, YearMonth month, Instant now) {
-    Map<SettlementMetric, Long> values = compute(SettlementPeriods.window(officeId, month, now));
+    SettlementWindow window = SettlementPeriods.window(officeId, month, now);
+    Map<SettlementMetric, Long> values = compute(window);
     if (!month.isBefore(SettlementPeriods.current(now))) {
       return new Result(values, now, false);
     }
-    return new Result(values, store(officeId, month, values, now), true);
+    Optional<StoredSettlement> stored = settlementRepository.find(officeId, month);
+    if (stored.isPresent() && stored.get().values().equals(values)) {
+      return new Result(values, stored.get().generatedAt(), true);
+    }
+    lockMonth(officeId, month);
+    Map<SettlementMetric, Long> latest = compute(window);
+    return new Result(latest, store(officeId, month, latest, now), true);
   }
 
   /** 저장값이 있는 지난 달만 다시 계산한다. */
   public void recalculateIfStored(Long officeId, YearMonth month, Instant now) {
-    if (!month.isBefore(SettlementPeriods.current(now))
-        || !settlementRepository.exists(officeId, month)) {
+    if (!month.isBefore(SettlementPeriods.current(now))) {
+      return;
+    }
+    lockMonth(officeId, month);
+    if (!settlementRepository.exists(officeId, month)) {
       return;
     }
     store(officeId, month, compute(SettlementPeriods.window(officeId, month, now)), now);
   }
 
+  private void lockMonth(Long officeId, YearMonth month) {
+    advisoryLock.lockForTransaction("settlement:" + officeId + ":" + month);
+  }
+
   private Instant store(
       Long officeId, YearMonth month, Map<SettlementMetric, Long> values, Instant now) {
-    advisoryLock.lockForTransaction("settlement:" + officeId + ":" + month);
     Optional<StoredSettlement> stored = settlementRepository.lock(officeId, month);
     if (stored.isEmpty()) {
       settlementRepository.insert(officeId, month, values, now);

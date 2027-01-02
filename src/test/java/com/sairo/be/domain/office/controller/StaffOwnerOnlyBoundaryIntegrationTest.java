@@ -6,6 +6,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
@@ -43,7 +44,7 @@ class StaffOwnerOnlyBoundaryIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 직원은_AGENT와_DEPUTY_모두_결제_구독_사무소_관리_직원_관리_자료_이전_실행에서_403이다() throws Exception {
+  void 직원은_AGENT와_DEPUTY_모두_결제_구독_사무소_관리_직원_관리에서_403이고_자료_이전은_공인중개사_본인_것만_열린다() throws Exception {
     TestData.Staff owner = data().approvedStaff(OfficeMembershipRole.OWNER);
     for (OfficeMembershipRole role :
         new OfficeMembershipRole[] {OfficeMembershipRole.AGENT, OfficeMembershipRole.DEPUTY}) {
@@ -108,10 +109,15 @@ class StaffOwnerOnlyBoundaryIntegrationTest extends AuthIntegrationTestBase {
           ErrorCode.FORBIDDEN);
       assertError(
           mockMvc.perform(jsonPost("/api/memberships/1/approve", "", cookie)), ErrorCode.FORBIDDEN);
-      assertError(mockMvc.perform(get("/api/import-batches").cookie(cookie)), ErrorCode.FORBIDDEN);
+      if (role == OfficeMembershipRole.AGENT) {
+        mockMvc.perform(get("/api/import-batches").cookie(cookie)).andExpect(status().isOk());
+      } else {
+        assertError(
+            mockMvc.perform(get("/api/import-batches").cookie(cookie)), ErrorCode.FORBIDDEN);
+      }
       assertError(
           mockMvc.perform(jsonPost("/api/import-batches/1/execute", "{}", cookie)),
-          ErrorCode.FORBIDDEN);
+          role == OfficeMembershipRole.AGENT ? ErrorCode.RESOURCE_NOT_FOUND : ErrorCode.FORBIDDEN);
       assertError(
           mockMvc.perform(jsonPost("/api/import-support-requests/1/accept-quote", "{}", cookie)),
           ErrorCode.FORBIDDEN);

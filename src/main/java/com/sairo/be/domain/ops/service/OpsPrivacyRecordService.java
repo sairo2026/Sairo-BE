@@ -36,6 +36,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -44,6 +45,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -62,13 +64,20 @@ public class OpsPrivacyRecordService {
   static final Set<String> INTAKE_STATUSES = Set.of("RECEIVED", "CONVERTED", "CLOSED");
   static final Set<String> DECISIONS =
       Set.of("PENDING", "PROVIDED", "PARTIALLY_PROVIDED", "REFUSED", "FORWARDED_TO_OFFICE");
+  private static final Pattern PROPERTY_PHOTO_LOCATION =
+      Pattern.compile(
+          "(?i)(?:^|/|%2f)properties(?:/|%2f)+[1-9][0-9]*(?:/|%2f)+"
+              + "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(?:jpg|png|webp)(?![a-z0-9])");
   private static final Set<String> PROVIDING = Set.of("PROVIDED", "PARTIALLY_PROVIDED");
+  private static final OperatorRole[] PROVIDERS = {OperatorRole.SECURITY_ADMIN};
+  private static final OperatorRole[] CLOSERS = {OperatorRole.PRIVACY, OperatorRole.SECURITY_ADMIN};
 
   private final OpsPrivacyRecordRepository records;
   private final PrivacyRequestService privacyRequests;
   private final RetentionRuleLookup retentionRules;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
+  private final OperatorDecisionGuard decisions;
   private final TextCipher cipher;
   private final Clock clock;
 
@@ -78,6 +87,7 @@ public class OpsPrivacyRecordService {
       RetentionRuleLookup retentionRules,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
+      OperatorDecisionGuard decisions,
       TextCipher cipher,
       Clock clock) {
     this.records = records;
@@ -85,6 +95,7 @@ public class OpsPrivacyRecordService {
     this.retentionRules = retentionRules;
     this.accounts = accounts;
     this.auditLog = auditLog;
+    this.decisions = decisions;
     this.cipher = cipher;
     this.clock = clock;
   }
@@ -144,7 +155,8 @@ public class OpsPrivacyRecordService {
 
   @Transactional
   public GuestPrivacyIntakeResolveResponse resolveIntake(
-      long operatorId, long intakeId, GuestPrivacyIntakeResolveRequest body) {
+      long operatorId, long intakeId, GuestPrivacyIntakeResolveRequest body, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
     boolean convert = body.action().equals("CONVERT");
     if (convert && body.verificationResult().equals("FAILED")) {
       throw OpsQueryParams.invalid(
@@ -170,7 +182,6 @@ public class OpsPrivacyRecordService {
       case "CLOSED" -> throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       default -> {}
     }
-    requireActive(operatorId, OperatorRole.PRIVACY);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     if (!convert) {
       records.closeIntake(intakeId, body.verificationResult(), body.closeReason(), now);
@@ -301,8 +312,9 @@ public class OpsPrivacyRecordService {
   /** 제공·일부 제공은 기록자와 다른 활성 보안관리자만 한다. 거절·사무소 이관 종결은 개인정보담당이나 보안관리자가 한다. 역할은 세션과 DB 둘 다 확인한다. */
   @Transactional
   public AuthorityRequestResponse closeAuthorityRequest(
-      long operatorId, long requestId, AuthorityRequestCloseRequest body) {
+      long operatorId, long requestId, AuthorityRequestCloseRequest body, HttpSession session) {
     boolean providing = PROVIDING.contains(body.decision());
+    decisions.begin(operatorId, session, CLOSERS);
     String providedItems = blankToNull(body.providedItems());
     Instant now = clock.instant();
     Instant providedAt = body.providedAt() == null ? null : body.providedAt().toInstant();
@@ -334,10 +346,7 @@ public class OpsPrivacyRecordService {
       if (row.recordedByOperatorId() == operatorId) {
         throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
       }
-      requireActive(operatorId, OperatorRole.SECURITY_ADMIN);
-    } else if (!accounts.isActiveWithRole(operatorId, OperatorRole.PRIVACY)
-        && !accounts.isActiveWithRole(operatorId, OperatorRole.SECURITY_ADMIN)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
+      decisions.begin(operatorId, session, PROVIDERS);
     }
     LocalDate retentionUntil =
         TimeRules.displayDate(now)
@@ -396,6 +405,10 @@ public class OpsPrivacyRecordService {
         && body.validUntil().isBefore(body.signedOn())) {
       throw OpsQueryParams.invalid(
           "validUntil", FieldErrorCode.OUT_OF_RANGE, "유효 종료일은 체결일 이후여야 합니다.");
+    }
+    if (PROPERTY_PHOTO_LOCATION.matcher(body.storageKey().strip()).find()) {
+      throw OpsQueryParams.invalid(
+          "storageKey", FieldErrorCode.NOT_ALLOWED, "매물 사진 위치는 계약서 사본으로 등록할 수 없습니다.");
     }
     if (!records.integrationExists(integrationId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);

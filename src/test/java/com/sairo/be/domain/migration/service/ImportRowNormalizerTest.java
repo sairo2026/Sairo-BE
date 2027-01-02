@@ -531,6 +531,56 @@ class ImportRowNormalizerTest {
   }
 
   @Test
+  void 내선은_번호에_붙이지_않고_원본을_메모에_남겨_확인하게_한다() {
+    Map<String, String> numbers =
+        Map.of(
+            "02-1234-5678 내선 123", "02-1234-5678",
+            "02-123-4567(내선12)", "02-123-4567",
+            "(02) 123-4567 ext. 12", "(02) 123-4567",
+            "0311234567#3", "0311234567",
+            "1588-1234 내선번호: 7", "1588-1234",
+            "02-123-4567(12)", "02-123-4567",
+            "031-1234-5678-12", "031-1234-5678",
+            "01012345678 내선 1", "010-1234-5678");
+    numbers.forEach(
+        (raw, number) -> {
+          NormalizedRow row = customerWithPhone(raw);
+          assertThat(row.hasError()).as(raw).isFalse();
+          assertThat(warning(row, "PHONE_EXTENSION_SEPARATED").severity())
+              .isEqualTo(Severity.WARNING);
+          assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(raw).isEqualTo(number);
+          assertThat((String) row.values().get(ImportTargetFields.CUSTOMER_MEMO))
+              .as(raw)
+              .contains(raw);
+          assertThat(ImportLoadedData.shown("연락처", ImportTargetFields.CUSTOMER_PHONE, raw))
+              .isEqualTo(raw);
+        });
+    for (String raw : List.of("02-1234-5678", "0505-123-4567", "+82-2-1234-5678")) {
+      assertThat(customerWithPhone(raw).warnings()).as(raw).isEmpty();
+    }
+    for (String raw : List.of("02-1234-5678~9", "내선 12", "900101-1234567 내선 1")) {
+      assertThat(customerWithPhone(raw).hasError()).as(raw).isTrue();
+    }
+  }
+
+  @Test
+  void 앞자리_0은_10으로_시작하는_열_자리일_때만_제안한다() {
+    for (String raw : List.of("1012345678", "10-1234-5678", "(10) 1234-5678")) {
+      assertThat(ImportRowResultService.suggestion(ImportTargetFields.CUSTOMER_PHONE, raw))
+          .as(raw)
+          .isEqualTo("010-1234-5678");
+    }
+    for (String raw :
+        List.of("101234567", "1112345678", "1612345678", "104-81-12345", "01012345678", "")) {
+      assertThat(ImportRowResultService.suggestion(ImportTargetFields.CUSTOMER_PHONE, raw))
+          .as(raw)
+          .isNull();
+    }
+    assertThat(ImportRowResultService.suggestion(ImportTargetFields.CUSTOMER_NAME, "1012345678"))
+        .isNull();
+  }
+
+  @Test
   void 지역번호_앞_0이_빠졌을_수_있는_번호는_바꾸지_않고_경고만_남긴다() {
     for (String phone : new String[] {"212345678", "311234567"}) {
       NormalizedRow row = customerWithPhone(phone);

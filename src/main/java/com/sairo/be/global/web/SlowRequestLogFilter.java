@@ -46,16 +46,25 @@ public class SlowRequestLogFilter extends OncePerRequestFilter {
     try {
       filterChain.doFilter(request, response);
     } finally {
-      long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
-      if (elapsedMillis > thresholdMillis) {
-        log.info(
-            "slow request method={} path={} status={} elapsedMs={} traceId={}",
-            request.getMethod(),
-            pathPattern(request),
-            response.getStatus(),
-            elapsedMillis,
-            TraceIds.currentOrNew());
-      }
+      String method = request.getMethod();
+      String path = pathPattern(request);
+      String traceId = TraceIds.currentOrNew();
+      RequestCompletion.whenAnswered(
+          request, () -> logIfSlow(method, path, traceId, response, startedAt));
+    }
+  }
+
+  private void logIfSlow(
+      String method, String path, String traceId, HttpServletResponse response, long startedAt) {
+    long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+    if (elapsedMillis > thresholdMillis) {
+      log.info(
+          "slow request method={} path={} status={} elapsedMs={} traceId={}",
+          method,
+          path,
+          response.getStatus(),
+          elapsedMillis,
+          traceId);
     }
   }
 

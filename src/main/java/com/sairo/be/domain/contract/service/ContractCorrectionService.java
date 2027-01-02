@@ -173,8 +173,8 @@ public class ContractCorrectionService {
     if (signedEvent != null) {
       times.add(signedEvent.effectiveAt());
     }
-    support.recalculate(principal.officeId(), times);
     support.syncFollowups(principal.officeId(), contractId, now);
+    support.recalculate(principal.officeId(), times);
 
     ContractRow updated = contracts.find(principal.officeId(), contractId).orElseThrow();
     RevisionRow saved = histories.findRevision(revisionId).orElseThrow();

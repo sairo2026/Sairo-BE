@@ -35,7 +35,10 @@ public record CustomerDetailResponse(
     List<VisitItem> visits,
     List<TaskItem> tasks,
     Long officeId,
-    Long version) {
+    Long version,
+    @Schema(nullable = true, description = "가장 늦은 상담 시각") OffsetDateTime lastContactAt,
+    @Schema(nullable = true, description = "끝나지 않은 재연락 업무 가운데 가장 이른 예정일. 지난 날짜일 수 있다")
+        LocalDate nextContactOn) {
 
   public record RelatedProperty(
       Long propertyId,

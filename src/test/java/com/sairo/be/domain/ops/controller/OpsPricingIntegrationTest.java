@@ -56,6 +56,7 @@ class OpsPricingIntegrationTest extends OpsConsoleTestBase {
     opsSession = sessionOf(ops);
     billing = operator("박결제", OperatorRole.BILLING);
     billingSession = sessionOf(billing);
+    stepUp(billingSession);
     now = Instant.now();
   }
 
@@ -223,6 +224,7 @@ class OpsPricingIntegrationTest extends OpsConsoleTestBase {
             .insert();
     Operator both = operator("한겸직", OperatorRole.OPS, OperatorRole.BILLING);
     Cookie bothSession = sessionOf(both);
+    stepUp(bothSession);
     String body =
         post(
                 AGREEMENTS,
@@ -238,6 +240,7 @@ class OpsPricingIntegrationTest extends OpsConsoleTestBase {
     assertError(postIfMatch(approve, "", bothSession, "1"), ErrorCode.SELF_APPROVAL_FORBIDDEN);
     Operator demoted = operator("강회수", OperatorRole.BILLING);
     Cookie demotedSession = sessionOf(demoted);
+    stepUp(demotedSession);
     jdbcTemplate.update(
         "DELETE FROM operator_role_assignment WHERE operator_account_id = ?", demoted.id());
     assertError(postIfMatch(approve, "", demotedSession, "1"), ErrorCode.FORBIDDEN);

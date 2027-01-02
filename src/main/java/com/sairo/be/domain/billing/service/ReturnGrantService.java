@@ -118,7 +118,9 @@ public class ReturnGrantService {
     Instant urlExpiresAt = null;
     if (job.isCompleted() && job.getFileObjectKey() != null) {
       url =
-          objectStorage.issueDownloadUrl(job.getFileObjectKey(), DOWNLOAD_URL_VALIDITY).toString();
+          objectStorage
+              .issueNoStoreDownloadUrl(job.getFileObjectKey(), DOWNLOAD_URL_VALIDITY)
+              .toString();
       urlExpiresAt = now.plus(DOWNLOAD_URL_VALIDITY);
     }
     return new ExportResponse(

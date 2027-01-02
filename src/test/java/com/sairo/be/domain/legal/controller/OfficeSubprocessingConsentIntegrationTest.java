@@ -4,12 +4,16 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.OfficeSubprocessingConsentService;
 import com.sairo.be.domain.legal.service.SubprocessingConsentCopy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -28,6 +32,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.privacy.subprocessing-consent.enabled=true")
@@ -37,6 +42,7 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
   private static final String BOTH = "[\"SERVICE_INFRA\",\"CUSTOMER_EMAIL_VERIFICATION\"]";
 
   @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private OfficeSubprocessingConsentService service;
 
   private long operatorId;
 
@@ -107,6 +113,8 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(jsonPath("$.status.open").value(true))
         .andExpect(jsonPath("$.status.canManage").value(true))
         .andExpect(jsonPath("$.status.current.noticeVersion").value("2.0"))
+        .andExpect(jsonPath("$.status.current.noticeSha256").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.current.providerListSha256").doesNotHaveJsonPath())
         .andExpect(jsonPath("$.status.current.providerListBody").value("SUBPROCESSORS 2.0 본문"))
         .andExpect(jsonPath("$.status.copy.status").value("INTERNAL_CONFIRMED"))
         .andExpect(jsonPath("$.status.purposes[0].purposeCode").value("SERVICE_INFRA"))
@@ -130,6 +138,70 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
     assertThat(row.get("recorded_by_user_id")).isEqualTo(owner.user().getId());
     assertThat(row.get("recorded_by_membership_id")).isEqualTo(owner.membership().getId());
     assertThat(row.get("recorded_role")).isEqualTo("OWNER");
+  }
+
+  @Test
+  void 표시와_가져오기는_별도_허용목록을_사용하고_구버전_이력의_필수값은_보전한다() throws Exception {
+    publishCurrent();
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs(URL + "?view=display", consentBody(BOTH), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(true))
+        .andExpect(jsonPath("$.status.postGracePolicy").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.current.noticeSha256").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.current.providerListSha256").doesNotHaveJsonPath());
+    mockMvc
+        .perform(authedGet(URL + "?view=display", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.current.providerListBody").value("SUBPROCESSORS 2.0 본문"))
+        .andExpect(jsonPath("$.current.noticeVersion").value("2.0"))
+        .andExpect(jsonPath("$.purposes[0].purposeCode").value("SERVICE_INFRA"))
+        .andExpect(jsonPath("$.postGracePolicy").doesNotHaveJsonPath());
+    mockMvc
+        .perform(authedGet(URL + "/events", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].id").isNumber())
+        .andExpect(jsonPath("$.items[0].purposeCode").isString())
+        .andExpect(jsonPath("$.items[0].recordedByMembershipId").doesNotHaveJsonPath());
+    mockMvc
+        .perform(authedGet(URL + "/events?view=display", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(2))
+        .andExpect(jsonPath("$.items[0].requirementType").isString())
+        .andExpect(jsonPath("$.items[0].recordedAt").isString())
+        .andExpect(jsonPath("$.items[0].id").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.items[0].purposeCode").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.items[0].recordedByMembershipId").doesNotHaveJsonPath());
+    var employee = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    mockMvc
+        .perform(authedGet(URL + "?view=access", employee))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(4))
+        .andExpect(jsonPath("$.enabled").value(true))
+        .andExpect(jsonPath("$.canManage").value(false))
+        .andExpect(jsonPath("$.restricted").value(false))
+        .andExpect(jsonPath("$.open").value(true));
+    assertError(
+        mockMvc.perform(authedGet(URL + "/events?view=display", employee)), ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet(URL + "?view=display", employee))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.purposes[0].recordedByName").doesNotExist());
+    assertThat(events(owner.office().getId())).isEqualTo(2);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                URL + "/withdrawals?view=display",
+                "{\"purposeCodes\":[\"CUSTOMER_EMAIL_VERIFICATION\"]}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(true))
+        .andExpect(jsonPath("$.status.postGracePolicy").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"))
+        .andExpect(jsonPath("$.status.purposes[1].state").value("WITHDRAWN"));
+    assertThat(events(owner.office().getId())).isEqualTo(3);
   }
 
   @Test
@@ -157,6 +229,86 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
           .andExpect(jsonPath("$.purposes[0].recordedByName").doesNotExist());
     }
     assertThat(events(owner.office().getId())).isEqualTo(2);
+  }
+
+  @Test
+  void 대표_권한이_바뀌면_인증_시점의_역할로_상태와_이력을_읽거나_기록을_바꿀_수_없다() throws Exception {
+    publishCurrent();
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var original = owner.principal();
+    Cookie cookie = cookieOf(owner);
+    mockMvc.perform(jsonPostAs(URL, consentBody(BOTH), cookie)).andExpect(status().isOk());
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'AGENT', version = version + 1 WHERE id = ?",
+        original.membershipId());
+    var mapper = JsonMapper.builder().build();
+    var consent = mapper.readTree(consentBody(BOTH));
+    var withdrawal = mapper.readTree("{\"purposeCodes\":[\"SERVICE_INFRA\"]}");
+
+    assertForbidden(() -> service.status(original));
+    assertForbidden(() -> service.access(original));
+    assertForbidden(() -> service.events(original));
+    assertForbidden(() -> service.record(original, consent));
+    assertForbidden(() -> service.withdraw(original, withdrawal));
+    assertThat(events(original.officeId())).isEqualTo(2);
+
+    var current =
+        new TestData.Staff(
+            owner.user(),
+            owner.office(),
+            officeMembershipRepository.findById(original.membershipId()).orElseThrow());
+    Cookie refreshed = cookieOf(current);
+    mockMvc
+        .perform(authedGet(URL + "?view=display", refreshed))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.canManage").value(false))
+        .andExpect(jsonPath("$.purposes[0].recordedByName").doesNotExist());
+    assertError(
+        mockMvc.perform(authedGet(URL + "/events?view=display", refreshed)), ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 정지된_소속은_이전에_인증한_상태로_다시_조회하지_못한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var member = staffIn(owner.office(), OfficeMembershipRole.DEPUTY).principal();
+    assertThat(service.access(member).canManage()).isFalse();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/memberships/" + member.membershipId() + "/suspend",
+                "{\"reason\":\"점검\"}",
+                cookieOf(owner)))
+        .andExpect(status().isOk());
+    assertForbidden(() -> service.status(member));
+    assertForbidden(() -> service.access(member));
+  }
+
+  @Test
+  void 소속과_사용자가_다르거나_계정이_탈퇴하면_간략_조회도_허용하지_않는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER).principal();
+    var other = newStaff(OfficeMembershipRole.OWNER).principal();
+    var wrongUser =
+        new StaffPrincipal(
+            other.userId(), owner.membershipId(), owner.officeId(), other.name(), owner.role());
+    var wrongOffice =
+        new StaffPrincipal(
+            owner.userId(), owner.membershipId(), other.officeId(), owner.name(), owner.role());
+    assertForbidden(() -> service.access(wrongUser));
+    assertForbidden(() -> service.events(wrongOffice));
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?",
+        owner.userId());
+    assertForbidden(() -> service.access(owner));
+    assertForbidden(() -> service.events(owner));
+    assertThat(events(owner.officeId())).isZero();
+  }
+
+  private static void assertForbidden(Runnable request) {
+    assertThatThrownBy(request::run)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
   }
 
   @Test

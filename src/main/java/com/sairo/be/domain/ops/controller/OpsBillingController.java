@@ -124,7 +124,8 @@ public class OpsBillingController {
 
   @Operation(
       summary = "환불 검토",
-      description = "승인하면 권리액·예약액·환불 금액을 다시 산정해 고정하고 실행을 기다린다. 사건 ID가 없는 신청은 승인 때 채운다.")
+      description =
+          "5분 재인증이 필요하다. 승인하면 권리액·예약액·환불 금액을 다시 산정해 고정하고 실행을 기다린다. 사건 ID가 없는 신청은 승인 때 채운다.")
   @PostMapping("/refund-requests/{refundId}/review")
   public RefundReviewResponse review(
       @PathVariable Long refundId,

@@ -3,15 +3,19 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportSupportService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.SupportIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
@@ -19,6 +23,8 @@ import tools.jackson.databind.JsonNode;
 class ImportSupportReviewIntegrationTest extends SupportIntegrationTestBase {
 
   private static final String PREFIX = "/api/import-support-requests/";
+
+  @Autowired private ImportSupportService supportService;
 
   private ResultActions approveCall(Cookie cookie, Object requestId, Object version)
       throws Exception {
@@ -266,6 +272,70 @@ class ImportSupportReviewIntegrationTest extends SupportIntegrationTestBase {
     assertError(
         changesCall(cookieOf(agentOf(owner)), requestId, version, CHANGE_BODY),
         ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 요청_인증_후_대표가_바뀌면_이전_대표의_지원_취소는_거부한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    long request = supportOn(boss, uploadCustomers(boss, "C-1,합성고객,,,"));
+    long version = supportVersion(request);
+    var previous = owner.principal();
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'AGENT', version = version + 1 WHERE id = ?",
+        owner.membership().getId());
+    var successor = staffIn(owner.office(), OfficeMembershipRole.OWNER);
+
+    assertThatThrownBy(() -> supportService.cancel(previous, request, version, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThat(supportStatus(request)).isEqualTo("REQUESTED");
+    assertThat(supportVersion(request)).isEqualTo(version);
+    cancelCall(cookieOf(successor), request, version, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CANCELLED"));
+  }
+
+  @Test
+  void 지원_중인_직원_배치는_대표가_지원을_취소한_직후부터_직접_처리할_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(agentOf(owner));
+    long batch = readyCustomerBatch(member, "S-1,합성성공,,,", "F-2,,,,");
+    long request = supportOn(boss, batch);
+    long version = supportVersion(request);
+    String url = "/api/import-batches/" + batch;
+
+    assertError(cancelCall(member, request, version, null), ErrorCode.FORBIDDEN);
+    for (String action : new String[] {"/execute", "/retry-failed", "/cancel"}) {
+      assertError(
+          mockMvc.perform(jsonPostAs(url + action, "", member)),
+          ErrorCode.IMPORT_MANAGED_BY_SUPPORT);
+    }
+    assertThat(supportStatus(request)).isEqualTo("REQUESTED");
+    assertThat(count("customer")).isZero();
+    cancelCall(boss, request, version, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.directWorkAllowed").value(true));
+
+    executeBatch(member, batch);
+    assertThat(detail(member, batch).get("counts").get("failed").asInt()).isEqualTo(1);
+    mockMvc
+        .perform(authedGet(url + "/failed-rows.csv?retry=true", member))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            jsonPutAs(
+                url + "/rows/3/correction",
+                "{\"values\":{\"customerName\":\"합성복구\"}}",
+                member,
+                null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.readyToRetry").value(true));
+    mockMvc.perform(jsonPostAs(url + "/retry-failed", "", member)).andExpect(status().isOk());
+    assertThat(detail(member, batch).get("counts").get("succeeded").asInt()).isEqualTo(2);
+    assertThat(count("customer")).isEqualTo(2);
   }
 
   @Test

@@ -10,7 +10,6 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
 import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
-import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SignedTicketService;
@@ -22,7 +21,6 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.web.ClientRequestInfo;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -95,7 +93,7 @@ public class EmailSignupService {
             phone.value(), AccountStatus.ACTIVE)) {
       throw new BusinessException(ErrorCode.PHONE_ALREADY_REGISTERED);
     }
-    List<TermsVersionView> accepted =
+    TermsAgreementService.SignupTerms terms =
         termsAgreementService.validateSignupAgreements(request.agreedTerms(), true);
     LegalNotice legalNotice =
         legalNoticeService.requireMatch(LegalNoticeRoute.SIGNUP, request.legalNoticeConfirmation());
@@ -119,8 +117,9 @@ public class EmailSignupService {
     legalNoticeService.record(user.getId(), legalNotice, null);
     ticketService.consume(emailTicket);
     phoneResolver.consume(phone);
+    user.recordSignupPrivacyVersion(terms.privacyVersion());
     termsAgreementService.recordSignupAgreements(
-        user.getId(), accepted, ConsentPath.SIGNUP_EMAIL, now, true);
+        user.getId(), terms.accepted(), ConsentPath.SIGNUP_EMAIL, now, true);
     loginHistoryService.record(user.getId(), AuthMethod.EMAIL, client);
     return principalFactory.create(user);
   }

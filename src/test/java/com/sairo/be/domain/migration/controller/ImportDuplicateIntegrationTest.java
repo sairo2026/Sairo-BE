@@ -12,7 +12,10 @@ import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @IntegrationTest
 class ImportDuplicateIntegrationTest extends ImportIntegrationTestBase {
@@ -273,5 +276,152 @@ class ImportDuplicateIntegrationTest extends ImportIntegrationTestBase {
                 .get("skippedDuplicateCount")
                 .asInt())
         .isEqualTo(1);
+  }
+
+  private List<Map<String, Object>> links(long officeId) {
+    return jdbcTemplate.queryForList(
+        "SELECT batch_id, target_entity_id FROM import_record_link WHERE office_id = ? ORDER BY id",
+        officeId);
+  }
+
+  private void expectJudgement(Cookie cookie, long batchId, String judgement) throws Exception {
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].duplicateJudgement").value(judgement));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CUSTOMER", "PROPERTY"})
+  void 가져온_자료를_완전히_삭제하면_같은_원본을_다시_가져온다(String type) throws Exception {
+    boolean customer = "CUSTOMER".equals(type);
+    String table = customer ? "customer" : "property";
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String row = customer ? "C-1,홍길동,01012345678,," : "P-1,주소 없는 매물,,,,,,";
+    for (Cookie each : List.of(cookie, cookieOf(other))) {
+      executeBatch(each, customer ? readyCustomerBatch(each, row) : readyPropertyBatch(each, row));
+    }
+    List<Map<String, Object>> others = links(other.office().getId());
+    Object first = links(owner.office().getId()).getFirst().get("target_entity_id");
+    mockMvc
+        .perform(deleteAs((customer ? "/api/customers/" : "/api/properties/") + first, cookie))
+        .andExpect(status().isNoContent());
+    assertThat(count(table)).isEqualTo(1);
+
+    long again = customer ? readyCustomerBatch(cookie, row) : readyPropertyBatch(cookie, row);
+    expectJudgement(cookie, again, "NEW");
+    executeBatch(cookie, again);
+
+    assertThat(detail(cookie, again).get("counts").get("succeeded").asInt()).isEqualTo(1);
+    assertThat(count(table)).isEqualTo(2);
+    assertThat(links(owner.office().getId()))
+        .singleElement()
+        .satisfies(
+            link -> {
+              assertThat(link).containsEntry("batch_id", again);
+              assertThat(link.get("target_entity_id")).isNotEqualTo(first);
+            });
+    assertThat(links(other.office().getId())).isEqualTo(others);
+
+    long third = customer ? readyCustomerBatch(cookie, row) : readyPropertyBatch(cookie, row);
+    expectJudgement(cookie, third, "ALREADY_IMPORTED");
+    executeBatch(cookie, third);
+    assertThat(count(table)).isEqualTo(2);
+  }
+
+  private List<ObjectNode> resultRows(Cookie cookie, long batchId) throws Exception {
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/import-batches/" + batchId + "/rows", cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    return body.get("rows").valueStream().map(ObjectNode.class::cast).toList();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CUSTOMER", "PROPERTY"})
+  void 삭제한_자료를_다시_가져와도_옛_묶음의_줄은_새_번호를_가리키지_않는다(String type) throws Exception {
+    boolean customer = "CUSTOMER".equals(type);
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String removed = customer ? "C-1,홍길동,01012345678,," : "P-1,주소 없는 매물,,,,,,";
+    String kept = customer ? "C-2,김철수,01087654321,," : "P-2,남는 매물,,,,,,";
+    long first =
+        customer
+            ? readyCustomerBatch(cookie, removed, kept)
+            : readyPropertyBatch(cookie, removed, kept);
+    executeBatch(cookie, first);
+    List<ObjectNode> before = resultRows(cookie, first);
+    long removedId = before.get(0).get("targetId").asLong();
+    long keptId = before.get(1).get("targetId").asLong();
+    assertThat(List.of(removedId, keptId)).doesNotHaveDuplicates().allMatch(id -> id > 0);
+    mockMvc
+        .perform(deleteAs((customer ? "/api/customers/" : "/api/properties/") + removedId, cookie))
+        .andExpect(status().isNoContent());
+
+    long again =
+        customer ? readyCustomerBatch(cookie, removed) : readyPropertyBatch(cookie, removed);
+    executeBatch(cookie, again);
+
+    List<ObjectNode> after = resultRows(cookie, first);
+    assertThat(after.get(0).get("targetId").isNull()).isTrue();
+    assertThat(after.get(1).get("targetId").asLong()).isEqualTo(keptId);
+    before.get(0).putNull("targetId");
+    assertThat(after).isEqualTo(before);
+    assertThat(resultRows(cookie, again))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.get("outcome").asString()).isEqualTo("SUCCEEDED");
+              assertThat(row.get("targetId").asLong()).isPositive().isNotIn(removedId, keptId);
+            });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ACTIVE", "ARCHIVED", "MERGED", "OTHER_OFFICE"})
+  void 가져온_고객이_남아_있으면_보관하거나_병합해도_다시_만들지_않는다(String state) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long kept = createCustomer(cookie, "김대표", "010-9999-0000", owner.membership().getId());
+    long outside =
+        createCustomer(cookieOf(other), "이외부", "010-8888-0000", other.membership().getId());
+    executeBatch(cookie, readyCustomerBatch(cookie, "C-1,홍길동,01012345678,,"));
+    Object target = links(owner.office().getId()).getFirst().get("target_entity_id");
+    switch (state) {
+      case "ARCHIVED" ->
+          jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", target);
+      case "MERGED" ->
+          jdbcTemplate.update(
+              "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+                  + " executed_by_membership_id) VALUES (?, ?, ?)",
+              kept,
+              target,
+              owner.membership().getId());
+      case "OTHER_OFFICE" ->
+          jdbcTemplate.update(
+              "UPDATE import_record_link SET target_entity_id = ? WHERE office_id = ?",
+              outside,
+              owner.office().getId());
+      default -> {}
+    }
+    List<Map<String, Object>> before = links(owner.office().getId());
+    long customers = count("customer");
+
+    long again = readyCustomerBatch(cookie, "C-1,다른 이름,01077776666,,");
+    expectJudgement(cookie, again, "ALREADY_IMPORTED");
+    executeBatch(cookie, again);
+
+    assertThat(
+            detail(cookie, again)
+                .get("counts")
+                .get("skippedByReason")
+                .get("alreadyImported")
+                .asInt())
+        .isEqualTo(1);
+    assertThat(count("customer")).isEqualTo(customers);
+    assertThat(links(owner.office().getId())).isEqualTo(before);
   }
 }

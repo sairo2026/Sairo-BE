@@ -2,6 +2,7 @@ package com.sairo.be.domain.task.controller;
 
 import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.CustomerBrief;
+import com.sairo.be.domain.task.dto.response.WorkResponses.EditItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.SharedTaskResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.SharesResult;
@@ -86,7 +87,8 @@ public class WorkController {
           "고객·매물·수동 업무의 공동 담당 대상을 membershipIds(최대 20명)로 통째로 바꾼다(빈 배열이면 해제). 승인된 대표·중개사만 지정할 수 있다."
               + " expectedMembershipIds에 GET /api/work/lookup의 해당 항목 sharedMembers[].membershipId를"
               + " 모두 보낸다(없으면 빈 배열). 두 배열은 필수다. 조회 후 공동 담당자가 바뀌었으면 순서와 무관하게 409(VERSION_CONFLICT)이며"
-              + " 다시 조회하고 변경 사항을 확인한 뒤 저장한다. 공동 담당은 담당자 표시와 목록 구분이며 중개보조원의 접근 범위를 넓히지 않는다.")
+              + " 다시 조회하고 변경 사항을 확인한 뒤 저장한다. 수동 업무는 대표·담당자·현재 배정자·기존 참여자만 공유를 바꿀 수 있다."
+              + " 선점자를 제외하려면 먼저 반납하거나 재배정한다. 중개보조원의 접근 범위는 넓히지 않는다.")
   @PutMapping("/work/shares/{targetType}/{targetId}")
   public SharesResult replaceShares(
       @PathVariable String targetType,
@@ -98,13 +100,29 @@ public class WorkController {
 
   @Operation(
       summary = "배정자·원본 소유자·공동 담당 조회",
-      description = "targetType과 쉼표로 구분한 ids(최대 100개)의 담당자, 배정자, 일괄 인계 전 원래 소유자, 공동 담당 대상을 돌려준다.")
+      description =
+          "targetType과 쉼표로 구분한 ids(최대 100개)의 담당자, 배정자, 일괄 인계 전 원래 소유자, 공동 담당 대상을 돌려준다."
+              + " 없거나 볼 수 없는 대상은 결과에서 빠진다.")
   @GetMapping("/work/lookup")
   public LookupResult lookup(
       @RequestParam String targetType,
       @RequestParam String ids,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return queryService.lookup(principal, targetType, ids);
+  }
+
+  @Operation(
+      summary = "고객·매물 기본 정보 수정 이력",
+      description = "대표 전용이다. 직접 수정한 항목 이름과 소속 번호·시각·버전을 최신순으로 돌려준다. 입력값은 보관하지 않는다.")
+  @GetMapping("/work/edits/{targetType}/{targetId}")
+  @RequiresAccess(AccessPermission.OWNER)
+  public PageResponse<EditItem> edits(
+      @PathVariable String targetType,
+      @PathVariable Long targetId,
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return queryService.edits(principal, targetType, targetId, PageQuery.of(page, size));
   }
 
   @Operation(
@@ -141,7 +159,8 @@ public class WorkController {
   @Operation(
       summary = "공유 업무 맡기",
       description =
-          "공유 업무의 참여자가 담당자가 된다. If-Match에 업무 version을 보낸다. 이미 누가 맡았으면 409다."
+          "공유 업무의 참여자가 담당자가 된다. If-Match에 업무 version을 보낸다. 이미 선점·배정·인계한 업무는 409다."
+              + " 반납한 공유 업무는 최신 버전으로 다시 맡을 수 있다."
               + " Idempotency-Key를 지원한다.")
   @PostMapping("/tasks/{taskId}/claim")
   public ChangeResult claim(

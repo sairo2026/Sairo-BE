@@ -6,6 +6,8 @@ import com.sairo.be.domain.contract.entity.ContractStatus;
 import com.sairo.be.domain.contract.repository.ContractFollowupRepository;
 import com.sairo.be.domain.contract.repository.ContractFollowupRepository.FollowupRow;
 import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository.WorkTarget;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -14,8 +16,12 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,21 +36,29 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class ContractFollowupService {
 
+  private static final Logger log = LoggerFactory.getLogger(ContractFollowupService.class);
+  static final int EXTENDED_PAGE = 1_000;
   private static final Set<String> UPDATE_KEYS = Set.of("submitted");
 
   private final ContractRepository contracts;
   private final ContractFollowupRepository followups;
+  private final ContractScheduleRepository schedules;
   private final ContractSupport support;
+  private final ContractSettlementFollower settlements;
   private final TransactionTemplate transactionTemplate;
 
   public ContractFollowupService(
       ContractRepository contracts,
       ContractFollowupRepository followups,
+      ContractScheduleRepository schedules,
       ContractSupport support,
+      ContractSettlementFollower settlements,
       TransactionTemplate transactionTemplate) {
     this.contracts = contracts;
     this.followups = followups;
+    this.schedules = schedules;
     this.support = support;
+    this.settlements = settlements;
     this.transactionTemplate = transactionTemplate;
   }
 
@@ -76,16 +90,21 @@ public class ContractFollowupService {
   public ContractFollowupTaskResponse submit(
       StaffPrincipal principal, Long taskId, long expectedVersion, JsonNode body) {
     Instant now = support.now();
-    FollowupRow task =
+    support.lockManager(principal);
+    Long contractId =
         followups
-            .lock(principal.officeId(), taskId)
+            .contractOf(principal.officeId(), taskId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     CustomerInput.requireObject(body, UPDATE_KEYS);
     if (!CustomerInput.requiredBoolean(body, "submitted")) {
       throw CustomerInput.invalid(
           "submitted", FieldErrorCode.NOT_ALLOWED, "제출 처리는 true만 보낼 수 있습니다.");
     }
-    ContractRow row = support.lock(principal.officeId(), task.contractId());
+    ContractRow row = support.lock(principal.officeId(), contractId);
+    FollowupRow task =
+        followups
+            .lock(principal.officeId(), taskId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (task.submitted()) {
       return response(task.id(), task.submittedAt(), row);
     }
@@ -109,8 +128,12 @@ public class ContractFollowupService {
   public int createDue() {
     Instant now = support.now();
     LocalDate limit = ContractSupport.today(now).plusDays(ContractSupport.D90_WINDOW_DAYS);
+    List<Long> targets = followups.d90Targets(limit, support.extendedFrom());
+    if (support.extendedFollowups()) {
+      return createEach(targets, now);
+    }
     int done = 0;
-    for (Long id : followups.d90Targets(limit)) {
+    for (Long id : targets) {
       Boolean created =
           transactionTemplate.execute(
               status -> {
@@ -126,5 +149,81 @@ public class ContractFollowupService {
       }
     }
     return done;
+  }
+
+  public int createExtendedDue() {
+    return createExtendedDue(EXTENDED_PAGE);
+  }
+
+  public int createExtendedDue(int pageSize) {
+    if (!support.extendedFollowups()) {
+      return 0;
+    }
+    Instant now = support.now();
+    LocalDate today = ContractSupport.today(now);
+    List<Long> later = new ArrayList<>();
+    List<Long> skipped = new ArrayList<>();
+    int done = 0;
+    long after = 0;
+    Optional<Long> last = schedules.pageEnd(after, pageSize);
+    while (last.isPresent()) {
+      List<Long> due = new ArrayList<>();
+      for (WorkTarget target : schedules.workTargets(after, last.get(), today)) {
+        (target.due() ? due : later).add(target.contractId());
+      }
+      done += createExtended(due, now, skipped);
+      after = last.get();
+      last = schedules.pageEnd(after, pageSize);
+    }
+    done += createExtended(later, now, skipped);
+    return done + createExtended(List.copyOf(skipped), now, new ArrayList<>());
+  }
+
+  private int createExtended(List<Long> contractIds, Instant now, List<Long> skipped) {
+    int done = 0;
+    for (Long id : contractIds) {
+      if (createIsolated(id, now)) {
+        done++;
+      } else {
+        skipped.add(id);
+      }
+    }
+    return done;
+  }
+
+  private boolean createIsolated(Long contractId, Instant now) {
+    try {
+      return create(contractId, now);
+    } catch (RuntimeException e) {
+      log.warn("계약 후속업무를 맞추지 못했습니다. contractId={}", contractId, e);
+      return false;
+    }
+  }
+
+  private int createEach(List<Long> contractIds, Instant now) {
+    int done = 0;
+    for (Long id : contractIds) {
+      if (createIsolated(id, now)) {
+        done++;
+      }
+    }
+    return done;
+  }
+
+  private boolean create(Long contractId, Instant now) {
+    return Boolean.TRUE.equals(
+        transactionTemplate.execute(
+            status -> {
+              schedules.officeOf(contractId).ifPresent(support::lockOffice);
+              Optional<ContractRow> locked = contracts.lockById(contractId);
+              if (locked.isEmpty()) {
+                return false;
+              }
+              if (locked.get().contractStatus() == ContractStatus.SIGNED) {
+                settlements.follow(locked.get(), false, true, null, now);
+              }
+              support.syncFollowups(locked.get().officeId(), contractId, now);
+              return true;
+            }));
   }
 }

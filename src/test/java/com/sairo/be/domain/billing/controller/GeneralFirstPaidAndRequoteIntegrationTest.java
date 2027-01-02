@@ -253,10 +253,10 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
 
-    assertThat(conversions.consent(principal, consentRequest(ready), "general-consent").state())
-        .isEqualTo(State.CONSENTED);
-    assertThat(conversions.consent(principal, consentRequest(ready), "general-consent").state())
-        .isEqualTo(State.CONSENTED);
+    Conversion consented = conversions.consent(principal, consentRequest(ready), "general-consent");
+    assertThat(consented.state()).isEqualTo(State.CONSENTED);
+    assertThat(conversions.consent(principal, consentRequest(ready), "general-consent"))
+        .isEqualTo(consented);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
     assertThat(
             count(
@@ -273,6 +273,15 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertError(post("/api/tasks", taskBody, office.session()), ErrorCode.OFFICE_WRITE_RESTRICTED);
 
     firstPayment(principal);
+    mockMvc
+        .perform(get("/api/subscriptions/seat-capacity").cookie(office.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.planCode").value("PERSONAL"))
+        .andExpect(jsonPath("$.occupiedSeats").value(1))
+        .andExpect(jsonPath("$.memberLimit").value(1))
+        .andExpect(jsonPath("$.remainingSeats").value(0))
+        .andExpect(jsonPath("$.monthlyAmountWon").value(39000));
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(
             count(
@@ -429,7 +438,6 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             idempotentRequests,
             objectMapper,
             new GeneralFlatRateEvidence(jdbcClient, objectMapper),
-            true,
             true,
             true);
 

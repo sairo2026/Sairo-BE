@@ -2,6 +2,7 @@ package com.sairo.be.domain.task.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.task.dto.response.WorkResponses.CustomerBrief;
+import com.sairo.be.domain.task.dto.response.WorkResponses.EditItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.SharedMember;
@@ -12,6 +13,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -25,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -41,12 +44,13 @@ public class WorkQueryService {
     this.displayNames = displayNames;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public LookupResult lookup(StaffPrincipal principal, String rawType, String rawIds) {
     String type = WorkInput.type(rawType);
     List<Long> ids = parseIds(rawIds);
     long officeId = principal.officeId();
-    Map<Long, Long> assignees = repository.assignees(officeId, type, ids);
+    Long sharedViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    Map<Long, Long> assignees = repository.assignees(officeId, type, ids, sharedViewer);
     Map<Long, Attribution> latest =
         repository.latestAssignments(officeId, type, assignees.keySet());
     Map<Long, List<Long>> shares = repository.sharesOf(officeId, type, assignees.keySet());
@@ -119,6 +123,35 @@ public class WorkQueryService {
                         names.get(row.managingMembershipId()),
                         row.version(),
                         TimeRules.toDisplayOffset(row.updatedAt())))
+            .toList();
+    return PageResponse.of(items, page.page(), page.size(), total);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<EditItem> edits(
+      StaffPrincipal principal, String rawType, Long id, PageQuery page) {
+    String type = WorkInput.type(rawType);
+    if ("TASK".equals(type)) {
+      throw CustomerInput.invalid("targetType", FieldErrorCode.NOT_ALLOWED, "고객·매물만 조회할 수 있습니다.");
+    }
+    long office = principal.officeId();
+    repository
+        .member(office, principal.membershipId())
+        .filter(member -> member.approved() && "OWNER".equals(member.role()))
+        .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+    if (!repository.assignees(office, type, List.of(id), null).containsKey(id)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    long total = repository.countEdits(office, type, id);
+    var items =
+        repository.edits(office, type, id, page.size(), (long) page.page() * page.size()).stream()
+            .map(
+                edit ->
+                    new EditItem(
+                        edit.version(),
+                        edit.actor(),
+                        TimeRules.toDisplayOffset(edit.at()),
+                        edit.fields()))
             .toList();
     return PageResponse.of(items, page.page(), page.size(), total);
   }

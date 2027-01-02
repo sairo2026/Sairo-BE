@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -16,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -75,11 +77,9 @@ public class GeneralFlatRateEvidence {
       boolean reconsent,
       Instant schedule,
       String lastFour) {
-    if (lastFour == null || !lastFour.matches("[0-9]{4}")) {
-      return null;
-    }
     Map<String, String> fields = baseFields(officeId, plan, seats, amount, vat, terms);
-    fields.put("결제수단 표시", "끝 네 자리 " + lastFour + " 카드");
+    String fullLastFour = BillingCustomer.fullLastFour(lastFour);
+    fields.put("결제수단 표시", fullLastFour == null ? "등록한 카드" : "끝 네 자리 " + fullLastFour + " 카드");
     fields.put("갱신 일정", "첫 결제 성공 또는 확정된 현재 결제 주기를 기준으로 한 달마다");
     if (reconsent) {
       fields.put(
@@ -236,6 +236,31 @@ public class GeneralFlatRateEvidence {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
   }
+
+  Optional<Agreed> agreed(long purchaseConsentId) {
+    return jdbc.sql(
+            """
+            SELECT e.terms_version, e.terms_hash, e.statement_version, e.statement_text,
+                   e.statement_hash, e.check_items::text AS check_items
+              FROM billing_general_flat_rate_evidence e
+              JOIN billing_flat_rate_paid_consent pc ON pc.id = e.paid_consent_id
+             WHERE pc.purchase_consent_id = :consent
+            """)
+        .param("consent", purchaseConsentId)
+        .query(
+            (rs, row) ->
+                new Agreed(
+                    rs.getString("terms_version"),
+                    rs.getString("terms_hash").strip(),
+                    new Statement(
+                        rs.getString("statement_version"),
+                        rs.getString("statement_text"),
+                        rs.getString("statement_hash").strip(),
+                        List.of(mapper.readValue(rs.getString("check_items"), CheckItem[].class)))))
+        .optional();
+  }
+
+  record Agreed(String termsVersion, String termsHash, Statement statement) {}
 
   record Statement(String version, String text, String hash, List<CheckItem> checkItems) {}
 

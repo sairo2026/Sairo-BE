@@ -260,7 +260,7 @@ public class RefundProcessingService {
     PgCheckResult check = checkBeforeResend(refundId, operatorId, audit);
     if (check != null) {
       if (check.decision() == PgCheckDecision.ALREADY_CANCELED) {
-        return check.refund();
+        return endingSubscription(check.refund());
       }
       throw blocked(check);
     }
@@ -268,8 +268,14 @@ public class RefundProcessingService {
     if (prepared.command() == null) {
       return confirmVerifying(refundId);
     }
-    return transactionTemplate.execute(
-        status -> sendAndApply(refundId, prepared.route(), prepared.command()));
+    return endingSubscription(
+        transactionTemplate.execute(
+            status -> sendAndApply(refundId, prepared.route(), prepared.command())));
+  }
+
+  private RefundRequest endingSubscription(RefundRequest refund) {
+    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
+    return refund;
   }
 
   private RefundRequest sendAndApply(long refundId, PgRoute route, CancelCommand command) {
@@ -332,6 +338,7 @@ public class RefundProcessingService {
           "결제 출처와 맞는 자격증명이 없어 PG 취소를 보내지 않습니다. refundId={} reason={}", refundId, route.decision());
       throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
     }
+    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + refund.getOfficeId());
     refund.beginProcessing(tokenGenerator.uuid(), clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
     return new Prepared(
@@ -353,7 +360,6 @@ public class RefundProcessingService {
         invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
         invoiceRepository.saveAndFlush(invoice);
         noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
-        subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
       }
       case FAILED -> {
         refund.markFailed(failureReason(result.failureCode()), now);
@@ -410,7 +416,8 @@ public class RefundProcessingService {
           "확인 중 환불의 결제 조회에 실패했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
       return find(refundId);
     }
-    return transactionTemplate.execute(status -> applyConfirmation(refundId, snapshot));
+    return endingSubscription(
+        transactionTemplate.execute(status -> applyConfirmation(refundId, snapshot)));
   }
 
   /**
@@ -460,7 +467,7 @@ public class RefundProcessingService {
     if (refund.getStatus() != RefundStatus.VERIFYING) {
       return refund;
     }
-    if (snapshot.status() != PaymentStatus.SUCCEEDED || snapshot.cancelledAmount() == null) {
+    if (snapshot.status() != PaymentStatus.SUCCEEDED) {
       log.warn(
           "확인 중 환불의 결제 조회 결과가 확정되지 않았습니다. refundId={} reason=pg_lookup_{}",
           refundId,
@@ -486,6 +493,10 @@ public class RefundProcessingService {
                 + " reason=pg_cancel_amount_mismatch",
             pending.getId());
       }
+    }
+    if (snapshot.cancelledAmount() == null) {
+      log.warn("확인 중 환불의 결제 조회에 취소 누계가 없습니다. refundId={} unmatched={}", refundId, unmatched.size());
+      return refundRepository.findById(refundId).orElseThrow();
     }
     long uncovered = snapshot.cancelledAmount() - refundRepository.sumCompleted(invoiceId);
     boolean pgReturnsReasons =
@@ -517,7 +528,6 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
-    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
   }
 
   /** 취소 사유에 이 환불의 이번 요청 참조가 들어 있는 완료 취소다. 멱등키가 없으면 보낸 취소가 없으므로 비어 있다. */
@@ -550,7 +560,10 @@ public class RefundProcessingService {
   public PgCheckResult reopenAfterPgCheck(long refundId, PgCheckAudit audit) {
     ResendTarget target = transactionTemplate.execute(status -> reopenTarget(refundId));
     TransactionSnapshot snapshot = lookupOrNull(target.order(), refundId);
-    return transactionTemplate.execute(status -> applyReopen(refundId, target, snapshot, audit));
+    PgCheckResult result =
+        transactionTemplate.execute(status -> applyReopen(refundId, target, snapshot, audit));
+    endingSubscription(result.refund());
+    return result;
   }
 
   private ResendTarget reopenTarget(long refundId) {
@@ -697,7 +710,6 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
-    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
   }
 
   /**
@@ -817,7 +829,7 @@ public class RefundProcessingService {
       return invoice.getAmount();
     }
     Instant end = refund.getEffectiveEndAt() != null ? refund.getEffectiveEndAt() : now;
-    long remaining = Math.max(0, Duration.between(end, invoice.getBillingPeriodEnd()).toSeconds());
+    long remaining = Math.max(0, Duration.between(end, invoice.paidPeriodEnd()).toSeconds());
     return BigInteger.valueOf(invoice.getAmount())
         .multiply(BigInteger.valueOf(Math.min(remaining, total)))
         .divide(BigInteger.valueOf(total))
@@ -825,12 +837,10 @@ public class RefundProcessingService {
   }
 
   private static Long periodSeconds(BillingInvoice invoice) {
-    if (invoice.getBillingPeriodStart() == null) {
+    if (invoice.paidPeriodStart() == null) {
       return null;
     }
-    long seconds =
-        Duration.between(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd())
-            .toSeconds();
+    long seconds = Duration.between(invoice.paidPeriodStart(), invoice.paidPeriodEnd()).toSeconds();
     return seconds > 0 ? seconds : null;
   }
 

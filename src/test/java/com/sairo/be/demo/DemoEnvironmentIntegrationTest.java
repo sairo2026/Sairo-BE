@@ -380,7 +380,29 @@ class DemoEnvironmentIntegrationTest {
     assertThat(seedService.run(false)).isEqualTo(DemoSeedService.Outcome.SKIPPED);
     assertThat(snapshot()).isEqualTo(seeded);
 
+    long member =
+        jdbcTemplate.queryForObject(
+            "SELECT min(id) FROM office_membership WHERE office_id = ?", Long.class, gaonBefore);
+    jdbcTemplate.update(
+        "INSERT INTO recent_record (membership_id, office_id, target_type, target_id, viewed_at)"
+            + " SELECT ?, ?, 'CUSTOMER', max(id), now() FROM customer WHERE office_id = ?",
+        member,
+        gaonBefore,
+        gaonBefore);
+    jdbcTemplate.update(
+        "INSERT INTO view_preference (office_id, membership_id, view_key, value, updated_at)"
+            + " VALUES (?, ?, 'calendar', '{}', now())",
+        gaonBefore,
+        member);
+
     assertThat(seedService.run(true)).isEqualTo(DemoSeedService.Outcome.RESET_AND_SEEDED);
+    for (String table : List.of("recent_record", "view_preference")) {
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM " + table + " WHERE office_id = ?", Long.class, gaonBefore))
+          .as(table)
+          .isZero();
+    }
     assertThat(snapshot()).isEqualTo(seeded);
     assertThat(officeId(GAON_LICENSE)).isEqualTo(gaonBefore);
     assertThat(

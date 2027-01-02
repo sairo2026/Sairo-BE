@@ -58,6 +58,9 @@ class ExportIntegrationTest extends ExportIntegrationTestBase {
         .andExpect(jsonPath("$.exportId").value(exportId))
         .andExpect(jsonPath("$.status").value("COMPLETED"))
         .andExpect(jsonPath("$.downloadUrl").value(containsString("ttl=600")))
+        .andExpect(
+            jsonPath("$.downloadUrl")
+                .value(containsString("response-cache-control=private,%20no-store")))
         .andExpect(jsonPath("$.expiresAt").exists())
         .andExpect(jsonPath("$.fileExpiresAt").exists())
         .andExpect(jsonPath("$.failureReason").doesNotExist());
@@ -202,8 +205,8 @@ class ExportIntegrationTest extends ExportIntegrationTestBase {
     assertThat(OffsetDateTime.parse(result.get("expiresAt").asString()).toInstant())
         .isEqualTo(deadline);
     String query = URI.create(result.get("downloadUrl").asString()).getQuery();
-    assertThat(query).startsWith("ttl=");
-    assertThat(Long.parseLong(query.substring(4))).isBetween(1L, 120L);
+    assertThat(query).startsWith("ttl=").endsWith("&response-cache-control=private, no-store");
+    assertThat(Long.parseLong(query.substring(4, query.indexOf('&')))).isBetween(1L, 120L);
   }
 
   @Test

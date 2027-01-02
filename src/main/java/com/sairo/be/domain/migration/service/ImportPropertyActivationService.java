@@ -6,9 +6,12 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportPropertyActivationRepository;
+import com.sairo.be.domain.migration.repository.ImportPropertyActivationRepository.Filled;
 import com.sairo.be.domain.migration.repository.ImportPropertyActivationRepository.Row;
 import com.sairo.be.domain.property.service.PropertyCommandService;
+import com.sairo.be.domain.property.service.PropertyCommandService.Activation;
 import com.sairo.be.domain.property.service.PropertyGuard;
+import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
@@ -19,7 +22,9 @@ import com.sairo.be.global.support.PageQuery;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -42,63 +47,151 @@ public class ImportPropertyActivationService {
       boolean hasNext,
       List<Row> items) {}
 
-  public record Item(long propertyId, String status, Long version) {}
+  public record Item(long propertyId, String status, Long version, String reason) {}
 
   public record Result(boolean confirmed, List<Item> items) {}
+
+  private static final Set<String> ACTIVATION_FIELDS =
+      Set.of("propertyId", "version", "address", "managingMembershipId", "duplicateOverrideReason");
+  private static final Set<String> UNDO_FIELDS = Set.of("propertyId", "version");
 
   private final ImportGuard guard;
   private final PropertyGuard properties;
   private final PropertyCommandService commands;
+  private final PropertyImportService imported;
   private final ImportPropertyActivationRepository repository;
   private final OfficeMembershipLock officeLock;
   private final OfficeConsentRestriction consent;
   private final OfficeWriteRestriction writeRestriction;
   private final TransactionTemplate transactions;
+  private final boolean undoEnabled;
 
   public ImportPropertyActivationService(
       ImportGuard guard,
       PropertyGuard properties,
       PropertyCommandService commands,
+      PropertyImportService imported,
       ImportPropertyActivationRepository repository,
       OfficeMembershipLock officeLock,
       OfficeConsentRestriction consent,
       OfficeWriteRestriction writeRestriction,
-      PlatformTransactionManager manager) {
+      PlatformTransactionManager manager,
+      @Value("${sairo.import.activation-undo-enabled:false}") boolean undoEnabled) {
     this.guard = guard;
     this.properties = properties;
     this.commands = commands;
+    this.imported = imported;
     this.repository = repository;
     this.officeLock = officeLock;
     this.consent = consent;
     this.writeRestriction = writeRestriction;
+    this.undoEnabled = undoEnabled;
     this.transactions = new TransactionTemplate(manager);
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
-  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  @Transactional(isolation = Isolation.REPEATABLE_READ)
   public Page list(StaffPrincipal principal, long batchId, PageQuery page) {
     long office = principal.officeId();
+    guard.requirePermission(principal, batchId);
     ImportBatch batch = guard.find(office, batchId);
     if (batch.getTargetType() == ImportTargetType.PROPERTY && batch.getStatus().isEditable()) {
       return new Page(
-          properties.approvedOwner(office), 0, 0, page.page(), page.size(), 0, false, List.of());
+          properties.defaultManager(principal),
+          0,
+          0,
+          page.page(),
+          page.size(),
+          0,
+          false,
+          List.of());
     }
-    requireFinished(batch);
+    requireFinished(batch, true);
     var counts = repository.counts(office, batchId);
     long total = counts.active() + counts.drafts();
+    Long defaultManager = properties.defaultManager(principal);
+    List<Row> rows =
+        repository.list(office, principal.membershipId(), batchId, defaultManager != null, page);
+    boolean undoBlocked =
+        !undoEnabled
+            || writeRestriction.businessDataWriteBlocked(office)
+            || guard.managedBySupport(batchId);
+    Set<Long> inUse =
+        undoBlocked
+            ? Set.of()
+            : imported.referenced(
+                office, rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     return new Page(
-        properties.approvedOwner(office),
+        defaultManager,
         counts.active(),
         counts.drafts(),
         page.page(),
         page.size(),
         total,
         ((long) page.page() + 1) * page.size() < total,
-        repository.list(office, batchId, page));
+        rows.stream()
+            .map(row -> undoBlocked || inUse.contains(row.propertyId()) ? row.notUndoable() : row)
+            .toList());
+  }
+
+  @FunctionalInterface
+  private interface Change {
+    Activation apply(long propertyId, JsonNode row, boolean confirm);
   }
 
   public Result activate(StaffPrincipal principal, long batchId, JsonNode body) {
-    validate(body);
+    validate(body, ACTIVATION_FIELDS);
+    long office = principal.officeId();
+    Set<String> selected = new HashSet<>();
+    return change(
+        principal,
+        batchId,
+        body,
+        true,
+        (id, row, confirm) -> {
+          var result =
+              commands.activateImported(principal, id, row, confirm, confirm ? null : selected);
+          if ("ACTIVATED".equals(result.status())) {
+            repository.recordActivation(
+                office, batchId, id, result.version(), result.filled(), result.previousAddress());
+          }
+          return result;
+        });
+  }
+
+  public Result undo(StaffPrincipal principal, long batchId, JsonNode body) {
+    if (!undoEnabled) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    validate(body, UNDO_FIELDS);
+    long office = principal.officeId();
+    guard.requirePermission(principal, batchId);
+    guard.find(office, batchId);
+    return change(
+        principal,
+        batchId,
+        body,
+        false,
+        (id, row, confirm) -> {
+          var filled = repository.findActivation(office, batchId, id);
+          var result =
+              imported.undoActivation(
+                  principal,
+                  id,
+                  row.get("version").longValue(),
+                  filled.map(Filled::version).orElse(null),
+                  filled.map(Filled::fields).orElse(List.of()),
+                  filled.map(Filled::previousAddress).orElse(null),
+                  confirm);
+          if ("RESTORED".equals(result.status())) {
+            repository.clearActivation(office, batchId, id);
+          }
+          return result;
+        });
+  }
+
+  private Result change(
+      StaffPrincipal principal, long batchId, JsonNode body, boolean activating, Change change) {
     boolean confirm = body.get("confirm").booleanValue();
     List<Item> results = new ArrayList<>();
     for (JsonNode row : body.get("items")) {
@@ -108,21 +201,24 @@ public class ImportPropertyActivationService {
             transactions.execute(
                 tx -> {
                   long office = principal.officeId();
-                  requireFinished(guard.lock(office, batchId));
-                  guard.requireNotManagedBySupport(batchId);
+                  Optional<ImportBatch> batch = guard.lockIfPresent(office, batchId);
                   officeLock.lockShared(office);
-                  if (!principal.membershipId().equals(properties.approvedOwner(office))) {
-                    throw new BusinessException(ErrorCode.FORBIDDEN);
-                  }
+                  guard.requirePermission(principal, batchId);
+                  requireFinished(
+                      batch.orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND)),
+                      !activating);
+                  guard.requireNotManagedBySupport(batchId);
                   if (writeRestriction.businessDataWriteBlocked(office)) {
                     throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
                   }
-                  consent.requireWriteAllowed(office, CUSTOMER_DATA_SAVE);
-                  if (!repository.contains(office, batchId, id)) {
-                    return new Item(id, "RESOURCE_NOT_FOUND", null);
+                  if (activating) {
+                    consent.requireWriteAllowed(office, CUSTOMER_DATA_SAVE);
                   }
-                  var result = commands.activateImported(principal, id, row, confirm);
-                  return new Item(id, result.status(), result.version());
+                  if (!repository.contains(office, batchId, id)) {
+                    return new Item(id, "RESOURCE_NOT_FOUND", null, null);
+                  }
+                  var result = change.apply(id, row, confirm);
+                  return new Item(id, result.status(), result.version(), result.reason());
                 }));
       } catch (BusinessException exception) {
         switch (exception.getErrorCode()) {
@@ -131,7 +227,7 @@ public class ImportPropertyActivationService {
               VERSION_CONFLICT,
               PROPERTY_ARCHIVED,
               INCOMPLETE_FOR_ACTIVATION ->
-              results.add(new Item(id, exception.getErrorCode().name(), null));
+              results.add(new Item(id, exception.getErrorCode().name(), null, null));
           default -> throw exception;
         }
       }
@@ -139,15 +235,16 @@ public class ImportPropertyActivationService {
     return new Result(confirm, List.copyOf(results));
   }
 
-  private static void requireFinished(ImportBatch batch) {
+  private static void requireFinished(ImportBatch batch, boolean cancelledAllowed) {
     if (batch.getTargetType() != ImportTargetType.PROPERTY
         || (batch.getStatus() != ImportBatchStatus.COMPLETED
-            && batch.getStatus() != ImportBatchStatus.FAILED)) {
+            && batch.getStatus() != ImportBatchStatus.FAILED
+            && !(cancelledAllowed && batch.getStatus() == ImportBatchStatus.CANCELLED))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
   }
 
-  private static void validate(JsonNode body) {
+  private static void validate(JsonNode body, Set<String> fields) {
     if (body == null
         || !body.isObject()
         || body.size() != 2
@@ -158,7 +255,6 @@ public class ImportPropertyActivationService {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     Set<Long> ids = new HashSet<>();
-    Set<String> fields = Set.of("propertyId", "version", "address", "managingMembershipId");
     for (JsonNode row : body.get("items")) {
       if (!row.isObject()
           || !fields.containsAll(row.propertyNames())
@@ -166,6 +262,8 @@ public class ImportPropertyActivationService {
           || !positive(row.get("version"))
           || (row.hasNonNull("managingMembershipId") && !positive(row.get("managingMembershipId")))
           || (row.hasNonNull("address") && !row.get("address").isString())
+          || (row.hasNonNull("duplicateOverrideReason")
+              && !row.get("duplicateOverrideReason").isString())
           || !ids.add(row.get("propertyId").longValue())) {
         throw new BusinessException(ErrorCode.INVALID_REQUEST);
       }

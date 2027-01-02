@@ -37,6 +37,10 @@ public class CustomerConsultationRevision {
   @Column(name = "previous_consultation_type", nullable = false, length = 16, updatable = false)
   private ConsultationType previousConsultationType;
 
+  @Enumerated(EnumType.STRING)
+  @Column(name = "previous_contact_method", length = 20, updatable = false)
+  private ContactMethod previousContactMethod;
+
   @Column(
       name = "correction_reason",
       nullable = false,
@@ -57,6 +61,7 @@ public class CustomerConsultationRevision {
     revision.previousOccurredAt = before.getOccurredAt();
     revision.previousContent = before.getContent();
     revision.previousConsultationType = before.getConsultationType();
+    revision.previousContactMethod = before.getContactMethod();
     revision.correctionReason = reason;
     revision.correctedByMembershipId = correctedByMembershipId;
     return revision;

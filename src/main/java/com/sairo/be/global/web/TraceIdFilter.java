@@ -20,12 +20,22 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class TraceIdFilter extends OncePerRequestFilter {
 
   public static final String RESPONSE_HEADER = "X-Trace-Id";
+  private static final String REQUEST_ATTRIBUTE = TraceIdFilter.class.getName() + ".traceId";
+
+  @Override
+  protected boolean shouldNotFilterAsyncDispatch() {
+    return false;
+  }
 
   @Override
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    String traceId = UUID.randomUUID().toString();
+    String traceId =
+        request.getAttribute(REQUEST_ATTRIBUTE) instanceof String issued
+            ? issued
+            : UUID.randomUUID().toString();
+    request.setAttribute(REQUEST_ATTRIBUTE, traceId);
     MDC.put(TraceIds.MDC_KEY, traceId);
     response.setHeader(RESPONSE_HEADER, traceId);
     try {

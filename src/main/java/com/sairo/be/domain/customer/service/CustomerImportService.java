@@ -28,19 +28,27 @@ public class CustomerImportService {
   private final CustomerCommandService commandService;
   private final CustomerImportRepository importRepository;
   private final CustomerReadRepository readRepository;
+  private final DemandConditionService demandService;
 
   public CustomerImportService(
       CustomerCommandService commandService,
       CustomerImportRepository importRepository,
-      CustomerReadRepository readRepository) {
+      CustomerReadRepository readRepository,
+      DemandConditionService demandService) {
+    this.demandService = demandService;
     this.commandService = commandService;
     this.importRepository = importRepository;
     this.readRepository = readRepository;
   }
 
   @Transactional
-  public long create(StaffPrincipal principal, JsonNode body) {
-    return commandService.createImported(principal, body).customerId();
+  public long create(
+      StaffPrincipal principal, JsonNode body, List<? extends JsonNode> demandConditions) {
+    long customerId = commandService.createImported(principal, body).customerId();
+    for (JsonNode condition : demandConditions) {
+      demandService.create(principal, customerId, condition);
+    }
+    return customerId;
   }
 
   public boolean isSmallPreviewOffice(long officeId) {
@@ -94,12 +102,14 @@ public class CustomerImportService {
   }
 
   @Transactional(readOnly = true)
-  public ImportedRecordState inspect(long officeId, long customerId) {
-    return importRepository.inspect(officeId, customerId);
+  public ImportedRecordState inspect(
+      long officeId, long customerId, long importedVersion, List<Long> importedDemandIds) {
+    return importRepository.inspect(officeId, customerId, importedVersion, importedDemandIds);
   }
 
   @Transactional
   public void remove(long customerId) {
+    importRepository.deleteDemandConditions(customerId);
     readRepository.deleteCustomerRows(customerId);
   }
 }

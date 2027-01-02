@@ -22,6 +22,7 @@ class PhotoUploadBufferTest {
   private static final Owner OWNER = owner(1);
   private final byte[] part = new byte[PhotoUploadBuffer.PART];
   private Instant now = Instant.EPOCH;
+  private final PhotoCompletionSlots completions = new PhotoCompletionSlots();
   private final PhotoUploadBuffer buffer =
       new PhotoUploadBuffer(
           new Clock() {
@@ -39,7 +40,8 @@ class PhotoUploadBufferTest {
             public Instant instant() {
               return now;
             }
-          });
+          },
+          completions);
 
   private static Owner owner(int id) {
     return new Owner(id, id, id, id, "session-" + id);
@@ -177,5 +179,26 @@ class PhotoUploadBufferTest {
         ErrorCode.RESOURCE_NOT_FOUND);
     last();
     buffer.cancel(OWNER, "a");
+  }
+
+  @Test
+  void 완료_자리가_없으면_원본을_남겨_두고_잠시_뒤_다시_완료하게_한다() {
+    first(OWNER, "a");
+    last();
+    completions.acquire();
+    completions.acquire();
+
+    assertThatThrownBy(() -> buffer.finish(OWNER, "a", SIZE, bytes -> true))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
+              assertThat(ex.getDetails()).containsEntry("retryAfterSeconds", 2L);
+            });
+
+    completions.release();
+    int received = buffer.finish(OWNER, "a", SIZE, bytes -> bytes.length);
+    assertThat(received).isEqualTo(SIZE);
+    completions.acquire();
   }
 }

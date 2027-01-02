@@ -73,13 +73,17 @@ public class OfficeDataPurger {
               "primary_customer_id IN " + CUST + " OR merged_customer_id IN " + CUST,
               null),
           new Step("customer_property_interest", "office_id = :o", null),
+          new Step("bulk_job", "office_id = :o", null),
+          new Step("export_audit_event", "office_id = :o", null),
           new Step("export_job", "office_id = :o", "file_object_key"),
+          new Step("export_schedule", "office_id = :o", null),
           new Step("import_mapping_item", "mapping_version_id IN " + MAPV, null),
           new Step("import_record_link", "office_id = :o", null),
           new Step("import_row_result", "office_id = :o", null),
           new Step("import_support_request", "office_id = :o", null),
           new Step("notification_delivery", "notification_id IN " + NOTIF, null),
           new Step("office_export_table_policy", "office_id = :o", null),
+          new Step("contract_notice_timing", "office_id = :o", null),
           new Step("property_access_time_slot", "approval_id IN " + APPR, null),
           new Step("property_field_value", "property_id IN " + PROP, null),
           new Step("property_offer", "property_id IN " + PROP, null),
@@ -87,7 +91,10 @@ public class OfficeDataPurger {
           new Step("property_photo", "property_id IN " + PROP, "object_key"),
           new Step("task", "office_id = :o", null),
           new Step("work_assignment_event", "office_id = :o", null),
+          new Step("work_edit_event", "office_id = :o", null),
           new Step("work_share", "office_id = :o", null),
+          new Step("recent_record", "office_id = :o", null),
+          new Step("view_preference", "office_id = :o", null),
           new Step("visit_approver_condition_date_rule", "condition_id IN " + COND, null),
           new Step("visit_approver_condition_window", "condition_id IN " + COND, null),
           new Step("visit_approver_time_slot", "approver_link_id IN " + ALINK, null),
@@ -123,6 +130,12 @@ public class OfficeDataPurger {
           new Step("customer_demand_condition", "customer_id IN " + CUST, null),
           new Step("import_mapping_version", "office_id = :o", null),
           new Step("import_batch", "office_id = :o", "file_object_key"),
+          new Step(
+              "import_upload_part",
+              "upload_id IN (SELECT id FROM import_upload WHERE office_id = :o)",
+              "object_key"),
+          new Step("import_upload", "office_id = :o", null),
+          new Step("import_session", "office_id = :o", null),
           new Step("notification", "office_id = :o", null),
           new Step("property", "office_id = :o", null),
           new Step("customer", "office_id = :o", null));
@@ -136,6 +149,7 @@ public class OfficeDataPurger {
               + " :o AND replaces_schedule_item_id IS NOT NULL");
 
   private static final String DETACH_BEFORE = "visit_request";
+  static final String FRESH_PLANS = "DISCARD PLANS";
 
   private record Reference(
       String childTable, List<String> childColumns, List<String> parentColumns) {}
@@ -206,7 +220,21 @@ public class OfficeDataPurger {
     if (returnActive) {
       reasons.add("반환권한 유효 기간 중");
     }
+    if (unsettledImportSupportPayment(officeId)) {
+      reasons.add("결과를 확인 중인 도입 지원 결제 있음");
+    }
     return reasons;
+  }
+
+  private boolean unsettledImportSupportPayment(long officeId) {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM system_job_run WHERE job_name ="
+                    + " 'import-support-payment' AND office_id = :o AND status = 'RUNNING')")
+            .param("o", officeId)
+            .query(Boolean.class)
+            .single());
   }
 
   /** 사무소 업무 데이터를 지우고 지운 행 수를 돌려준다. 호출한 쪽 트랜잭션에서 실행한다. */
@@ -216,6 +244,7 @@ public class OfficeDataPurger {
     Map<String, List<Reference>> references = new HashMap<>();
     List<String> files = new ArrayList<>();
     long deleted = 0;
+    jdbcClient.sql(FRESH_PLANS).update();
     for (Step step : STEPS) {
       if (step.table().equals(DETACH_BEFORE)) {
         for (String detach : DETACH) {

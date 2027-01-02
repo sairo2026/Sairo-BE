@@ -22,6 +22,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -133,15 +134,16 @@ public class OpsImportSupportController {
 
   @Operation(
       summary = "승인 매핑으로 이전 실행",
-      description = "대표가 승인한 매핑 버전으로 한 번만 실행을 시작한다. 실행은 비동기다. If-Match가 필요하다.")
+      description = "5분 재인증이 필요하다. 대표가 승인한 매핑 버전으로 한 번만 실행을 시작한다. 실행은 비동기다. If-Match가 필요하다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{requestId}/execute")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public ImportSupportExecuteResponse execute(
       @PathVariable Long requestId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.execute(principal.operatorId(), requestId, ifMatch);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.execute(principal.operatorId(), requestId, ifMatch, session);
   }
 
   @Operation(summary = "결과 납품 확인", description = "승인 상태이고 이전 실행이 완료된 뒤 담당자만 확인한다. If-Match가 필요하다.")

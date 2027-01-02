@@ -24,14 +24,16 @@ BEGIN
             FROM public.customer c
             WHERE (cursor_id IS NULL OR c.id > cursor_id) AND c.id <= through_id
               AND c.has_role_relation IS DISTINCT FROM (
-                  EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+                  EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id
+                          AND to_jsonb(d) ->> 'deleted_at' IS NULL)
                   OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id))
             ORDER BY c.id FOR NO KEY UPDATE
         ) locked;
 
         -- 관계를 변경하는 트리거와 같은 고객 행을 잠근 뒤 새 스냅샷에서 다시 검사한다.
         WITH observed AS MATERIALIZED (
-            SELECT id, EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+            SELECT id, EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id
+                               AND to_jsonb(d) ->> 'deleted_at' IS NULL)
                     OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id) AS related
             FROM public.customer c
             WHERE id = ANY(locked_ids)

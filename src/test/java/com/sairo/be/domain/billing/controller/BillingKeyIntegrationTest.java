@@ -340,7 +340,7 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
-  void 토스가_끝자리_일부를_가린_카드_번호는_끝_네_자리를_가림표까지_그대로_저장하고_보여준다() throws Exception {
+  void 토스가_끝자리_일부를_가린_카드는_등록되지만_끝_네_자리로_보여주지_않는다() throws Exception {
     TestData.Staff owner = ownerWithSubscription();
     paymentGateway.maskCardNumberAs("40482552****159*");
     Cookie cookie = cookieWithStepUp(owner);
@@ -357,7 +357,9 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
         .isEqualTo("159*");
     mockMvc
         .perform(getRequest("/api/subscriptions/current").apply(cookieOf(owner)))
-        .andExpect(jsonPath("$.paymentMethod.cardLast4").value("159*"));
+        .andExpect(jsonPath("$.paymentMethod.cardIssuer").value("STUB"))
+        .andExpect(jsonPath("$.paymentMethod.cardLast4").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.hasBillingKey").value(true));
   }
 
   @Test

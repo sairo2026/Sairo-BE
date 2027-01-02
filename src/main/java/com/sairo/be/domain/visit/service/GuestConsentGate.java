@@ -3,6 +3,7 @@ package com.sairo.be.domain.visit.service;
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -39,6 +40,16 @@ public class GuestConsentGate {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     if (!customerEmailAllowed(officeId, customerId)) {
+      throw new BusinessException(ErrorCode.GUEST_CONSENT_REQUIRED);
+    }
+  }
+
+  public void requireCustomerEmail(Long officeId, Long customerId, List<Long> people) {
+    if (gateClosedByLaunchGuard()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    if (settings.customerEmailGate()
+        && ledger.emailState(officeId, customerId, people) != GuestConsentLedger.State.CONSENTED) {
       throw new BusinessException(ErrorCode.GUEST_CONSENT_REQUIRED);
     }
   }

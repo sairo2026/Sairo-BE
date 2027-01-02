@@ -37,6 +37,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
    */
   private static final Set<String> EXEMPT_CONTROLLERS =
       Set.of(
+          "AccountNotificationController",
           "AccountSettingsController",
           "AppSessionController",
           "ApplyGrantController",
@@ -84,6 +85,9 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/addresses/buildings/unit-area",
           "POST /api/addresses/buildings/units",
           "POST /api/addresses/search",
+          "POST /api/field-search",
+          "POST /api/property-buildings/slice",
+          "POST /api/property-buildings/units",
           "POST /api/properties/duplicate-check",
           "POST /api/properties/search",
           "POST /api/properties/slice",
@@ -94,12 +98,18 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/customers/search",
           "POST /api/customers/slice",
           "POST /api/customers/count",
-          "POST /api/contracts/search");
+          "POST /api/customers/filter",
+          "POST /api/tasks/slice",
+          "POST /api/contracts/search",
+          "POST /api/bulk-jobs/preview");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
       Set.of(
           "DELETE /api/customers/count-jobs/{jobId}",
+          "POST /api/bulk-jobs/{jobId}/cancel",
+          "POST /api/import-batches/{batchId}/stop",
+          "POST /api/import-sessions/{sessionId}/stop",
           "DELETE /api/devices/{deviceId}",
           "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
@@ -110,6 +120,9 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/devices",
           "POST /api/devices/unregister",
           "POST /api/exports",
+          "POST /api/exports/{exportId}/cancel",
+          "POST /api/exports/{exportId}/retry",
+          "PUT /api/exports/schedule",
           "POST /api/import-support-requests",
           "POST /api/import-support-requests/{requestId}/accept-quote",
           "POST /api/import-support-requests/{requestId}/approve",

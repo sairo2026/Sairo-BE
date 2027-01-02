@@ -31,15 +31,21 @@ public class NotificationService {
   @Transactional(readOnly = true)
   public PageResponse<NotificationItem> list(
       StaffPrincipal principal, boolean unreadOnly, PageQuery page) {
-    long total = repository.count(principal.userId(), principal.officeId(), unreadOnly);
+    return list(principal.userId(), principal.officeId(), unreadOnly, page);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<NotificationItem> listAccount(
+      Long userId, boolean unreadOnly, PageQuery page) {
+    return list(userId, null, unreadOnly, page);
+  }
+
+  private PageResponse<NotificationItem> list(
+      Long userId, Long officeId, boolean unreadOnly, PageQuery page) {
+    long total = repository.count(userId, officeId, unreadOnly);
     List<NotificationItem> items =
         repository
-            .page(
-                principal.userId(),
-                principal.officeId(),
-                unreadOnly,
-                page.size(),
-                (long) page.page() * page.size())
+            .page(userId, officeId, unreadOnly, page.size(), (long) page.page() * page.size())
             .stream()
             .map(NotificationService::item)
             .toList();
@@ -48,8 +54,16 @@ public class NotificationService {
 
   @Transactional
   public void markRead(StaffPrincipal principal, Long notificationId) {
-    if (!repository.markRead(
-        notificationId, principal.userId(), principal.officeId(), clock.instant())) {
+    markRead(principal.userId(), principal.officeId(), notificationId);
+  }
+
+  @Transactional
+  public void markAccountRead(Long userId, Long notificationId) {
+    markRead(userId, null, notificationId);
+  }
+
+  private void markRead(Long userId, Long officeId, Long notificationId) {
+    if (!repository.markRead(notificationId, userId, officeId, clock.instant())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
   }

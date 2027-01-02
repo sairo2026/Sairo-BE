@@ -16,6 +16,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -75,17 +76,13 @@ public class HomeSummaryService {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long officeId = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
+    Long sharedViewer = principal.role() == StaffRole.AGENT ? principal.membershipId() : null;
     LocalDate today = TimeRules.displayDate(clock.instant());
 
+    Instant from = TimeRules.startOfDisplayDay(today);
+    Instant to = TimeRules.endOfDisplayDayExclusive(today);
     List<TodayVisit> visits =
-        repository
-            .scheduledVisits(
-                officeId,
-                scope,
-                TimeRules.startOfDisplayDay(today),
-                TimeRules.endOfDisplayDayExclusive(today),
-                todayVisitLimit)
-            .stream()
+        repository.scheduledVisits(officeId, scope, from, to, todayVisitLimit).stream()
             .map(
                 row ->
                     new TodayVisit(
@@ -106,7 +103,7 @@ public class HomeSummaryService {
                 .toList();
 
     List<OpenTask> openTasks =
-        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT).stream()
+        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT, sharedViewer).stream()
             .map(
                 row ->
                     new OpenTask(
@@ -144,11 +141,7 @@ public class HomeSummaryService {
     long visitCount =
         todayVisitLimit == null || visits.size() < todayVisitLimit
             ? visits.size()
-            : repository.scheduledVisitCount(
-                officeId,
-                scope,
-                TimeRules.startOfDisplayDay(today),
-                TimeRules.endOfDisplayDayExclusive(today));
+            : repository.scheduledVisitCount(officeId, scope, from, to);
 
     return new HomeSummaryResponse(
         visits,
@@ -162,10 +155,11 @@ public class HomeSummaryService {
             requests.pending(), requests.revalidationFailed(), requests.timeClosed()),
         statusCounts,
         requests.leaseExpiring(),
-        calendar(officeId, scope, deputy, YearMonth.from(today)));
+        calendar(officeId, scope, deputy, YearMonth.from(today), sharedViewer));
   }
 
-  private List<CalendarDay> calendar(Long officeId, Long scope, boolean deputy, YearMonth month) {
+  private List<CalendarDay> calendar(
+      Long officeId, Long scope, boolean deputy, YearMonth month, Long sharedViewer) {
     LocalDate first = month.atDay(1);
     LocalDate last = month.atEndOfMonth();
     TreeMap<LocalDate, long[]> days = new TreeMap<>();
@@ -177,7 +171,8 @@ public class HomeSummaryService {
             TimeRules.endOfDisplayDayExclusive(last),
             first,
             last,
-            deputy)) {
+            deputy,
+            sharedViewer)) {
       long[] counts = days.computeIfAbsent(day.date(), key -> new long[2]);
       counts[0] += day.visitCount();
       counts[1] += day.taskCount();
@@ -213,16 +208,11 @@ public class HomeSummaryService {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long office = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
-    var visits =
-        repository
-            .calendarVisits(
-                office,
-                scope,
-                TimeRules.startOfDisplayDay(date),
-                TimeRules.endOfDisplayDayExclusive(date),
-                visitLimit,
-                offset)
-            .stream()
+    Long sharedViewer = principal.role() == StaffRole.AGENT ? principal.membershipId() : null;
+    Instant from = TimeRules.startOfDisplayDay(date);
+    Instant to = TimeRules.endOfDisplayDayExclusive(date);
+    List<HomeCalendarResponse.Visit> visits =
+        repository.calendarVisits(office, scope, from, to, visitLimit, offset).stream()
             .map(
                 row ->
                     new HomeCalendarResponse.Visit(
@@ -233,8 +223,8 @@ public class HomeSummaryService {
                         row.propertyName(),
                         row.status()))
             .toList();
-    var tasks =
-        repository.calendarTasks(office, scope, date, deputy).stream()
+    List<HomeCalendarResponse.Task> tasks =
+        repository.calendarTasks(office, scope, date, deputy, sharedViewer).stream()
             .map(
                 row ->
                     new HomeCalendarResponse.Task(
@@ -248,12 +238,12 @@ public class HomeSummaryService {
     long visitTotal =
         visitLimit == null || (!visits.isEmpty() && visits.size() < visitLimit)
             ? (long) offset + visits.size()
-            : repository.calendarVisitCount(
-                office,
-                scope,
-                TimeRules.startOfDisplayDay(date),
-                TimeRules.endOfDisplayDayExclusive(date));
+            : repository.calendarVisitCount(office, scope, from, to);
     return new HomeCalendarResponse(
-        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, visitTotal, tasks);
+        date,
+        calendar(office, scope, deputy, YearMonth.from(date), sharedViewer),
+        visits,
+        visitTotal,
+        tasks);
   }
 }

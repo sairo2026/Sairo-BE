@@ -48,14 +48,18 @@ public class OfficeController {
     return officeInfoService.current(principal);
   }
 
-  @Operation(summary = "대표 연락처 수정", description = "If-Match에 현재 version을 보낸다. 다른 필드는 받지 않는다.")
+  @Operation(
+      summary = "사무소 연락처 수정",
+      description =
+          "If-Match에 현재 version을 보낸다. representativePhone과 businessContactPhone만 받고"
+              + " 보내지 않은 값은 그대로 둔다. businessContactPhone에 null을 보내면 지운다.")
   @PatchMapping("/offices/current")
   @RequiresAccess(AccessPermission.OWNER)
   public OfficeDetailResponse updateCurrent(
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @RequestBody Map<String, Object> body,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return officeInfoService.updatePhone(principal, IfMatchVersion.parse(ifMatch), body);
+    return officeInfoService.updateContact(principal, IfMatchVersion.parse(ifMatch), body);
   }
 
   @Operation(

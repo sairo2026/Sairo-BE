@@ -2,6 +2,8 @@ package com.sairo.be.domain.customer.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -63,6 +65,22 @@ public class CustomerDemandCondition {
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
+  @Column(name = "ended_at")
+  private Instant endedAt;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "end_reason", length = 20)
+  private DemandEndReason endReason;
+
+  @Column(name = "ended_by_membership_id")
+  private Long endedByMembershipId;
+
+  @Column(name = "deleted_at")
+  private Instant deletedAt;
+
+  @Column(name = "deleted_by_membership_id")
+  private Long deletedByMembershipId;
+
   public record Values(
       String dealType,
       Long categoryId,
@@ -110,6 +128,29 @@ public class CustomerDemandCondition {
     this.areaMin = values.areaMin();
     this.areaMax = values.areaMax();
     this.moveInDate = values.moveInDate();
+  }
+
+  public boolean isDeleted() {
+    return deletedAt != null;
+  }
+
+  public void end(DemandEndReason reason, Long membershipId, Instant now) {
+    if (endedAt == null) {
+      endedAt = now;
+    }
+    endReason = reason;
+    endedByMembershipId = membershipId;
+  }
+
+  public void reopen() {
+    endedAt = null;
+    endReason = null;
+    endedByMembershipId = null;
+  }
+
+  public void delete(Long membershipId, Instant now) {
+    deletedAt = now;
+    deletedByMembershipId = membershipId;
   }
 
   @PrePersist

@@ -315,34 +315,50 @@ public class MembershipController {
         request.ownerConfirmed());
   }
 
-  @Operation(summary = "접근정지")
+  @Operation(summary = "접근정지", description = "If-Match에 소속 version을 보내면 변경 여부를 확인한다.")
   @PostMapping("/memberships/{membershipId}/suspend")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipResultResponse suspend(
       @PathVariable Long membershipId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @Valid @RequestBody MembershipReasonRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return adminService.suspend(principal, membershipId, request.reason());
+    return adminService.suspend(
+        principal,
+        membershipId,
+        request.reason(),
+        ifMatch == null ? null : IfMatchVersion.parse(ifMatch));
   }
 
-  @Operation(summary = "접근정지 해제")
+  @Operation(summary = "접근정지 해제", description = "If-Match에 소속 version을 보내면 변경 여부를 확인한다.")
   @PostMapping("/memberships/{membershipId}/reinstate")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipResultResponse reinstate(
-      @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return adminService.reinstate(principal, membershipId);
+      @PathVariable Long membershipId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return adminService.reinstate(
+        principal, membershipId, ifMatch == null ? null : IfMatchVersion.parse(ifMatch));
   }
 
-  @Operation(summary = "소속 회수", description = "재인증이 필요하고 본문에 사유를 보낸다.")
+  @Operation(
+      summary = "소속 회수",
+      description = "재인증이 필요하고 본문에 사유를 보낸다. If-Match에 소속 version을 보내면 변경 여부를 확인한다.")
   @DeleteMapping("/memberships/{membershipId}")
   @RequiresAccess(AccessPermission.OWNER)
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void revoke(
       @PathVariable Long membershipId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @Valid @RequestBody MembershipReasonRequest request,
       @AuthenticationPrincipal StaffPrincipal principal,
       HttpSession session) {
-    adminService.revoke(principal, session, membershipId, request.reason());
+    adminService.revoke(
+        principal,
+        session,
+        membershipId,
+        request.reason(),
+        ifMatch == null ? null : IfMatchVersion.parse(ifMatch));
   }
 
   @Operation(summary = "본인 소속 사무소에서 나가기", description = "유일한 대표는 409다. 계정은 유지한다.")

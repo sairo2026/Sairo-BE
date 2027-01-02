@@ -158,13 +158,16 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
             .andReturn();
     var quote = json(response);
     String id = quote.get("quoteId").asString();
-    mockMvc
-        .perform(
-            postRequest(PATH, PERSONAL)
-                .apply(cookie)
-                .header("Idempotency-Key", "qa-flat-rate-quote"))
-        .andExpect(status().isCreated())
-        .andExpect(jsonPath("$.quoteId").value(id));
+    assertThat(
+            json(
+                mockMvc
+                    .perform(
+                        postRequest(PATH, PERSONAL)
+                            .apply(cookie)
+                            .header("Idempotency-Key", "qa-flat-rate-quote"))
+                    .andExpect(status().isCreated())
+                    .andReturn()))
+        .isEqualTo(quote);
     String accept = PATH + "/" + id + "/accept";
     String body =
         acceptance(

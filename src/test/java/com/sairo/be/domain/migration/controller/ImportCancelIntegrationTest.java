@@ -5,24 +5,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.migration.service.ImportQuotaService;
+import com.sairo.be.domain.migration.service.ImportMonthlyPolicy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
+
+  @Autowired private Clock clock;
 
   private long customerBySource(String sourceId) {
     Long id =
@@ -40,6 +48,111 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
             .andExpect(status().isOk())
             .andReturn();
     return AuthFlowSupport.json(result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CUSTOMER", "PROPERTY"})
+  void 공동_담당을_더한_자료는_가져오기를_취소해도_지우지_않는다(String type) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    boolean customers = "CUSTOMER".equals(type);
+    long batchId =
+        customers
+            ? readyCustomerBatch(cookie, "S-1,가람,,,", "S-2,나래,,,")
+            : readyPropertyBatch(cookie, "S-1,공유매물,,,,,,", "S-2,혼자매물,,,,,,");
+    executeBatch(cookie, batchId);
+    long shared =
+        jdbcTemplate.queryForObject(
+            "SELECT target_entity_id FROM import_record_link WHERE source_id = 'S-1'", Long.class);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, ?, ?, ?, ?, now())",
+        owner.office().getId(),
+        type,
+        shared,
+        agent.membership().getId(),
+        owner.membership().getId());
+
+    JsonNode body = cancel(cookie, batchId);
+
+    assertThat(body.get("cancelledCount").asInt()).isEqualTo(1);
+    assertThat(body.get("notCancelled")).hasSize(1);
+    assertThat(body.get("notCancelled").get(0).get("entityId").longValue()).isEqualTo(shared);
+    assertThat(body.get("notCancelled").get(0).get("reason").asString())
+        .isEqualTo("FOLLOW_UP_EDIT");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT id FROM " + (customers ? "customer" : "property"), Long.class))
+        .containsExactly(shared);
+    assertThat(count("work_share")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CUSTOMER", "PROPERTY"})
+  void 공유를_해제했거나_담당자를_넘겼거나_등록일을_정정한_자료는_취소해도_지우지_않는다(String type) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long agentId = agent.membership().getId();
+    Cookie cookie = cookieOf(owner);
+    boolean customers = "CUSTOMER".equals(type);
+    String table = customers ? "customer" : "property";
+    long batchId =
+        customers
+            ? readyCustomerBatch(cookie, "S-1,가람,,,", "S-2,나래,,,", "S-3,다온,,,", "S-4,라온,,,")
+            : readyPropertyBatch(
+                cookie, "S-1,공유매물,,,,,,", "S-2,인계매물,,,,,,", "S-3,정정매물,,,,,,", "S-4,그대로매물,,,,,,");
+    executeBatch(cookie, batchId);
+    assertThat(count("work_assignment_event")).isZero();
+    long unshared = customerBySource("S-1");
+    long handed = customerBySource("S-2");
+    long corrected = customerBySource("S-3");
+    long untouched = customerBySource("S-4");
+    String versions = "SELECT version FROM " + table + " WHERE id = ?";
+    Long imported = jdbcTemplate.queryForObject(versions, Long.class, unshared);
+
+    String shares = "/api/work/shares/" + type + "/" + unshared;
+    String share = "{\"membershipIds\":[%d],\"expectedMembershipIds\":[]}".formatted(agentId);
+    String unshare = "{\"membershipIds\":[],\"expectedMembershipIds\":[%d]}".formatted(agentId);
+    mockMvc.perform(jsonPutAs(shares, share, cookie, null)).andExpect(status().isOk());
+    mockMvc.perform(jsonPutAs(shares, unshare, cookie, null)).andExpect(status().isOk());
+    assertThat(count("work_share")).isZero();
+    assertThat(jdbcTemplate.queryForObject(versions, Long.class, unshared)).isEqualTo(imported);
+
+    String handover =
+        """
+        {"toMembershipId":%d,"items":[{"targetType":"%s","targetId":%d,"version":%d}]}
+        """
+            .formatted(
+                agentId, type, handed, jdbcTemplate.queryForObject(versions, Long.class, handed));
+    mockMvc.perform(jsonPostAs("/api/work/reassign", handover, cookie)).andExpect(status().isOk());
+
+    Long created =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM entity_lifecycle_event WHERE event_type = 'CREATED' AND "
+                + table
+                + "_id = ?",
+            Long.class,
+            corrected);
+    String correction =
+        "{\"effectiveAt\":\"%s\",\"correctionReason\":\"등록일 오입력\"}"
+            .formatted(TimeRules.toDisplayOffset(clock.instant().minus(Duration.ofDays(1))));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/entity-lifecycle-events/" + created + "/corrections", correction, cookie))
+        .andExpect(status().isCreated());
+    assertThat(jdbcTemplate.queryForObject(versions, Long.class, corrected)).isEqualTo(imported);
+
+    JsonNode body = cancel(cookie, batchId);
+
+    assertThat(body.get("cancelledCount").asInt()).isEqualTo(1);
+    assertThat(body.get("notCancelled"))
+        .hasSize(3)
+        .allSatisfy(item -> assertThat(item.get("reason").asString()).isEqualTo("FOLLOW_UP_EDIT"));
+    assertThat(jdbcTemplate.queryForList("SELECT id FROM " + table, Long.class))
+        .containsExactlyInAnyOrder(unshared, handed, corrected)
+        .doesNotContain(untouched);
   }
 
   private void cancelDuringWrite(Cookie cookie, long batchId, String sql, long id)
@@ -423,7 +536,7 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 취소한_묶음도_이번_달_실행_횟수에_센다() throws Exception {
+  void 취소한_묶음이_있어도_월_횟수_제한이_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
@@ -432,7 +545,8 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
 
     mockMvc
         .perform(authedGet("/api/import-batches", cookie))
-        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1))
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING))
+        .andExpect(jsonPath("$.monthlyLimitUnlimited").value(true))
         .andExpect(jsonPath("$.items[0].status").value("CANCELLED"));
   }
 
@@ -452,7 +566,8 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
     assertError(
         mockMvc.perform(jsonPostAs(url, "", cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(jsonPostAs(url, "", null)), ErrorCode.UNAUTHENTICATED);
     assertThat(count("customer")).isEqualTo(1);
   }

@@ -3,6 +3,7 @@ package com.sairo.be.global.support.redis;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -73,10 +74,13 @@ class RedisAuthenticatedIntegrationTest extends AuthIntegrationTestBase {
   }
 
   private ResultActions loginRequest(String password) throws Exception {
-    return mockMvc.perform(
-        jsonPost(
-            "/api/auth/login",
-            "{\"email\":" + quote(EMAIL) + ",\"password\":" + quote(password) + "}"));
+    ResultActions sent =
+        mockMvc.perform(
+            jsonPost(
+                "/api/auth/login",
+                "{\"email\":" + quote(EMAIL) + ",\"password\":" + quote(password) + "}"));
+    MvcResult result = sent.andReturn();
+    return result.getRequest().isAsyncStarted() ? mockMvc.perform(asyncDispatch(result)) : sent;
   }
 
   private Cookie loginOk() throws Exception {

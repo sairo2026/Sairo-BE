@@ -111,22 +111,28 @@ final class LaunchPromotionStatementV2 {
           + RENEWAL_CONVERSION_CONSENT_V2_INSERT
           + " 구독 구매 약관 {약관 버전}에 동의합니다.";
 
-  static final int FIRST_PURCHASE_V2_FREE_MONTHS = 3;
+  static boolean supportsFirstPurchase(int freeMonths) {
+    return freeMonths == 1 || freeMonths == 3;
+  }
 
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^{}]+)\\}");
 
   private LaunchPromotionStatementV2() {}
 
-  static String firstPurchaseTemplate(boolean hasCardIssuer) {
-    return hasCardIssuer
-        ? FIRST_PURCHASE_CONSENT_V2_TEMPLATE
-        : FIRST_PURCHASE_CONSENT_V2_TEMPLATE.replace("{카드사} 카드", "등록된 카드");
+  static String firstPurchaseTemplate(boolean hasCardIssuer, boolean hasLastFour) {
+    return FIRST_PURCHASE_CONSENT_V2_TEMPLATE.replace(
+        "{카드사} 카드 끝 4자리 {끝 4자리}로",
+        (hasCardIssuer ? "{카드사} 카드" : "등록된 카드") + (hasLastFour ? " 끝 4자리 {끝 4자리}로" : "로"));
   }
 
-  static String renewalTemplate(boolean hasCardIssuer) {
-    return hasCardIssuer
-        ? RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE
-        : RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE.replace("({카드사}, 끝 4자리", "(끝 4자리");
+  static String renewalTemplate(boolean hasCardIssuer, boolean hasLastFour) {
+    String card;
+    if (hasLastFour) {
+      card = hasCardIssuer ? "({카드사}, 끝 4자리 {끝 4자리})" : "(끝 4자리 {끝 4자리})";
+    } else {
+      card = hasCardIssuer ? "({카드사})" : "";
+    }
+    return RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE.replace("({카드사}, 끝 4자리 {끝 4자리})", card);
   }
 
   static String render(String template, Map<String, String> values) {

@@ -93,6 +93,14 @@ public class BillingChargeAttempt {
     return attempt;
   }
 
+  public void markNotSentYet(String mark) {
+    this.failureReason = mark;
+  }
+
+  public void allowSending() {
+    this.failureReason = null;
+  }
+
   public void markSuccess(String paymentKey, Instant now) {
     markSuccess(paymentKey, null, now);
   }

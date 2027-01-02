@@ -1,10 +1,10 @@
 package com.sairo.be.domain.migration.service.parser;
 
 import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -19,6 +19,7 @@ import org.apache.poi.xssf.eventusermodel.ReadOnlySharedStringsTable;
 import org.apache.poi.xssf.eventusermodel.XSSFReader;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler.SheetContentsHandler;
+import org.apache.poi.xssf.model.SharedStrings;
 import org.apache.poi.xssf.model.StylesTable;
 import org.apache.poi.xssf.usermodel.XSSFComment;
 import org.xml.sax.Attributes;
@@ -36,24 +37,36 @@ final class XlsxSheetReader {
 
   private XlsxSheetReader() {}
 
-  static void read(byte[] content, SheetCollector collector) throws Exception {
-    requireWithinBudget(content);
+  static void read(byte[] content, SheetRows rows) throws Exception {
+    requireWithinBudget(new ByteArrayInputStream(content));
     try (OPCPackage pkg = OPCPackage.open(new ByteArrayInputStream(content))) {
-      ReadOnlySharedStringsTable strings = new BoundedSharedStrings(pkg);
-      XSSFReader reader = new XSSFReader(pkg);
-      StylesTable styles = reader.getStylesTable();
-      DataFormatter rawFormatter = new RawValueFormatter(uses1904Dates(reader));
-      XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
-      while (sheets.hasNext()) {
-        try (InputStream stream = sheets.next()) {
-          SheetAccumulator accumulator = collector.start(sheets.getSheetName());
-          XMLReader parser = XMLHelper.newXMLReader();
-          parser.setContentHandler(
-              new XSSFSheetXMLHandler(
-                  styles, strings, new RowCollector(accumulator), rawFormatter, false));
-          parser.parse(new InputSource(stream));
-          collector.finish(accumulator);
-        }
+      read(pkg, new BoundedSharedStrings(pkg), rows, () -> {});
+    }
+  }
+
+  static void read(Path file, SheetRows rows, Runnable progress) throws Exception {
+    try (XlsxArchive archive = XlsxArchive.open(file, progress);
+        OPCPackage pkg = OPCPackage.open(archive);
+        SpooledSharedStrings strings = SpooledSharedStrings.read(pkg)) {
+      read(pkg, strings, rows, archive::startSheets);
+    }
+  }
+
+  static void read(OPCPackage pkg, SharedStrings strings, SheetRows rows, Runnable beforeSheets)
+      throws Exception {
+    XSSFReader reader = new XSSFReader(pkg);
+    StylesTable styles = reader.getStylesTable();
+    DataFormatter rawFormatter = new RawValueFormatter(uses1904Dates(reader));
+    XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
+    beforeSheets.run();
+    while (sheets.hasNext()) {
+      try (InputStream stream = sheets.next()) {
+        rows.start(sheets.getSheetName());
+        XMLReader parser = XMLHelper.newXMLReader();
+        parser.setContentHandler(
+            new XSSFSheetXMLHandler(styles, strings, new RowCollector(rows), rawFormatter, false));
+        parser.parse(new InputSource(stream));
+        rows.end();
       }
     }
   }
@@ -86,14 +99,14 @@ final class XlsxSheetReader {
     private static final long serialVersionUID = 1L;
   }
 
-  private static void requireWithinBudget(byte[] content) throws IOException {
+  private static void requireWithinBudget(InputStream content) throws IOException {
     byte[] buffer = new byte[8192];
     long total = 0;
     int entries = 0;
-    try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(content))) {
+    try (ZipInputStream zip = new ZipInputStream(content)) {
       for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
         if (++entries > SpreadsheetParser.MAX_ZIP_ENTRIES) {
-          throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+          throw tooLarge();
         }
         long size = 0;
         for (int read = zip.read(buffer); read > 0; read = zip.read(buffer)) {
@@ -101,11 +114,17 @@ final class XlsxSheetReader {
           total += read;
           if (size > SpreadsheetParser.MAX_ZIP_ENTRY_BYTES
               || total > SpreadsheetParser.MAX_ZIP_TOTAL_BYTES) {
-            throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+            throw tooLarge();
           }
         }
       }
     }
+  }
+
+  static BusinessException tooLarge() {
+    return SpreadsheetParser.limitExceeded(
+        SpreadsheetParser.CONTENT_FIELD,
+        "XLSX의 압축을 푼 내용이 너무 큽니다. 엑셀에서 시트를 CSV로 저장한 뒤 그 파일을 올려 주세요.");
   }
 
   private static final class BoundedSharedStrings extends ReadOnlySharedStringsTable {
@@ -121,7 +140,7 @@ final class XlsxSheetReader {
     public void startElement(String uri, String localName, String qName, Attributes attributes)
         throws SAXException {
       if ("si".equals(localName) && ++items > SpreadsheetParser.MAX_SHARED_STRINGS) {
-        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        throw tooLarge();
       }
       super.startElement(uri, localName, qName, attributes);
     }
@@ -130,7 +149,7 @@ final class XlsxSheetReader {
     public void characters(char[] ch, int start, int length) throws SAXException {
       textLength += length;
       if (textLength > SpreadsheetParser.MAX_SHARED_STRING_CHARACTERS) {
-        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        throw tooLarge();
       }
       super.characters(ch, start, length);
     }
@@ -155,11 +174,11 @@ final class XlsxSheetReader {
 
   private static final class RowCollector implements SheetContentsHandler {
 
-    private final SheetAccumulator accumulator;
+    private final SheetRows rows;
     private final List<String> cells = new ArrayList<>();
 
-    private RowCollector(SheetAccumulator accumulator) {
-      this.accumulator = accumulator;
+    private RowCollector(SheetRows rows) {
+      this.rows = rows;
     }
 
     @Override
@@ -169,7 +188,7 @@ final class XlsxSheetReader {
 
     @Override
     public void endRow(int rowNum) {
-      accumulator.addRow(rowNum + 1, new ArrayList<>(cells));
+      rows.row(rowNum + 1, new ArrayList<>(cells));
     }
 
     @Override

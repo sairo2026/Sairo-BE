@@ -4,6 +4,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -65,6 +66,20 @@ public class ScheduleItemRepository {
         .param("travelEnd", travelEndsAt == null ? null : Timestamp.from(travelEndsAt))
         .query(Long.class)
         .single();
+  }
+
+  public Optional<Long> findRevokedApprovalInUse(Long coordinationId, Instant now) {
+    return jdbcClient
+        .sql(
+            "SELECT a.id FROM visit_schedule_item si JOIN visit_request r ON r.id ="
+                + " si.confirmed_request_id JOIN property_access_approval a ON a.id ="
+                + " r.approval_id WHERE si.coordination_id = :coordination AND si.result ="
+                + " 'SCHEDULED' AND si.scheduled_end_at > :now AND a.revoked_at IS NOT NULL"
+                + " ORDER BY si.scheduled_start_at, si.id LIMIT 1")
+        .param("coordination", coordinationId)
+        .param("now", Timestamp.from(now))
+        .query(Long.class)
+        .optional();
   }
 
   public List<ItemRow> listByCoordination(Long coordinationId) {

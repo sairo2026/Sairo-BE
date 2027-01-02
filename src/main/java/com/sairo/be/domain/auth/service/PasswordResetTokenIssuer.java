@@ -38,8 +38,8 @@ public class PasswordResetTokenIssuer {
     this.clock = clock;
   }
 
-  @Transactional
-  public Optional<String> issueToken(String email) {
+  @Transactional(timeout = AuthBackgroundTasks.DATABASE_LIMIT_SECONDS)
+  public Optional<IssuedLink> issueToken(String email) {
     Optional<AppUser> user =
         appUserRepository
             .findByEmail(email)
@@ -59,8 +59,9 @@ public class PasswordResetTokenIssuer {
     Instant now = clock.instant();
     tokenRepository.supersedeActive(user.get().getId(), now);
     String token = tokenGenerator.randomToken();
-    tokenRepository.saveAndFlush(
-        PasswordResetToken.issue(user.get().getId(), HmacSupport.sha256Hex(token), now));
-    return Optional.of(token);
+    PasswordResetToken stored =
+        tokenRepository.saveAndFlush(
+            PasswordResetToken.issue(user.get().getId(), HmacSupport.sha256Hex(token), now));
+    return Optional.of(new IssuedLink(token, stored.getExpiresAt()));
   }
 }

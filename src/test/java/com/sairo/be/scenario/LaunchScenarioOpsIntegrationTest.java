@@ -575,6 +575,12 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
             + hold.minusMonths(1)
             + "\",\"approvedByOperatorId\":";
     assertError(
+        opsPost(QUEUE + "/" + loginQueue + "/exclude", exclude + verifier.id() + "}", executor),
+        ErrorCode.STEP_UP_REQUIRED);
+    assertError(
+        opsPost(QUEUE + "/" + linkQueue + "/execute", "", executor), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(executor);
+    assertError(
         opsPost(QUEUE + "/" + loginQueue + "/exclude", exclude + executor.id() + "}", executor),
         ErrorCode.SELF_APPROVAL_FORBIDDEN);
     var holdRequest =
@@ -601,11 +607,8 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
 
     // 3. 재인증 뒤 저장소별 실행. 실행 전에는 검증할 수 없다.
     assertError(
-        opsPost(QUEUE + "/" + linkQueue + "/execute", "", executor), ErrorCode.STEP_UP_REQUIRED);
-    assertError(
         opsPost(QUEUE + "/" + linkQueue + "/verify", VERIFY_ALL, verifier),
         ErrorCode.INVALID_TRANSITION);
-    stepUp(executor);
     for (long queueId : List.of(linkQueue, approverQueue)) {
       opsPost(QUEUE + "/" + queueId + "/execute", "", executor)
           .andExpect(status().isAccepted())

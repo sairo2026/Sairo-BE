@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 보관·파기 법률 배치. 시험 데이터만 만들고 지운다. */
 @IntegrationTest
@@ -27,6 +28,7 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
   @Autowired private DeletionQueueService queueService;
   @Autowired private LegalRetentionJobService jobService;
   @Autowired private DeletionTargetService targetService;
+  @Autowired private TransactionTemplate transaction;
   @Autowired private SystemJobRunService jobRunService;
   @Autowired private TextCipher textCipher;
 
@@ -217,8 +219,7 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
     assertThat(plan.supported()).isTrue();
     assertThat(plan.targetCount()).isEqualTo(1);
     assertThat(plan.holdReasons()).isEmpty();
-    Outcome outcome =
-        targetService.execute(RetentionDeletionTargets.GUEST_LINK_INPUT, officeId, plan);
+    Outcome outcome = purge().execute(RetentionDeletionTargets.GUEST_LINK_INPUT, officeId, plan);
 
     assertThat(outcome.storageResult()).isEqualTo("SUCCESS");
     assertThat(count("SELECT count(*) FROM visit_customer_link WHERE id = ?", link)).isZero();
@@ -248,7 +249,7 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
 
     Plan plan = targetService.plan(RetentionDeletionTargets.APPROVER_PERSONAL, officeId, now);
     assertThat(plan.targetCount()).isEqualTo(1);
-    targetService.execute(RetentionDeletionTargets.APPROVER_PERSONAL, officeId, plan);
+    purge().execute(RetentionDeletionTargets.APPROVER_PERSONAL, officeId, plan);
 
     Map<String, Object> row =
         jdbcTemplate.queryForMap(
@@ -297,7 +298,7 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
             RetentionDeletionTargets.LOGIN_HISTORY, RetentionDeletionTargets.KAKAO_UNLINK_EVENT)) {
       Plan plan = targetService.plan(type, global, now);
       assertThat(plan.targetCount()).isEqualTo(1);
-      targetService.execute(type, global, plan);
+      purge().execute(type, global, plan);
     }
 
     assertThat(count("SELECT count(*) FROM login_history WHERE id = ?", oldLogin)).isZero();
@@ -400,5 +401,9 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
                 Integer.class,
                 key))
         .isEqualTo(2);
+  }
+
+  private PurgeRun purge() {
+    return new PurgeRun(transaction, targetService);
   }
 }

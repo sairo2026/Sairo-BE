@@ -3,6 +3,7 @@ package com.sairo.be.global.port.toss;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyIssueException;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
@@ -19,12 +20,15 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class TossPaymentGatewayTest {
@@ -178,6 +182,37 @@ class TossPaymentGatewayTest {
     assertThat(provenance.credentialRef()).hasSize(64).doesNotContain("test_sk_fake");
     assertThat(gateway.provenance().merchantId()).isNull();
     assertThat(gateway.provenance().credentialRef()).isEqualTo(provenance.credentialRef());
+  }
+
+  @Test
+  void 승인과_지연_재조회에서_원승인_시각을_같이_보존한다() {
+    respond(
+        200,
+        """
+        {"paymentKey":"pk_1","status":"DONE","orderId":"order-1","totalAmount":100,
+         "approvedAt":"2027-01-01T00:00:01+09:00"}
+        """);
+    Instant expected = Instant.parse("2026-12-31T15:00:01Z");
+    assertThat(
+            gateway
+                .charge(new ChargeCommand("bk", "ck", "order-1", 100, "상품", "idem-1"))
+                .approvedAt())
+        .isEqualTo(expected);
+    assertThat(gateway.inquire("order-1", 100).approvedAt()).isEqualTo(expected);
+    assertThat(gateway.inquire("order-1", 101).approvedAt()).isNull();
+  }
+
+  @Test
+  void 승인_시각이_비었거나_시차가_없으면_재조회_시각을_대입하지_않는다() {
+    for (String value : new String[] {"null", "\"2027-01-01T00:00:00\"", "\"bad\""}) {
+      respond(
+          200,
+          """
+          {"paymentKey":"pk_1","status":"DONE","orderId":"order-1","totalAmount":100,"approvedAt":%s}
+          """
+              .formatted(value));
+      assertThat(gateway.inquire("order-1", 100).approvedAt()).isNull();
+    }
   }
 
   @Test
@@ -511,6 +546,54 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 주문_조회_자체가_실패하면_결제_실패가_아니라_확인_중이다() {
+    for (int status : new int[] {400, 401, 408, 409, 429, 500, 503}) {
+      respond(status, "{\"code\":\"INVALID_REQUEST\"}");
+
+      assertThat(gateway.inquire("order-000001").status()).isEqualTo(PaymentStatus.VERIFYING);
+      assertThat(gateway.inquire("order-000001", 100).status()).isEqualTo(PaymentStatus.VERIFYING);
+    }
+  }
+
+  @Test
+  void 승인_요청의_시간_초과와_이미_승인된_주문번호는_확인_중으로_본다() {
+    ChargeCommand command = new ChargeCommand("bk", "ck", "order-000001", 100, "상품", "idem-3");
+    respond(408, "{}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(400, "{\"code\":\"DUPLICATED_ORDER_ID\"}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(400, "{\"code\":\"ALREADY_PROCESSED_PAYMENT\"}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+  }
+
+  @Test
+  void 전송_직전_확인이_거절하면_승인_요청을_보내지_않는다() {
+    ChargeCommand command = new ChargeCommand("bk", "ck", "order-000001", 100, "상품", "idem-3");
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-000001\",\"totalAmount\":100}");
+    IllegalStateException refused = new IllegalStateException("기한이 지남");
+
+    assertThatThrownBy(
+            () ->
+                gateway.charge(
+                    command,
+                    () -> {
+                      throw refused;
+                    }))
+        .isSameAs(refused);
+    assertThat(captured).isEmpty();
+
+    java.util.List<Integer> sentWhenChecked = new java.util.ArrayList<>();
+    assertThat(gateway.charge(command, () -> sentWhenChecked.add(captured.size())).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(sentWhenChecked).containsExactly(0);
+    assertThat(captured).hasSize(1);
+  }
+
+  @Test
   void 연결할_수_없으면_예외를_던져_호출자가_확인_중으로_처리하게_한다() {
     TossPaymentGateway unreachable = gatewayFor("http://127.0.0.1:1/");
 
@@ -569,6 +652,19 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 일부만_취소된_주문의_조회는_확정하지_않고_일부_취소임을_알린다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":39900,\"balanceAmount\":29900}");
+
+    PaymentResult found = gateway.inquire("order-1", 39_900);
+
+    assertThat(found.status()).isEqualTo(PaymentStatus.VERIFYING);
+    assertThat(found.failureCode()).isEqualTo(PaymentGateway.PARTIAL_CANCELED);
+  }
+
+  @Test
   void 결제_취소_성공은_마지막_취소_거래_키를_돌려준다() {
     respond(
         200,
@@ -597,6 +693,20 @@ class TossPaymentGatewayTest {
     assertThat(snapshot.cancelledAmount()).isEqualTo(39_900L);
     assertThat(snapshot.cancels()).containsExactly(new CancelRecord(39_900L, "tx_9"));
     assertThat(snapshot.lastCancelTransactionKey()).isEqualTo("tx_9");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      nullValues = "없음",
+      value = {"CANCELED,없음", "PARTIAL_CANCELED,없음", "DONE,0"})
+  void 대사_조회는_취소된_결제의_잔액이_응답에_없으면_취소액을_모른다고_알린다(String status, Long cancelled) {
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"" + status + "\",\"totalAmount\":39900}");
+
+    TransactionSnapshot snapshot = gateway.lookup("order-000001");
+
+    assertThat(snapshot.status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(snapshot.approvedAmount()).isEqualTo(39_900L);
+    assertThat(snapshot.cancelledAmount()).isEqualTo(cancelled);
   }
 
   @Test

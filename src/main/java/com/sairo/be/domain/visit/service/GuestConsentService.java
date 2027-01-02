@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.customer.service.GuestEmailSendLock;
 import com.sairo.be.domain.visit.dto.response.GuestConsentResponses.Change;
 import com.sairo.be.domain.visit.dto.response.GuestConsentResponses.Copy;
 import com.sairo.be.domain.visit.dto.response.GuestConsentResponses.PurposeState;
@@ -16,6 +17,7 @@ import com.sairo.be.domain.visit.service.GuestConsentLedger.State;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -26,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +52,7 @@ public class GuestConsentService {
   private final PublicLinkResolver resolver;
   private final GuestConsentRepository repository;
   private final GuestConsentLedger ledger;
+  private final GuestEmailSendLock sendLock;
   private final GuestConsentSettings settings;
   private final CustomerLinkNoticeProvider noticeProvider;
   private final CustomerVisitPreferenceRepository preferences;
@@ -59,6 +63,7 @@ public class GuestConsentService {
       PublicLinkResolver resolver,
       GuestConsentRepository repository,
       GuestConsentLedger ledger,
+      GuestEmailSendLock sendLock,
       GuestConsentSettings settings,
       CustomerLinkNoticeProvider noticeProvider,
       CustomerVisitPreferenceRepository preferences,
@@ -67,6 +72,7 @@ public class GuestConsentService {
     this.resolver = resolver;
     this.repository = repository;
     this.ledger = ledger;
+    this.sendLock = sendLock;
     this.settings = settings;
     this.noticeProvider = noticeProvider;
     this.preferences = preferences;
@@ -76,12 +82,16 @@ public class GuestConsentService {
 
   @Transactional(readOnly = true)
   public Status status(String token, String clientIp) {
-    Subject subject = subject(token, clientIp, false, settings.enabled());
+    Subject subject = subject(resolver.resolve(token, clientIp), false, settings.enabled());
     return build(subject);
   }
 
   @Transactional
   public Change record(String token, JsonNode body, String clientIp) {
+    return savedOrRetry(() -> recordNow(token, body, clientIp));
+  }
+
+  private Change recordNow(String token, JsonNode body, String clientIp) {
     if (!settings.enabled()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
@@ -94,10 +104,12 @@ public class GuestConsentService {
       throw CustomerInput.invalid(
           "purposeCodes", FieldErrorCode.NOT_ALLOWED, "이 화면에서는 이메일 인증 동의만 기록할 수 있습니다.");
     }
-    Subject subject = subject(token, clientIp, true, true);
+    Subject subject =
+        subject(resolver.resolve(token, clientIp, AdvisoryLock.SHORT_WAIT), true, true);
     if (!noticeProvider.current().noticeVersion().equals(noticeVersion)) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    sendLock.holdToChangeRefusal(subject.officeId());
     ledger.lock(subject.officeId(), subject.subject(), purposes);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean changed = false;
@@ -111,26 +123,46 @@ public class GuestConsentService {
         throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
       }
       State state =
-          ledger.state(ledger.latest(subject.officeId(), subject.subject(), purpose), definition);
+          ledger.state(
+              ledger.effective(subject.officeId(), subject.customerId(), purpose), definition);
       if (state != State.CONSENTED) {
         ledger.appendConsent(
-            subject.officeId(), subject.subject(), subject.linkId(), definition, now);
+            subject.officeId(),
+            subject.subject(),
+            subject.linkId(),
+            definition,
+            now,
+            AdvisoryLock.SHORT_WAIT);
         changed = true;
       }
     }
+    Change result = new Change(changed, build(subject));
     if (changed && purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
       portal.discardPendingCodes(subject.officeId(), subject.customerId());
     }
-    return new Change(changed, build(subject));
+    return result;
   }
 
   @Transactional
   public Change withdraw(String token, JsonNode body, String clientIp) {
+    return savedOrRetry(() -> withdrawNow(token, body, clientIp));
+  }
+
+  private Change savedOrRetry(Supplier<Change> change) {
+    return sendLock.withShortWait(
+        change, () -> BusinessException.consentNotSaved(AdvisoryLock.SHORT_WAIT_RETRY_SECONDS));
+  }
+
+  private Change withdrawNow(String token, JsonNode body, String clientIp) {
     CustomerInput.requireObject(body, WITHDRAW_KEYS);
     List<GuestConsentPurpose> purposes = parsePurposes(body);
-    Subject subject = subject(token, clientIp, false, false);
+    Subject subject =
+        subject(resolver.resolve(token, clientIp, AdvisoryLock.SHORT_WAIT), false, false);
     boolean evidence = subject.subject() != null;
     if (evidence) {
+      if (purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
+        sendLock.holdToChangeRefusal(subject.officeId());
+      }
       ledger.lock(subject.officeId(), subject.subject(), purposes);
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -153,12 +185,13 @@ public class GuestConsentService {
             subject.officeId(), subject.subject(), subject.linkId(), definition, LINK_SCREEN, now);
         changed = true;
       }
-      if (purpose == GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION) {
-        portal.discardPendingCode(token);
-        portal.discardPendingCodes(subject.officeId(), subject.customerId());
-      }
     }
-    return new Change(changed, build(subject));
+    Change result = new Change(changed, build(subject));
+    if (purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
+      portal.discardPendingCode(token);
+      portal.discardPendingCodes(subject.officeId(), subject.customerId());
+    }
+    return result;
   }
 
   private boolean deactivatePreference(Subject subject, Instant now) {
@@ -181,9 +214,7 @@ public class GuestConsentService {
         event.providerScope());
   }
 
-  private Subject subject(
-      String token, String clientIp, boolean requireUnexpired, boolean requireKey) {
-    LinkHead link = resolver.resolve(token, clientIp);
+  private Subject subject(LinkHead link, boolean requireUnexpired, boolean requireKey) {
     if (requireUnexpired && !clock.instant().isBefore(link.getExpiresAt())) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_EXPIRED);
     }
@@ -206,7 +237,7 @@ public class GuestConsentService {
     List<PurposeState> states = new ArrayList<>();
     for (GuestConsentPurpose purpose : GuestConsentPurpose.values()) {
       Definition definition = ledger.definition(purpose);
-      Optional<Event> latest = ledger.latest(subject.officeId(), subject.subject(), purpose);
+      Optional<Event> latest = ledger.effective(subject.officeId(), subject.customerId(), purpose);
       State state = ledger.state(latest, definition);
       states.add(
           new PurposeState(

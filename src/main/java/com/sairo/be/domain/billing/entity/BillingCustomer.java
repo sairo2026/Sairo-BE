@@ -24,6 +24,8 @@ import org.hibernate.type.SqlTypes;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class BillingCustomer {
 
+  public static final Instant LAST_FOUR_TRUSTED_SINCE = Instant.parse("2026-12-24T00:00:00+09:00");
+
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
@@ -81,6 +83,20 @@ public class BillingCustomer {
 
   public boolean hasBillingKey() {
     return billingKeyEncrypted != null;
+  }
+
+  public String trustedLastFour() {
+    return trustedLastFour(cardLast4, billingKeyRegisteredAt);
+  }
+
+  public static String trustedLastFour(String storedLast4, Instant registeredAt) {
+    return registeredAt == null || registeredAt.isBefore(LAST_FOUR_TRUSTED_SINCE)
+        ? null
+        : fullLastFour(storedLast4);
+  }
+
+  public static String fullLastFour(String storedLast4) {
+    return storedLast4 != null && storedLast4.matches("[0-9]{4}") ? storedLast4 : null;
   }
 
   public void refreshKeyWindow(Instant issuedAt, Instant expiresAt) {

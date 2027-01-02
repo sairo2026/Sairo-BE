@@ -159,6 +159,18 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         .filteredOn(view -> "TOS".equals(view.termsCode()))
         .extracting(TermsVersionView::version)
         .containsExactly("1.1");
+    jdbcTemplate.update(
+        """
+        INSERT INTO terms_catalog (terms_code, terms_version, title, category, required, document_url,
+            content_hash, effective_at, display_context, reconsent_required)
+        VALUES ('TOS', '1.1.1', '사이로 이용약관', 'TERMS', true, '/legal/terms', repeat('a', 64),
+            TIMESTAMPTZ '2026-12-10 00:00:00+09', 'SIGNUP', false)
+        """);
+    assertThat(held.findInForceByCode("TOS"))
+        .get()
+        .extracting(TermsVersionView::version)
+        .isEqualTo("1.1.1");
+    jdbcTemplate.update("DELETE FROM terms_catalog WHERE terms_version = '1.1.1'");
     assertThat(held.isAgreementCurrent("TOS", "1.1")).isTrue();
     assertThat(held.isAgreementCurrent("TOS", "1.2")).isFalse();
     assertThat(held.findVersion("TOS", "1.2"))

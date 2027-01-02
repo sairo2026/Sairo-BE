@@ -6,17 +6,79 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
+import com.sairo.be.support.TableReads;
 import jakarta.servlet.http.Cookie;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationTestBase {
 
   @Autowired private JdbcClient jdbcClient;
+  @Autowired private PlatformTransactionManager transactions;
+
+  private void verifyBoundedReads(PropertyReadRepository repository, long office) {
+    var direct =
+        new PropertyReadRepository.ListFilter(
+            "합성매물", null, null, null, null, null, null, null, null, null, false, null, null);
+    var absent =
+        new PropertyReadRepository.ListFilter(
+            "없는매물", null, null, null, null, null, null, null, null, null, false, null, null);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              repository.useCustomPlans();
+              var broad =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () ->
+                          assertThat(repository.countListBounded(office, direct, 10_000))
+                              .isEqualTo(10_001));
+              assertThat(broad.rows().get("property_exact_search_row")).isBetween(1L, 10_001L);
+              assertThat(broad.rows()).containsEntry("property", 0L);
+
+              var sparse =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () ->
+                          assertThat(repository.countListBounded(office, absent, 10_000)).isZero());
+              assertThat(sparse.rows().get("property_exact_search_row")).isOne();
+            });
+  }
+
+  @Test
+  void 이름과_주소_투영이_모자라면_건물명까지_확인해_상한을_판단한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long category = categoryIdOf("APARTMENT");
+    createProperty(cookie, "합성매물 첫째", category);
+    long address = createProperty(cookie, "주소 일치", category);
+    long building = createProperty(cookie, "건물명 일치", category);
+    jdbcTemplate.update("UPDATE property SET address = '합성매물로' WHERE id = ?", address);
+    jdbcTemplate.update("UPDATE property SET building_name = '합성매물동' WHERE id = ?", building);
+    var filter =
+        new PropertyReadRepository.ListFilter(
+            "합성매물", null, null, null, null, null, null, null, null, null, false, null, null);
+    var repository = new PropertyReadRepository(jdbcClient);
+    assertThat(repository.countListBounded(office, filter, 2)).isEqualTo(3);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              // 투영 일부가 빠져도 카운터만 믿고 상한 초과나 정확한 수를 단정하지 않는다.
+              jdbcTemplate.update("DELETE FROM property_exact_search_row WHERE id = ?", building);
+              jdbcTemplate.update(
+                  "UPDATE property_active_count SET active_count = 4 WHERE office_id = ?", office);
+              assertThat(repository.countListBounded(office, filter, 2)).isEqualTo(3);
+              assertThat(repository.countListBounded(office, filter, 3)).isEqualTo(3);
+            });
+  }
 
   @Test
   void 일치가_많은_매물_정확_건수는_연락_관계와_원본_변경을_반영한다() throws Exception {
@@ -29,7 +91,7 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         """
         INSERT INTO property (office_id, category_id, name, address, occupancy_status,
                               managing_membership_id, registration_stage)
-        SELECT ?, ?, '대상 매물 ' || n, '서울시', 'VACANT', ?, 'ACTIVE'
+        SELECT ?, ?, '대상 매물 합성매물 ' || n, '서울시', 'VACANT', ?, 'ACTIVE'
         FROM generate_series(1, 10004) n
         """,
         office,
@@ -39,6 +101,7 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     var active =
         new PropertyReadRepository.ListFilter(
             "대상", null, null, null, null, null, null, null, null, null, false, null, null);
+    verifyBoundedReads(repository, office);
     assertThat(repository.countList(office, active)).isEqualTo(10004);
     for (long offset : List.of(253L, 254L)) {
       assertThat(repository.findKeywordSlice(office, active, 3, offset))
@@ -218,6 +281,8 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         new PropertyReadRepository.ListFilter(
             "대상", null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(10);
+    assertThat(sparse.countListBounded(office, all, 9)).isEqualTo(10);
+    assertThat(sparse.countListBounded(office, all, 10)).isEqualTo(10);
 
     linkOwnerOccupant(office, byCustomer, merged, "OCCUPANT", "2024-02-01");
     jdbcTemplate.update("UPDATE property SET updated_at = now() WHERE office_id = ?", office);

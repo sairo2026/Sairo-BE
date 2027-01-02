@@ -328,7 +328,7 @@ class ImportExtraInfoPreservationTest {
             org.assertj.core.groups.Tuple.tuple("주민등록번호", "EXCLUDED:SENSITIVE"),
             org.assertj.core.groups.Tuple.tuple("빈열", "EXCLUDED:EMPTY"));
     assertThat(ImportFileReader.withImplicitItems(ImportTargetType.CONTRACT, 1L, items, sheet))
-        .hasSize(1);
+        .hasSize(4);
   }
 
   @Test

@@ -140,6 +140,7 @@ public class PurchaseConsentService {
     Subscription subscription = context.requireSubscription(officeId);
     advisoryLock.lockForTransaction("billing:subscription:" + subscription.getId());
     context.requireLegacyPurchaseAvailable(subscription);
+    context.requireOfficeNotRevoked(officeId);
 
     TermsVersionView terms = requireTerms();
     if (!terms.version().equals(request.termsVersion())) {

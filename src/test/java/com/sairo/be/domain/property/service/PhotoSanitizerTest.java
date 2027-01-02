@@ -5,8 +5,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
 import org.junit.jupiter.api.Test;
 
 public class PhotoSanitizerTest {
@@ -21,10 +30,22 @@ public class PhotoSanitizerTest {
     return pngWith(true);
   }
 
+  private static byte[] pngOf(int width, int height) {
+    return png(width, height, false);
+  }
+
   private static byte[] pngWith(boolean metadata) {
+    return png(1, 1, metadata);
+  }
+
+  private static byte[] png(int width, int height, boolean metadata) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.writeBytes(new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A});
-    out.writeBytes(pngChunk("IHDR", new byte[13]));
+    ByteArrayOutputStream header = new ByteArrayOutputStream();
+    header.writeBytes(intBig(width));
+    header.writeBytes(intBig(height));
+    header.writeBytes(new byte[] {8, 2, 0, 0, 0});
+    out.writeBytes(pngChunk("IHDR", header.toByteArray()));
     if (metadata) {
       out.writeBytes(pngChunk("eXIf", EXIF_MARK));
       out.writeBytes(pngChunk("tEXt", "Comment\0GPS".getBytes(StandardCharsets.US_ASCII)));
@@ -44,14 +65,33 @@ public class PhotoSanitizerTest {
   }
 
   public static byte[] jpegWithExif() {
+    return jpeg(true, jpegFrame(1, 1));
+  }
+
+  public static byte[] jpegWithoutExif() {
+    return jpeg(false, jpegFrame(1, 1));
+  }
+
+  private static byte[] jpegFrame(int width, int height) {
+    return new byte[] {
+      8, (byte) (height >> 8), (byte) height, (byte) (width >> 8), (byte) width, 1, 1, 0x11, 0
+    };
+  }
+
+  private static byte[] jpeg(boolean metadata, byte[] frame) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.writeBytes(new byte[] {(byte) 0xFF, (byte) 0xD8});
     out.writeBytes(jpegSegment(0xE0, "JFIF\0".getBytes(StandardCharsets.US_ASCII)));
     byte[] exif = new byte[EXIF_MARK.length + 6];
     System.arraycopy("Exif\0\0".getBytes(StandardCharsets.US_ASCII), 0, exif, 0, 6);
     System.arraycopy(EXIF_MARK, 0, exif, 6, EXIF_MARK.length);
-    out.writeBytes(jpegSegment(0xE1, exif));
+    if (metadata) {
+      out.writeBytes(jpegSegment(0xE1, exif));
+    }
     out.writeBytes(jpegSegment(0xDB, new byte[65]));
+    if (frame != null) {
+      out.writeBytes(jpegSegment(0xC0, frame));
+    }
     out.writeBytes(jpegSegment(0xDA, new byte[] {1, 1, 0, 0, 63, 0}));
     out.writeBytes(new byte[] {5, 6, 7, (byte) 0xFF, (byte) 0xD9});
     return out.toByteArray();
@@ -70,12 +110,42 @@ public class PhotoSanitizerTest {
 
   public static byte[] webpWithExif() {
     ByteArrayOutputStream chunks = new ByteArrayOutputStream();
-    byte[] vp8x = new byte[10];
-    vp8x[0] = 0x0C;
-    chunks.writeBytes(webpChunk("VP8X", vp8x));
-    chunks.writeBytes(webpChunk("VP8 ", new byte[] {1, 2, 3}));
+    chunks.writeBytes(webpChunk("VP8X", webpCanvas(0x0C, 1, 1)));
+    chunks.writeBytes(webpChunk("VP8 ", webpLossy(1, 1)));
     chunks.writeBytes(webpChunk("EXIF", EXIF_MARK));
     chunks.writeBytes(webpChunk("XMP ", EXIF_MARK));
+    return webp(chunks);
+  }
+
+  private static byte[] webpCanvas(int flags, int width, int height) {
+    byte[] canvas = new byte[10];
+    canvas[0] = (byte) flags;
+    System.arraycopy(intLittle(width - 1), 0, canvas, 4, 3);
+    System.arraycopy(intLittle(height - 1), 0, canvas, 7, 3);
+    return canvas;
+  }
+
+  private static byte[] webpLossy(int width, int height) {
+    byte[] frame = {0x30, 1, 0, (byte) 0x9D, 1, 0x2A, 0, 0, 0, 0};
+    System.arraycopy(intLittle(width), 0, frame, 6, 2);
+    System.arraycopy(intLittle(height), 0, frame, 8, 2);
+    return frame;
+  }
+
+  private static byte[] webpLossless(int width, int height) {
+    byte[] frame = new byte[6];
+    frame[0] = 0x2F;
+    System.arraycopy(intLittle((width - 1) | (height - 1) << 14), 0, frame, 1, 4);
+    return frame;
+  }
+
+  private static byte[] webpOf(String type, byte[] data) {
+    ByteArrayOutputStream chunks = new ByteArrayOutputStream();
+    chunks.writeBytes(webpChunk(type, data));
+    return webp(chunks);
+  }
+
+  private static byte[] webp(ByteArrayOutputStream chunks) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.writeBytes("RIFF".getBytes(StandardCharsets.US_ASCII));
     out.writeBytes(intLittle(chunks.size() + 4));
@@ -217,5 +287,146 @@ public class PhotoSanitizerTest {
         .isInstanceOf(BusinessException.class);
     assertThatThrownBy(() -> PhotoSanitizer.sanitize(new byte[0]))
         .isInstanceOf(BusinessException.class);
+  }
+
+  private static FieldErrorCode rejection(byte[] data) {
+    try {
+      PhotoSanitizer.sanitize(data);
+      return null;
+    } catch (BusinessException e) {
+      assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_REQUEST);
+      return e.getFieldErrors().getFirst().code();
+    }
+  }
+
+  @Test
+  void 삼억_화소나_한_변_65535를_넘는_사진은_형식마다_거절한다() {
+    ByteArrayOutputStream extended = new ByteArrayOutputStream();
+    extended.writeBytes(webpChunk("VP8X", webpCanvas(0, 20_000, 20_000)));
+    extended.writeBytes(webpChunk("VP8 ", webpLossy(1, 1)));
+    for (byte[] large :
+        List.of(
+            pngOf(20_000, 20_000),
+            pngOf(65_536, 1),
+            pngOf(1, Integer.MAX_VALUE),
+            jpeg(false, jpegFrame(20_000, 20_000)),
+            jpeg(false, jpegFrame(65_535, 4_578)),
+            webp(extended))) {
+      assertThat(rejection(large)).isEqualTo(FieldErrorCode.OUT_OF_RANGE);
+    }
+  }
+
+  @Test
+  void 이억_화소_휴대전화_사진과_긴_파노라마는_형식마다_받는다() {
+    for (byte[] photo :
+        List.of(
+            pngOf(16_320, 12_240),
+            jpeg(true, jpegFrame(16_320, 12_240)),
+            jpeg(true, jpegFrame(12_240, 16_320)),
+            jpeg(true, jpegFrame(65_535, 4_500)),
+            webpOf("VP8 ", webpLossy(16_320, 12_240)),
+            webpOf("VP8L", webpLossless(16_383, 16_383)))) {
+      assertThat(rejection(photo)).isNull();
+    }
+  }
+
+  @Test
+  void 크기를_읽을_수_없는_이미지는_손상된_파일로_거절한다() {
+    byte[] zeroWidth = jpegFrame(0, 1);
+    for (byte[] broken :
+        List.of(
+            pngOf(0, 10),
+            pngOf(10, 0),
+            jpeg(false, null),
+            jpeg(false, zeroWidth),
+            jpeg(false, new byte[] {8, 0, 1}),
+            webpOf("VP8 ", new byte[] {1, 2, 3}),
+            webpOf("VP8 ", new byte[10]),
+            webpOf("VP8 ", webpLossy(0, 1)),
+            webpOf("VP8L", new byte[6]))) {
+      assertThat(rejection(broken)).isEqualTo(FieldErrorCode.INVALID_FORMAT);
+    }
+  }
+
+  @Test
+  void 최종_높이를_알_수_없는_JPEG는_거절하고_스캔_뒤에_적은_높이는_읽는다() {
+    byte[] unknown = jpeg(true, jpegFrame(4_000, 0));
+    assertThat(rejection(unknown)).isEqualTo(FieldErrorCode.INVALID_FORMAT);
+    assertThat(rejection(withHeight(unknown, 0))).isEqualTo(FieldErrorCode.INVALID_FORMAT);
+    assertThat(rejection(withHeight(unknown, 3_000))).isNull();
+    assertThat(rejection(withHeight(jpeg(true, jpegFrame(65_535, 0)), 65_535)))
+        .isEqualTo(FieldErrorCode.OUT_OF_RANGE);
+  }
+
+  private static byte[] withHeight(byte[] jpeg, int height) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write(jpeg, 0, jpeg.length - 2);
+    out.writeBytes(jpegSegment(0xDC, new byte[] {(byte) (height >> 8), (byte) height}));
+    out.write(jpeg, jpeg.length - 2, 2);
+    return out.toByteArray();
+  }
+
+  @Test
+  void 캔버스가_없는_움직이는_WebP는_지금처럼_받는다() {
+    assertThat(rejection(webpOf("ANMF", new byte[24]))).isNull();
+  }
+
+  private static byte[] encoded(String format, BufferedImage image, boolean progressive)
+      throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    var writer = ImageIO.getImageWritersByFormatName(format).next();
+    ImageWriteParam options = writer.getDefaultWriteParam();
+    if (progressive) {
+      options.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
+    }
+    try (var stream = ImageIO.createImageOutputStream(out)) {
+      writer.setOutput(stream);
+      writer.write(null, new IIOImage(image, null, null), options);
+    } finally {
+      writer.dispose();
+    }
+    return out.toByteArray();
+  }
+
+  @Test
+  void 실제로_만든_JPEG와_PNG는_종류와_상관없이_받고_저장한_파일도_열린다() throws Exception {
+    for (int type :
+        new int[] {
+          BufferedImage.TYPE_3BYTE_BGR,
+          BufferedImage.TYPE_BYTE_GRAY,
+          BufferedImage.TYPE_4BYTE_ABGR,
+          BufferedImage.TYPE_BYTE_INDEXED,
+          BufferedImage.TYPE_BYTE_BINARY,
+          BufferedImage.TYPE_USHORT_GRAY
+        }) {
+      var image = new BufferedImage(37, 23, type);
+      boolean jpeg = type == BufferedImage.TYPE_3BYTE_BGR || type == BufferedImage.TYPE_BYTE_GRAY;
+      for (byte[] photo :
+          jpeg
+              ? List.of(
+                  encoded("png", image, false),
+                  encoded("jpeg", image, false),
+                  encoded("jpeg", image, true))
+              : List.of(encoded("png", image, false))) {
+        BufferedImage stored =
+            ImageIO.read(new ByteArrayInputStream(PhotoSanitizer.sanitize(photo).content()));
+        assertThat(stored.getWidth()).isEqualTo(37);
+        assertThat(stored.getHeight()).isEqualTo(23);
+      }
+    }
+  }
+
+  @Test
+  void 실제_WebP는_손실과_무손실과_투명과_움직이는_사진을_모두_받는다() {
+    for (String photo :
+        List.of(
+            "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+            "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+            "UklGRkoAAABXRUJQVlA4WAoAAAAQAAAAAAAAAAAAQUxQSAwAAAARBxAR/Q9ERP8DAABWUDggGAAAABQBAJ0BKgEA"
+                + "AQAAAP4AAA3AAP7mtQAAAA==",
+            "UklGRlIAAABXRUJQVlA4WAoAAAASAAAAAAAAAAAAQU5JTQYAAAD/////AABBTk1GJgAAAAAAAAAAAAAAAAAA"
+                + "AGQAAABWUDhMDQAAAC8AAAAQBxAREYiI/gcA")) {
+      assertThat(rejection(Base64.getDecoder().decode(photo))).isNull();
+    }
   }
 }

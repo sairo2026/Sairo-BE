@@ -2,6 +2,7 @@ package com.sairo.be.domain.contract.service;
 
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.billing.service.SystemJobSkipped;
+import com.sairo.be.domain.contract.entity.ContractNoticeKind;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository.Target;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -38,13 +40,16 @@ public class ContractExpiryNoticeService {
   private final SystemJobRunService jobRunService;
   private final ContractSupport support;
   private final TransactionTemplate transactionTemplate;
+  private final ContractNoticeTimings timings;
 
   public ContractExpiryNoticeService(
       ContractExpiryNoticeRepository repository,
       NotificationPublisher publisher,
       SystemJobRunService jobRunService,
       ContractSupport support,
-      TransactionTemplate transactionTemplate) {
+      TransactionTemplate transactionTemplate,
+      ContractNoticeTimings timings) {
+    this.timings = timings;
     this.repository = repository;
     this.publisher = publisher;
     this.jobRunService = jobRunService;
@@ -57,7 +62,8 @@ public class ContractExpiryNoticeService {
     Instant now = support.now();
     LocalDate today = ContractSupport.today(now);
     int done = 0;
-    for (Target target : repository.targets(today, today.plusDays(MAX_STAGE))) {
+    List<Target> targets = repository.targets(today, today.plusDays(MAX_STAGE));
+    for (Target target : timings.enabled() ? withoutPassed(targets, today) : targets) {
       List<Integer> stages = stagesOf(target.leadDays());
       long daysLeft = ChronoUnit.DAYS.between(today, target.leaseEndDate());
       if (daysLeft > stages.getLast()) {
@@ -76,6 +82,29 @@ public class ContractExpiryNoticeService {
       }
     }
     return done;
+  }
+
+  private List<Target> withoutPassed(List<Target> targets, LocalDate today) {
+    List<Target> due =
+        targets.stream()
+            .filter(target -> daysLeft(target, today) <= stagesOf(target.leadDays()).getLast())
+            .toList();
+    return timings
+        .plan(due.stream().map(Target::officeId).collect(Collectors.toSet()))
+        .withoutPassed(
+            due,
+            target ->
+                new ContractNoticeTimings.Stage(
+                    target.officeId(),
+                    ContractNoticeKind.LEASE_EXPIRY,
+                    target.contractId(),
+                    target.leaseEndDate(),
+                    stageOf(stagesOf(target.leadDays()), daysLeft(target, today)),
+                    null));
+  }
+
+  private static long daysLeft(Target target, LocalDate today) {
+    return ChronoUnit.DAYS.between(today, target.leaseEndDate());
   }
 
   /** 사무소가 정한 기간을 작은 값부터 정렬한 단계로 바꾼다. 정하지 않았으면 기본 단계다. */

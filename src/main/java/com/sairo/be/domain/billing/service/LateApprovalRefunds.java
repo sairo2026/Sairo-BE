@@ -95,7 +95,7 @@ public class LateApprovalRefunds {
         refundAmount);
     refundRepository.saveAndFlush(request);
     log.warn(
-        "사무소 종료 뒤 승인된 결제의 전액 환불을 접수했습니다. officeId={} invoiceId={} attemptId={} amount={}",
+        "사무소 종료나 구독 해지 뒤 승인된 결제의 전액 환불을 접수했습니다. officeId={} invoiceId={} attemptId={} amount={}",
         invoice.getOfficeId(),
         invoice.getId(),
         attemptId,
@@ -158,12 +158,10 @@ public class LateApprovalRefunds {
   }
 
   private static Long periodSeconds(BillingInvoice invoice) {
-    if (invoice.getBillingPeriodStart() == null) {
+    if (invoice.paidPeriodStart() == null) {
       return null;
     }
-    long seconds =
-        Duration.between(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd())
-            .toSeconds();
+    long seconds = Duration.between(invoice.paidPeriodStart(), invoice.paidPeriodEnd()).toSeconds();
     return seconds > 0 ? seconds : null;
   }
 }

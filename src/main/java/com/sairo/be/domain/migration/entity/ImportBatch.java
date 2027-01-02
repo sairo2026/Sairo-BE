@@ -86,6 +86,33 @@ public class ImportBatch {
   @Column(name = "failure_reason", columnDefinition = "text")
   private String failureReason;
 
+  @Column(name = "run_heartbeat_at")
+  private Instant runHeartbeatAt;
+
+  @Column(name = "run_membership_id")
+  private Long runMembershipId;
+
+  @Column(name = "run_managing_membership_id")
+  private Long runManagingMembershipId;
+
+  @Column(name = "run_mapping_version_id")
+  private Long runMappingVersionId;
+
+  @Column(name = "run_attempts")
+  private Integer runAttempts;
+
+  @Column(name = "assignee_membership_id")
+  private Long assigneeMembershipId;
+
+  @Column(name = "session_id")
+  private Long sessionId;
+
+  @Column(name = "corrected_version", insertable = false, updatable = false)
+  private Long correctedVersion;
+
+  @Column(name = "correction_base_version", insertable = false, updatable = false)
+  private Long correctionBaseVersion;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -115,6 +142,14 @@ public class ImportBatch {
     return batch;
   }
 
+  public void joinSession(Long sessionId) {
+    this.sessionId = sessionId;
+  }
+
+  public void leaveSession() {
+    this.sessionId = null;
+  }
+
   public void selectSheet(String sheetName) {
     this.selectedSheetName = sheetName;
     this.rowCount = null;
@@ -129,10 +164,25 @@ public class ImportBatch {
     this.updatedAt = Instant.now();
   }
 
-  public void startExecution() {
+  public void assignTo(Long membershipId) {
+    this.assigneeMembershipId = membershipId;
+  }
+
+  public void startExecution(
+      Long membershipId, Long managingMembershipId, Long mappingVersionId, Instant now) {
+    this.runMembershipId = membershipId;
+    this.runManagingMembershipId = managingMembershipId;
+    this.runMappingVersionId = mappingVersionId;
+    this.runAttempts = 1;
+    this.runHeartbeatAt = now;
     this.status = ImportBatchStatus.EXECUTING;
     this.cancellableUntil = null;
     this.failureReason = null;
+  }
+
+  public void resumeExecution(Instant now) {
+    this.runAttempts = runAttempts == null ? 1 : runAttempts + 1;
+    this.runHeartbeatAt = now;
   }
 
   public void finishExecution(
@@ -144,18 +194,39 @@ public class ImportBatch {
     boolean allFailed = succeeded == 0 && failed > 0;
     this.status = allFailed ? ImportBatchStatus.FAILED : ImportBatchStatus.COMPLETED;
     this.cancellableUntil = createdAny ? now.plus(CANCEL_WINDOW) : null;
+    clearRun();
     this.failureReason = failed > 0 ? failed + "건이 처리에 실패했습니다." : null;
   }
 
   public void failExecution(
-      int succeeded, int failed, int skippedDuplicate, Instant now, boolean createdAny) {
+      int succeeded,
+      int failed,
+      int skippedDuplicate,
+      Instant now,
+      boolean createdAny,
+      String reason) {
     this.succeededCount = succeeded;
     this.failedCount = failed;
     this.skippedDuplicateCount = skippedDuplicate;
     this.executedAt = now;
     this.status = ImportBatchStatus.FAILED;
     this.cancellableUntil = createdAny ? now.plus(CANCEL_WINDOW) : null;
-    this.failureReason = "실행 중 오류가 발생해 일부 줄을 처리하지 못했습니다.";
+    this.failureReason = reason;
+    clearRun();
+  }
+
+  private void clearRun() {
+    this.runHeartbeatAt = null;
+    this.runMembershipId = null;
+    this.runManagingMembershipId = null;
+    this.runMappingVersionId = null;
+    this.runAttempts = null;
+  }
+
+  public boolean onlyCorrectedSince(long seenVersion) {
+    return version.equals(correctedVersion)
+        && correctionBaseVersion <= seenVersion
+        && seenVersion < version;
   }
 
   public boolean isCancelWindowOpen(Instant now) {

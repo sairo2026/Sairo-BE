@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-final class PropertySearchRegion {
+public final class PropertySearchRegion {
 
   private static final List<List<String>> PROVINCES =
       List.of(
@@ -31,6 +31,10 @@ final class PropertySearchRegion {
   private static final Pattern DIVISION = Pattern.compile("[가-힣0-9]{1,20}[시군구읍면동리]");
 
   private PropertySearchRegion() {}
+
+  public static List<List<String>> provinces() {
+    return PROVINCES;
+  }
 
   static List<String> patterns(String region) {
     String normalized = Normalizer.normalize(region, Normalizer.Form.NFKC).strip();

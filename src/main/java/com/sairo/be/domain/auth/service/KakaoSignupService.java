@@ -8,14 +8,12 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
 import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
-import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -72,7 +70,7 @@ public class KakaoSignupService {
             phone.value(), AccountStatus.ACTIVE)) {
       throw new BusinessException(ErrorCode.PHONE_ALREADY_REGISTERED);
     }
-    List<TermsVersionView> accepted =
+    TermsAgreementService.SignupTerms terms =
         termsAgreementService.validateSignupAgreements(request.agreedTerms(), false);
     LegalNotice legalNotice =
         legalNoticeService.requireMatch(LegalNoticeRoute.SIGNUP, request.legalNoticeConfirmation());
@@ -87,8 +85,9 @@ public class KakaoSignupService {
     }
     legalNoticeService.record(user.getId(), legalNotice, null);
     phoneResolver.consume(phone);
+    user.recordSignupPrivacyVersion(terms.privacyVersion());
     termsAgreementService.recordSignupAgreements(
-        user.getId(), accepted, ConsentPath.SIGNUP_KAKAO, now, false);
+        user.getId(), terms.accepted(), ConsentPath.SIGNUP_KAKAO, now, false);
     return principalFactory.create(user);
   }
 }

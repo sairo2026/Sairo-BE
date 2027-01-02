@@ -1,6 +1,7 @@
 package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
+import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Item;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
 import com.sairo.be.domain.ops.service.OpsFileRetentionService;
@@ -13,6 +14,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -59,18 +61,27 @@ public class OpsFileRetentionController {
 
   @Operation(
       summary = "삭제 보류",
-      description = "분쟁·정산 등으로 보존해야 할 때 1~90일 동안 자동 삭제에서 뺀다. 사유와 운영자가 감사 기록에 남는다.")
+      description =
+          "5분 재인증이 필요하다. 1~90일 동안 자동 삭제에서 빼고 사유는 보류 기록에만 둔다. 감사 기록에는 보류 기록 번호와 사유 글자 수만 남긴다. 잠금을 얻다가 DB 연결이 끊기면 503이고 바뀐 것은 없다.")
   @PostMapping("/{id}/hold")
   public Item hold(
       @PathVariable Long id,
       @Valid @RequestBody HoldRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.hold(principal.operatorId(), id, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.hold(principal.operatorId(), id, request, session);
   }
 
-  @Operation(summary = "보류 해제", description = "보류를 풀면 기한이 지난 대상은 다음 정리 때 삭제된다.")
+  @Operation(
+      summary = "보류 해제",
+      description =
+          "5분 재인증이 필요하다. 보류를 풀면 기한이 지난 대상은 다음 정리 때 삭제된다. 해제 사유는 문장을 저장하지 않고 감사 기록에 유무와 글자 수만 남긴다. 삭제가 진행 중이면 409다. 잠금을 얻다가 DB 연결이 끊기면 503이고 바뀐 것은 없다.")
   @PostMapping("/{id}/release")
-  public Item release(@PathVariable Long id, @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.release(principal.operatorId(), id);
+  public Item release(
+      @PathVariable Long id,
+      @Valid @RequestBody(required = false) ReleaseRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.release(principal.operatorId(), id, request, session);
   }
 }

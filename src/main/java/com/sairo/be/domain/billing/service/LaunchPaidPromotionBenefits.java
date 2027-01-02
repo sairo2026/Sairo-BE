@@ -99,11 +99,15 @@ public class LaunchPaidPromotionBenefits {
   }
 
   /** 이 청구서가 프로모션 첫 할인 결제이면 혜택을 기록하고 구독 이용 기간을 무료 기간 끝까지 늘린다. */
-  public void recordOnPaid(Subscription subscription, BillingInvoice invoice, Instant now) {
-    if (!"SUBSCRIPTION".equals(invoice.getInvoiceKind()) || !awaitsFirstPayment(invoice)) {
-      return;
-    }
+  void recordOnPaid(
+      Subscription subscription, BillingInvoice invoice, Instant now, Instant approvedAt) {
     invoices.saveAndFlush(invoice);
+    // 발행된 청구서의 조건은 불변이다. 승인일에 시작하는 실제 이용 기간은 별도로 기록한다.
+    Instant start =
+        approvedAt == null
+            ? invoice.getBillingPeriodStart()
+            : approvedAt.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    Instant paidEnd = BillingPeriods.boundary(start, 1);
     Optional<Timestamp> freeEnd =
         jdbc.sql(
                 """
@@ -117,8 +121,8 @@ public class LaunchPaidPromotionBenefits {
                        c.monthly_amount_won - c.promotion_first_amount_won,
                        c.promotion_free_months,
                        c.monthly_amount_won * c.promotion_free_months,
-                       i.billing_period_start, i.billing_period_end,
-                       ((i.billing_period_start AT TIME ZONE 'Asia/Seoul')
+                       :start, :paidEnd,
+                       ((CAST(:start AS timestamptz) AT TIME ZONE 'Asia/Seoul')
                            + make_interval(months => 1 + c.promotion_free_months))
                            AT TIME ZONE 'Asia/Seoul',
                        :now
@@ -134,16 +138,28 @@ public class LaunchPaidPromotionBenefits {
                 """)
             .param("invoice", invoice.getId())
             .param("office", invoice.getOfficeId())
+            .param("start", Timestamp.from(start))
+            .param("paidEnd", Timestamp.from(paidEnd))
             .param("now", Timestamp.from(now))
             .query(Timestamp.class)
             .optional();
     if (freeEnd.isEmpty()) {
       throw new IllegalStateException("launch paid promotion first payment has no benefit record");
     }
+    if (approvedAt != null) {
+      if (subscription.getStatus()
+          != com.sairo.be.domain.billing.entity.SubscriptionStatus.ACTIVE) {
+        throw new IllegalStateException("inactive subscription at promotion approval");
+      }
+      subscription.activate(start, paidEnd, start);
+    }
     subscription.extendPaidAccessThrough(freeEnd.get().toInstant());
   }
 
-  private boolean awaitsFirstPayment(BillingInvoice invoice) {
+  boolean awaitsFirstPayment(BillingInvoice invoice) {
+    if (!"SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+      return false;
+    }
     return jdbc.sql(
             """
             SELECT EXISTS (
