@@ -67,6 +67,31 @@ class PropertyMigrationLockTest extends AbstractPostgresSchemaTest {
         "office_membership");
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "import_batch,office",
+    "office,import_batch",
+    "import_batch,bulk_job",
+    "office,bulk_job",
+    "bulk_job,bulk_job_item",
+    "bulk_job,office_membership",
+    "import_session,import_batch"
+  })
+  void V171은_일괄_작업이_쓰는_표를_어느_순서로_써도_교착하지_않고_기다렸다가_잠근다(String first, String second)
+      throws Exception {
+    assertWaitsWithoutDeadlock(
+        "V171__add_property_activation.sql",
+        "CREATE TABLE",
+        first,
+        second,
+        "ROW EXCLUSIVE",
+        "ShareRowExclusiveLock",
+        "import_batch",
+        "import_session",
+        "office_membership",
+        "office");
+  }
+
   private void assertWaitsWithoutDeadlock(
       String file,
       String firstChange,

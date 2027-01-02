@@ -110,6 +110,8 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "application_mail_feedback",
           "bulk_job",
           "bulk_job_item",
+          "property_activation",
+          "property_activation_file",
           "consent_notice_delivery",
           "contract_fee_revision",
           "contract_notice_timing",

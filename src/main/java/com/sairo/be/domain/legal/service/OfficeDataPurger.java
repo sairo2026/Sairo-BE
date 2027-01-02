@@ -74,6 +74,7 @@ public class OfficeDataPurger {
               null),
           new Step("customer_property_interest", "office_id = :o", null),
           new Step("bulk_job", "office_id = :o", null),
+          new Step("property_activation", "office_id = :o", null),
           new Step("export_audit_event", "office_id = :o", null),
           new Step("export_job", "office_id = :o", "file_object_key"),
           new Step("export_schedule", "office_id = :o", null),
