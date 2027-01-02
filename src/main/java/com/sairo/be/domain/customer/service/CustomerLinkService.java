@@ -75,7 +75,7 @@ public class CustomerLinkService {
     LocalDate startDate = CustomerInput.requiredDate(body, "startDate");
     Long confirmedBy = CustomerInput.optionalLong(body, "confirmedByMembershipId");
     Property property = requireProperty(principal.officeId(), propertyId);
-    Customer customer = guard.lockFinal(principal.officeId(), customerId);
+    Customer customer = guard.lockFinalToAddRelation(principal.officeId(), customerId);
     guard.requireNotArchived(customer);
     Long confirmer = confirmedBy != null ? confirmedBy : principal.membershipId();
     guard.validateManager(principal.officeId(), confirmer, "confirmedByMembershipId");
@@ -125,7 +125,7 @@ public class CustomerLinkService {
     LocalDate endDate = CustomerInput.optionalDate(body, "endDate");
     String note = CustomerInput.optionalText(body, "note", NOTE_MAX, false);
     requireRange(startDate, endDate);
-    Customer customer = guard.lockFinal(principal.officeId(), customerId);
+    Customer customer = guard.lockFinalToAddRelation(principal.officeId(), customerId);
     guard.requireNotArchived(customer);
     Property property = requireProperty(principal.officeId(), propertyId);
     CustomerPropertyInterest interest =

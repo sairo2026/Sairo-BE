@@ -89,7 +89,7 @@ public class DemandConditionService {
     CustomerInput.requiredEnum(body, "dealType", DealType.class);
     CustomerDemandCondition.Values values = values(body, null);
     List<String> regions = regions(body);
-    Customer customer = guard.lockFinal(principal.officeId(), customerId);
+    Customer customer = guard.lockFinalToAddRelation(principal.officeId(), customerId);
     guard.requireNotArchived(customer);
     requireCategory(principal.officeId(), values.categoryId());
     CustomerDemandCondition saved =

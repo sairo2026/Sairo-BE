@@ -358,6 +358,21 @@ public class CustomerReadRepository {
         .optional();
   }
 
+  public List<Long> latestRelationIds(long customerId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT coalesce(max(id), 0) FROM customer_demand_condition WHERE customer_id = :id
+            UNION ALL
+            SELECT coalesce(max(id), 0) FROM customer_property_interest WHERE customer_id = :id
+            UNION ALL
+            SELECT coalesce(max(id), 0) FROM property_owner_occupant WHERE customer_id = :id
+            """)
+        .param("id", customerId)
+        .query(Long.class)
+        .list();
+  }
+
   public boolean isMerged(long customerId) {
     return Boolean.TRUE.equals(
         jdbcClient

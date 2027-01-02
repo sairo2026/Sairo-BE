@@ -20,6 +20,7 @@ import com.sairo.be.global.port.VisitWorkHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +47,7 @@ public class ManagerChangeService {
   private final VisitCoordinationQueryService queryService;
   private final AdvisoryLock advisoryLock;
   private final VisitWorkHooks workHooks;
+  private final EntityManager entityManager;
   private final Clock clock;
 
   public ManagerChangeService(
@@ -58,6 +60,7 @@ public class ManagerChangeService {
       VisitCoordinationQueryService queryService,
       AdvisoryLock advisoryLock,
       VisitWorkHooks workHooks,
+      EntityManager entityManager,
       Clock clock) {
     this.access = access;
     this.memberDirectory = memberDirectory;
@@ -68,6 +71,7 @@ public class ManagerChangeService {
     this.queryService = queryService;
     this.advisoryLock = advisoryLock;
     this.workHooks = workHooks;
+    this.entityManager = entityManager;
     this.clock = clock;
   }
 
@@ -80,6 +84,7 @@ public class ManagerChangeService {
         coordinationRepository
             .findByIdAndOfficeId(coordinationId, principal.officeId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    entityManager.detach(preview);
     if (principal.role() == StaffRole.DEPUTY) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }

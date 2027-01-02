@@ -7,6 +7,7 @@ import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -42,6 +43,15 @@ public class CustomerGuard {
   public Customer lockFinal(Long officeId, Long customerId) {
     Customer customer = lock(officeId, finalId(officeId, customerId));
     if (finalId(officeId, customerId) != customer.getId()) {
+      throw BusinessException.versionConflict(customer.getVersion());
+    }
+    return customer;
+  }
+
+  public Customer lockFinalToAddRelation(Long officeId, Long customerId) {
+    List<Long> seen = readRepository.latestRelationIds(finalId(officeId, customerId));
+    Customer customer = lockFinal(officeId, customerId);
+    if (!seen.equals(readRepository.latestRelationIds(customer.getId()))) {
       throw BusinessException.versionConflict(customer.getVersion());
     }
     return customer;
