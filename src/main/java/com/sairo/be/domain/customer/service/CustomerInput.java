@@ -4,6 +4,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -30,6 +31,13 @@ public final class CustomerInput {
 
   public static boolean has(JsonNode body, String key) {
     return body.has(key);
+  }
+
+  public static void requireIdempotencyKey(String key) {
+    if (key == null || key.isBlank()) {
+      throw invalid(
+          IdempotentRequests.HEADER, FieldErrorCode.REQUIRED, "같은 저장을 두 번 하지 않도록 멱등 키를 보내야 합니다.");
+    }
   }
 
   public static boolean isNull(JsonNode body, String key) {

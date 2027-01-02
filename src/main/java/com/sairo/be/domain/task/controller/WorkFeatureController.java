@@ -7,6 +7,7 @@ import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.WorkEditPolicy;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -19,10 +20,16 @@ public class WorkFeatureController {
 
   private final WorkFeaturesResponse features;
 
-  public WorkFeatureController(TaskKinds taskKinds, WorkEditPolicy editPolicy) {
+  public WorkFeatureController(
+      TaskKinds taskKinds,
+      WorkEditPolicy editPolicy,
+      @Value("${sairo.quick-record.enabled:false}") boolean quickRecordEnabled,
+      @Value("${sairo.quick-record.unclassified-property-enabled:false}")
+          boolean unclassifiedPropertyEnabled,
+      @Value("${sairo.customer.inquiry-enabled:false}") boolean inquiryEnabled) {
     this.features =
         new WorkFeaturesResponse(
-            false,
+            quickRecordEnabled,
             true,
             true,
             true,
@@ -30,9 +37,9 @@ public class WorkFeatureController {
             true,
             false,
             false,
+            inquiryEnabled,
             false,
-            false,
-            false,
+            quickRecordEnabled && unclassifiedPropertyEnabled,
             true,
             true,
             true,

@@ -33,6 +33,7 @@ import java.time.LocalDate;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -84,6 +85,7 @@ public class CustomerCommandService {
   private final WorkAssignmentEvents assignmentEvents;
   private final WorkEditService edits;
   private final Clock clock;
+  private final boolean leadingZeroChecked;
 
   public CustomerCommandService(
       CustomerRepository customerRepository,
@@ -97,7 +99,8 @@ public class CustomerCommandService {
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
       WorkEditService edits,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.quick-record.enabled:false}") boolean leadingZeroChecked) {
     this.customerRepository = customerRepository;
     this.readRepository = readRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
@@ -110,6 +113,7 @@ public class CustomerCommandService {
     this.assignmentEvents = assignmentEvents;
     this.edits = edits;
     this.clock = clock;
+    this.leadingZeroChecked = leadingZeroChecked;
   }
 
   @Transactional
@@ -374,23 +378,32 @@ public class CustomerCommandService {
     return basis;
   }
 
-  private static String phone(JsonNode body, String key) {
+  private String phone(JsonNode body, String key) {
     String value = phoneText(body, key);
     requireContactFormat(key, value);
     return value;
   }
 
-  private static String phoneText(JsonNode body, String key) {
-    String value = CustomerInput.optionalText(body, key, PHONE_MAX, true);
+  private String phoneText(JsonNode body, String key) {
+    boolean missingZero =
+        leadingZeroChecked
+            && !CustomerInput.isNull(body, key)
+            && body.get(key).isString()
+            && PhoneNumbers.isMobileWithoutLeadingZero(body.get(key).asString());
+    String value = CustomerInput.optionalText(body, key, PHONE_MAX, !missingZero);
     if (value == null) {
       return null;
     }
     return PhoneNumbers.normalize(value).orElse(value);
   }
 
-  private static void requireContactFormat(String field, String value) {
+  private void requireContactFormat(String field, String value) {
     if (value != null && !PhoneNumbers.isContactNumber(value)) {
       throw CustomerInput.invalid(field, FieldErrorCode.INVALID_FORMAT, "연락처 형식이 올바르지 않습니다.");
+    }
+    if (leadingZeroChecked && PhoneNumbers.isMobileWithoutLeadingZero(value)) {
+      throw CustomerInput.invalid(
+          field, FieldErrorCode.INVALID_FORMAT, "휴대전화 번호 앞의 0이 빠진 것 같습니다. 번호를 확인해 주세요.");
     }
   }
 

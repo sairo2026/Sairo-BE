@@ -1,6 +1,7 @@
 package com.sairo.be.domain.task.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.FieldErrorCode;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -28,6 +29,25 @@ final class WorkInput {
           "targetType", FieldErrorCode.NOT_ALLOWED, "CUSTOMER, PROPERTY, TASK 중 하나여야 합니다.");
     }
     return value;
+  }
+
+  static Long idCursor(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    try {
+      long id = Long.parseLong(raw);
+      if (id > 0) {
+        return id;
+      }
+    } catch (NumberFormatException e) {
+      throw invalidCursor();
+    }
+    throw invalidCursor();
+  }
+
+  private static BusinessException invalidCursor() {
+    return CustomerInput.invalid("cursor", FieldErrorCode.INVALID_FORMAT, "이동 위치가 올바르지 않습니다.");
   }
 
   static List<Ref> items(JsonNode body, boolean withVersion) {

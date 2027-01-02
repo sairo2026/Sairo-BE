@@ -20,6 +20,7 @@ public class PropertyArchiveRepository {
           "customer_property_interest", "property_id",
           "visit_candidate_property", "property_id",
           "contract", "property_id",
+          "customer_inquiry", "property_id",
           "property_access_approval", "property_id",
           "visit_property_apply_grant", "property_id",
           "visit_request", "property_id",

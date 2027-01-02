@@ -10,6 +10,7 @@ import com.sairo.be.domain.customer.entity.CustomerConsultationRevision;
 import com.sairo.be.domain.customer.entity.CustomerMergeLog;
 import com.sairo.be.domain.customer.repository.CustomerConsultationRepository;
 import com.sairo.be.domain.customer.repository.CustomerConsultationRevisionRepository;
+import com.sairo.be.domain.customer.repository.CustomerInquiryRepository;
 import com.sairo.be.domain.customer.repository.CustomerMergeLogRepository;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerRepository;
@@ -21,6 +22,7 @@ import com.sairo.be.global.support.TimeRules;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +51,8 @@ public class CustomerMergeService {
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
   private final GuestEmailSendLock sendLock;
+  private final CustomerInquiryRepository inquiryRepository;
+  private final boolean quickRecordEnabled;
 
   public CustomerMergeService(
       CustomerRepository customerRepository,
@@ -57,7 +61,9 @@ public class CustomerMergeService {
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
       CustomerGuard guard,
-      GuestEmailSendLock sendLock) {
+      GuestEmailSendLock sendLock,
+      CustomerInquiryRepository inquiryRepository,
+      @Value("${sairo.quick-record.enabled:false}") boolean quickRecordEnabled) {
     this.customerRepository = customerRepository;
     this.mergeLogRepository = mergeLogRepository;
     this.consultationRepository = consultationRepository;
@@ -65,6 +71,8 @@ public class CustomerMergeService {
     this.readRepository = readRepository;
     this.guard = guard;
     this.sendLock = sendLock;
+    this.inquiryRepository = inquiryRepository;
+    this.quickRecordEnabled = quickRecordEnabled;
   }
 
   @Transactional
@@ -120,6 +128,10 @@ public class CustomerMergeService {
     CustomerMergeLog log =
         mergeLogRepository.saveAndFlush(
             CustomerMergeLog.record(primaryId, mergedId, principal.membershipId(), note));
+    if (quickRecordEnabled) {
+      inquiryRepository.followMergedQuickRecord(
+          principal.officeId(), primaryId, mergedId, principal.membershipId(), log.getExecutedAt());
+    }
     return new CustomerMergeResponse(
         primaryId,
         mergedId,

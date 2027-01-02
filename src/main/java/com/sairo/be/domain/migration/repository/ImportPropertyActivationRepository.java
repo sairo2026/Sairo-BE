@@ -85,6 +85,9 @@ public class ImportPropertyActivationRepository {
                             WHERE m.office_id = p.office_id AND m.id = p.managing_membership_id
                               AND m.status = 'APPROVED' AND m.role IN ('OWNER','AGENT')
                               AND u.account_status = 'ACTIVE') THEN 'MANAGER_UNAVAILABLE'
+                        WHEN EXISTS (SELECT FROM property_category c WHERE c.id = p.category_id
+                            AND c.office_id IS NULL AND c.code = 'UNCLASSIFIED')
+                          THEN 'CATEGORY_REQUIRED'
                         ELSE 'READY' END,
                    p.registration_stage = 'ACTIVE'
                      AND coalesce(CAST(l.saved_values->'activation'->>'version' AS bigint) = p.version,

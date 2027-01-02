@@ -1996,6 +1996,7 @@ public class CustomerReadRepository {
             "customer_property_interest",
             "customer_demand_condition",
             "customer_consultation",
+            "customer_inquiry",
             "visit_coordination",
             "contract_party",
             "task");

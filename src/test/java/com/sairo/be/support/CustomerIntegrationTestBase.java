@@ -3,6 +3,8 @@ package com.sairo.be.support;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import jakarta.servlet.http.Cookie;
+import java.util.UUID;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 public abstract class CustomerIntegrationTestBase extends PropertyIntegrationTestBase {
 
@@ -28,6 +30,27 @@ public abstract class CustomerIntegrationTestBase extends PropertyIntegrationTes
                 .andReturn())
         .get("customerId")
         .longValue();
+  }
+
+  protected static MockHttpServletRequestBuilder onceAs(String url, String body, Cookie cookie) {
+    return jsonPostAs(url, body, cookie).header("Idempotency-Key", UUID.randomUUID().toString());
+  }
+
+  protected void mergeCustomers(Cookie cookie, long primary, long merged) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/customers/merge",
+                    "{\"primaryCustomerId\":"
+                        + primary
+                        + ",\"mergedCustomerId\":"
+                        + merged
+                        + ",\"conflictResolutionNote\":\"같은 사람\",\"mergedCustomerVersion\":"
+                        + customerVersion(merged)
+                        + "}",
+                    cookie)
+                .header("If-Match", String.valueOf(customerVersion(primary))))
+        .andExpect(status().isOk());
   }
 
   protected long customerVersion(long customerId) {

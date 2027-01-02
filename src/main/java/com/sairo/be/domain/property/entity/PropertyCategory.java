@@ -19,6 +19,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class PropertyCategory {
 
+  public static final String UNCLASSIFIED_CODE = "UNCLASSIFIED";
   private static final String CUSTOM_CODE_PREFIX = "CUSTOM_";
 
   @Id
@@ -64,6 +65,10 @@ public class PropertyCategory {
 
   public boolean isVisibleTo(Long officeId) {
     return system || this.officeId.equals(officeId);
+  }
+
+  public boolean isUnclassified() {
+    return system && UNCLASSIFIED_CODE.equals(code);
   }
 
   @PrePersist

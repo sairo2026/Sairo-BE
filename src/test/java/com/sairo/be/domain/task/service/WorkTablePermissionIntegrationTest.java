@@ -8,6 +8,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoles;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
@@ -51,11 +52,50 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
               roles.allowEverythingExceptWork(RuntimeRoles.MEMBER);
               roles.act(RuntimeRoles.MEMBER);
               try {
+                quickRecords(cookie, customer);
                 personalRecords(cookie, customer);
+                inquiries(cookie, customer);
               } catch (Exception e) {
                 throw new IllegalStateException(e);
               }
             });
+  }
+
+  private void quickRecords(Cookie cookie, long customer) throws Exception {
+    String defaults =
+        "{\"dataSource\":\"전화 문의\",\"processingBasis\":\"CONTRACT_PERFORMANCE\","
+            + "\"dataPurpose\":\"매물 상담\",\"retentionMonths\":12}";
+    done(jsonPutAs("/api/quick-records/customer-defaults", defaults, cookie, null));
+    done(jsonPutAs("/api/quick-records/customer-defaults", defaults, cookie, 1));
+    for (String name : List.of("빠른 고객", "한 번 더 빠른 고객")) {
+      long quick =
+          done(onceAs("/api/quick-records/customers", "{\"name\":\"" + name + "\"}", cookie))
+              .get("customerId")
+              .longValue();
+      mergeCustomers(cookie, customer, quick);
+    }
+    JsonNode records = done(authedGet("/api/quick-records", cookie)).get("items");
+    assertThat(records).hasSize(1);
+    assertThat(records.get(0).get("targetId").longValue()).isEqualTo(customer);
+    done(
+        jsonPostAs(
+            "/api/quick-records/" + records.get(0).get("quickRecordId").longValue() + "/complete",
+            "",
+            cookie));
+  }
+
+  private void inquiries(Cookie cookie, long customer) throws Exception {
+    String url = "/api/customers/" + customer;
+    long inquiry =
+        done(onceAs(url + "/inquiries", "{\"role\":\"OWNER\"}", cookie))
+            .get("inquiryId")
+            .longValue();
+    done(jsonPatchAs(url + "/inquiries/" + inquiry, "{\"status\":\"CONTACTED\"}", cookie, 1));
+    assertThat(done(authedGet(url + "/inquiries/" + inquiry + "/history", cookie)).get("items"))
+        .hasSize(1);
+    String hours = "{\"windows\":[{\"day\":\"MON\",\"from\":\"10:00\",\"to\":\"12:00\"}]}";
+    done(jsonPutAs(url + "/contact-hours", hours, cookie, null));
+    done(jsonPutAs(url + "/contact-hours", hours, cookie, 1));
   }
 
   private void personalRecords(Cookie cookie, long customer) throws Exception {
