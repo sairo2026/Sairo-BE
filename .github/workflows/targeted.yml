@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           trap 'cat build/perf-results-part-upload/summary.md || true' EXIT
-          bash deploy/scripts/run-ci-gradle.sh perfTest --tests "*${{ matrix.test }}" --no-daemon
+          bash deploy/scripts/run-ci-gradle.sh perfTest --tests "*.${{ matrix.test }}" --no-daemon
 
   targeted:
     runs-on: ubuntu-24.04
