@@ -19,6 +19,7 @@ import java.time.Clock;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
@@ -50,7 +51,7 @@ class WorkDelegationReturnJobTest {
                     .getPropertySources()
                     .addFirst(new SystemEnvironmentPropertySource("server", environment)))
         .withBean(Clock.class, Clock::systemUTC)
-        .withBean(JdbcTemplate.class, () -> mock(JdbcTemplate.class))
+        .withBean(JdbcTemplate.class, () -> new JdbcTemplate(mock(DataSource.class)))
         .withBean(HandoverRepository.class, () -> repository)
         .withBean(WorkDelegationReturns.class, () -> returns)
         .withUserConfiguration(
