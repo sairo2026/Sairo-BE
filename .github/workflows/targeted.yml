@@ -50,6 +50,7 @@ jobs:
 
       - name: Run formatting checks and selected tests
         env:
+          SAIRO_TASK_STORED_VIEWS_ENABLED: 'true'
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
             com.sairo.be.schema.*
