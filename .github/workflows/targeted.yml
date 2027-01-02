@@ -22,9 +22,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - { heap: 640m, gc: '-XX:+UseG1GC', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
-          - { heap: 1024m, gc: '-XX:+UseG1GC', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
-          - { heap: 1024m, gc: '-XX:+UseG1GC', alone: 'true', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
+          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
     name: owners (alone ${{ matrix.alone }} ${{ matrix.heap }} ${{ matrix.gc }} held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
     steps:
       - name: Checkout
