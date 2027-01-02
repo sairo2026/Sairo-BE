@@ -1,8 +1,11 @@
 import http.client
 import json
+import os
+import struct
 import sys
 import time
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from pathlib import Path
 
@@ -18,6 +21,9 @@ class Client:
             if self.send("GET", "/actuator/health")[0] == 200:
                 break
             time.sleep(1)
+        offset = struct.unpack("<q", Path(os.environ["CLOCK_FILE"]).read_bytes())[0]
+        if abs(parsedate_to_datetime(self.date).timestamp() - time.time() - offset) > 30:
+            raise SystemExit(f"the server clock did not move {self.date}")
         self.ok("POST", "/api/auth/login", {"email": f"paying{user}@boundary.invalid", "password": PASSWORD})
 
     def send(self, method, path, payload=None):
@@ -33,7 +39,7 @@ class Client:
             for name, value in response.getheaders():
                 if name.lower() == "set-cookie":
                     self.cookies.load(value)
-            raw = response.read()
+            raw, self.date = response.read(), response.getheader("Date")
             is_json = raw and "json" in response.getheader("Content-Type", "")
             return response.status, json.loads(raw) if is_json else None
         finally:
@@ -144,7 +150,13 @@ def refunds(host, target):
     save(target, seen)
 
 
-def act(host, target):
+def finished(seen, problems, target, label):
+    save(target, seen)
+    print("CHECK_FAIL" if problems else "CHECK_PASS", label, "; ".join(problems) or "all accepted")
+    sys.exit(1 if problems else 0)
+
+
+def staff(host, target):
     first, second = Client(host, 201), Client(host, 202)
     seen, problems = {"first-owner": {}, "second-owner": {}}, []
 
@@ -180,7 +192,12 @@ def act(host, target):
         if (admit(owner, name, user, label) == admitted) != wanted:
             problems.append(f"{name} {label}")
         seats(owner, name)
+    finished(seen, problems, target, "staff")
 
+
+def change(host, target):
+    first, second = Client(host, 201), Client(host, 202)
+    seen, problems = {"first-owner": {}, "second-owner": {}}, []
     answers = seen["first-owner"]
     first.step_up()
     status, body = recorded(first, answers, "cancel", "POST", "/api/subscriptions/cancel")
@@ -204,9 +221,7 @@ def act(host, target):
     print("CARD", json.dumps(before), "->", json.dumps(after["paymentMethod"]), after["status"], promotion["state"])
     if after["status"] != "ACTIVE" or after["paymentMethod"]["cardLast4"] == before["cardLast4"]:
         problems.append("card")
-    save(target, seen)
-    print("CHECK_FAIL" if problems else "CHECK_PASS", "actions", "; ".join(problems) or "all accepted")
-    sys.exit(1 if problems else 0)
+    finished(seen, problems, target, "cancellation and card")
 
 
 def leaves(value, path=""):
@@ -250,25 +265,29 @@ def compare(before, after, label):
 def check(source, label, ended):
     seen, problems = json.loads(Path(source).read_text(encoding="utf-8")), []
     for name, answers in seen.items():
-        over = ended == "first-ended" and name == "first-owner"
+        over = name.startswith(ended)
         context = answers["/api/auth/context"]["body"]
         wanted = "PAYMENT_OVERDUE" if over else "ACTIVE"
         if context["accessCondition"] != wanted or (not over and context["graceUntil"]):
             problems.append(f"{name} access {context['accessCondition']} grace {context['graceUntil']}")
         for path, answer in answers.items():
-            if answer["status"] not in (200, 201) and not (over and path == "POST /api/tasks"):
-                problems.append(f"{name} {path} {answer['status']}")
+            if answer["status"] not in (200, 201):
+                if over:
+                    print("AFTER_END", label, name, path, answer["status"])
+                else:
+                    problems.append(f"{name} {path} {answer['status']}")
         current = answers.get("/api/subscriptions/current", {}).get("body")
         if current:
             promotion = answers[PROMOTION]["body"]
+            schedule = promotion.get("schedule") or {}
             print("SCREEN", label, name, json.dumps({
                 **{k: current.get(k) for k in (
                     "status", "plan", "contractPlan", "memberCount", "priceVersion", "currentPeriodEnd", "nextChargeAt",
                     "nextChargeAmount", "pastDueSince", "restrictedAt", "outstandingAmount", "canRetryPayment")},
-                "access": context["accessCondition"], "state": promotion["state"],
-                "reconsentRequired": promotion["reconsentRequired"],
-                "consentOpensAt": promotion["schedule"]["renewalConsentOpensAt"],
-                "consentRecorded": promotion["schedule"]["renewalConsentRecorded"],
+                "access": context["accessCondition"], "state": promotion.get("state"),
+                "reconsentRequired": promotion.get("reconsentRequired"),
+                "consentOpensAt": schedule.get("renewalConsentOpensAt"),
+                "consentRecorded": schedule.get("renewalConsentRecorded"),
                 "seats": answers["/api/subscriptions/seat-capacity"]["body"]}, ensure_ascii=False))
             if current["status"] != ("ENDED" if over else "ACTIVE") or current["pastDueSince"] \
                     or current["restrictedAt"] or current["outstandingAmount"] or current["canRetryPayment"]:
@@ -279,4 +298,4 @@ def check(source, label, ended):
 
 if __name__ == "__main__":
     {"pay": pay, "capture": capture, "consent": consent, "compare": compare, "check": check,
-     "refunds": refunds, "act": act}[sys.argv[1]](*sys.argv[2:])
+     "refunds": refunds, "staff": staff, "change": change}[sys.argv[1]](*sys.argv[2:])

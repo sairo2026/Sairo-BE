@@ -4,20 +4,17 @@ on:
     branches: ["check-0103/paying-offices"]
 permissions:
   contents: read
+  actions: read
 env:
   IMAGES: "53212062046"
+  GH_TOKEN: ${{ github.token }}
+defaults:
+  run:
+    shell: bash
 jobs:
-  rehearsal:
+  base:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        part: [stopped, rest, calendar]
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,20 +24,156 @@ jobs:
           ref: 874be453fed22beaffab32256d6230c9073591a6
           path: candidate
           persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for tag in prod first next; do
+      - run: |
+          for tag in prod first; do
             gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
             docker load -i "images/image-$tag.tar.gz"
           done
-          rm -rf images
           python3 -m pip install --quiet --break-system-packages "psycopg[binary]==3.2.13"
-      - run: bash .github/paying-offices/${{ matrix.part }}.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
+          bash .github/paying-offices/base.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: state
+          path: ${{ runner.temp }}/rehearsal/state.tar.gz
+          retention-days: 3
+          compression-level: 0
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.part }}
+          name: base
           path: ${{ runner.temp }}/rehearsal/out
           retention-days: 14
+  watch:
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [watch]
+        version: [prod, first, next]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 874be453fed22beaffab32256d6230c9073591a6
+          path: candidate
+          persist-credentials: false
+      - run: |
+          gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-${{ matrix.version }}" -D images
+          docker load -i "images/image-${{ matrix.version }}.tar.gz"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n state -D state
+          STATE="$PWD/state/state.tar.gz" bash .github/paying-offices/part.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal" \
+            "${{ matrix.part }}" "${{ matrix.version }}"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.part }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/rehearsal/out
+          retention-days: 14
+  watch-compare:
+    needs: watch
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          for version in prod first next; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "watch-$version" -D "results/$version"
+          done
+          bash .github/paying-offices/compare.sh results
+  money:
+    needs: [base, watch-compare]
+    if: ${{ !cancelled() && needs.base.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [money]
+        version: [prod, first, next]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 874be453fed22beaffab32256d6230c9073591a6
+          path: candidate
+          persist-credentials: false
+      - run: |
+          gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-${{ matrix.version }}" -D images
+          docker load -i "images/image-${{ matrix.version }}.tar.gz"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n state -D state
+          STATE="$PWD/state/state.tar.gz" bash .github/paying-offices/part.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal" \
+            "${{ matrix.part }}" "${{ matrix.version }}"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.part }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/rehearsal/out
+          retention-days: 14
+  money-compare:
+    needs: money
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          for version in prod first next; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "money-$version" -D "results/$version"
+          done
+          bash .github/paying-offices/compare.sh results
+  calendar:
+    needs: [base, money-compare]
+    if: ${{ !cancelled() && needs.base.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [calendar]
+        version: [prod, first, next]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 874be453fed22beaffab32256d6230c9073591a6
+          path: candidate
+          persist-credentials: false
+      - run: |
+          gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-${{ matrix.version }}" -D images
+          docker load -i "images/image-${{ matrix.version }}.tar.gz"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n state -D state
+          STATE="$PWD/state/state.tar.gz" bash .github/paying-offices/part.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal" \
+            "${{ matrix.part }}" "${{ matrix.version }}"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.part }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/rehearsal/out
+          retention-days: 14
+  calendar-compare:
+    needs: calendar
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          for version in prod first next; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "calendar-$version" -D "results/$version"
+          done
+          bash .github/paying-offices/compare.sh results

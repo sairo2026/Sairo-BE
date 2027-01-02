@@ -1,17 +1,19 @@
 import json
+import struct
 import sys
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, unquote, urlparse
 
-orders, replies, lock = {}, {}, Lock()
-log = open(sys.argv[1], "a", buffering=1)
-issued = 0
+folder, replies, lock = Path(sys.argv[1]), {}, Lock()
+orders = json.loads((folder / "orders.json").read_text() or "{}")
+log = open(folder / "calls", "a", buffering=1)
 
 
 def now():
-    offset = float(open("/clock/offset").read().strip() or 0)
+    offset = struct.unpack("<q", Path("/clock/offset.bin").read_bytes())[0]
     return (datetime.now(timezone(timedelta(hours=9))) + timedelta(seconds=offset)).isoformat(timespec="seconds")
 
 
@@ -34,16 +36,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        global issued
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         path = urlparse(self.path).path
         with lock:
             if path == "/v1/billing/authorizations/issue":
-                issued += 1
                 note("issue", body["customerKey"])
                 return self.reply(200, {
                     "mId": "synthetic-merchant", "customerKey": body["customerKey"],
-                    "billingKey": f"synthetic-billing-key-{issued}", "method": "카드",
+                    "billingKey": "synthetic-billing-key-" + body["authKey"], "method": "카드",
                     "card": {"issuerCode": "61", "number": f"12345678****{body['authKey'][-1]}23*"}})
             if path.endswith("/cancel"):
                 note("cancel", path)
@@ -59,6 +59,7 @@ class Handler(BaseHTTPRequestHandler):
                     "paymentKey": "fixture-" + body["orderId"], "status": "DONE", "totalAmount": body["amount"],
                     "balanceAmount": body["amount"], "approvedAt": now(),
                     "receipt": {"url": "https://receipt.invalid/" + body["orderId"]}}
+                (folder / "orders.json").write_text(json.dumps(orders))
             return self.reply(200, replies[key])
 
     def do_DELETE(self):
