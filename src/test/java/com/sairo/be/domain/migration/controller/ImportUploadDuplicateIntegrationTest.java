@@ -111,7 +111,6 @@ class ImportUploadDuplicateIntegrationTest extends ImportIntegrationTestBase {
 
     assertExisting(start(cookie, room, ""), first, "SPLITTING");
     assertExisting(start(cookie, room, ",\"confirmDuplicate\":false"), first, "SPLITTING");
-    assertExisting(start(cookie, room, ",\"sheetName\":\"다른 시트\""), first, "SPLITTING");
     set(first, "COMPLETED", null, 1);
     assertExisting(start(cookie, room, ""), first, "COMPLETED");
     assertThat(count("import_upload")).isEqualTo(1);
@@ -124,21 +123,18 @@ class ImportUploadDuplicateIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 시트를_고르지_않은_올리기와_고른_올리기를_확인_없이_함께_받지_않는다() throws Exception {
+  void 접수할_때는_시트를_고르지_못한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long room = session(cookie);
-    long first = started(cookie, room, "");
 
-    assertExisting(start(cookie, room, ",\"sheetName\":\"고객\""), first, "UPLOADING");
+    for (String confirm : List.of("", ",\"confirmDuplicate\":true")) {
+      assertError(start(cookie, room, ",\"sheetName\":\"고객\"" + confirm), ErrorCode.INVALID_REQUEST)
+          .andExpect(jsonPath("$.fieldErrors[0].field").value("sheetName"))
+          .andExpect(jsonPath("$.fieldErrors[0].code").value("NOT_ALLOWED"));
+    }
+    assertThat(count("import_upload")).isZero();
+    long first = started(cookie, room, ",\"sheetName\":null");
     assertThat(started(cookie, room, "")).isEqualTo(first);
-    assertThat(started(cookie, room, ",\"sheetName\":\"고객\",\"confirmDuplicate\":true"))
-        .isNotEqualTo(first);
-
-    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long otherRoom = session(other);
-    long named = started(other, otherRoom, ",\"sheetName\":\"고객\"");
-    assertExisting(start(other, otherRoom, ""), named, "UPLOADING");
-    assertThat(count("import_upload")).isEqualTo(3);
   }
 
   @Test

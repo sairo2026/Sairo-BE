@@ -36,6 +36,14 @@ public final class SpreadsheetTempFiles {
     }
   }
 
+  public static void delete(Path file) {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException | RuntimeException exception) {
+      warn(exception);
+    }
+  }
+
   static int deleteLeftovers(Path directory, LongPredicate running) {
     int deleted = 0;
     try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, PREFIX + "*")) {

@@ -55,6 +55,19 @@ class SpreadsheetTempFilesTest {
   }
 
   @Test
+  void 쓰고_난_파일을_지우지_못해도_하던_일을_막지_않는다() throws Exception {
+    Path stuck = Files.createDirectory(directory.resolve("sairo-import-1-1.part"));
+    Files.writeString(stuck.resolve("x"), "x");
+    Path used = Files.writeString(directory.resolve("sairo-import-1-2.part"), "x");
+
+    SpreadsheetTempFiles.delete(stuck);
+    SpreadsheetTempFiles.delete(used);
+
+    assertThat(stuck).exists();
+    assertThat(used).doesNotExist();
+  }
+
+  @Test
   void 새_파일_이름에는_지금_프로세스_번호가_들어간다() throws Exception {
     Path file = SpreadsheetTempFiles.create(".part");
     try {
