@@ -434,16 +434,19 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
         "ALTER TABLE public.import_upload DROP CONSTRAINT import_upload_kind_check,"
             + " ADD CONSTRAINT import_upload_kind_check CHECK (kind IN ('IMPORT',"
             + " 'CONTRACT_DOCUMENT', 'REGISTRATION_EVIDENCE', 'PROPERTY_PHOTO'))";
-    String withoutFunctions = "; DROP FUNCTION " + start + "; DROP FUNCTION " + add;
+    String notRecorded = "; DELETE FROM public.flyway_schema_history WHERE version = '180'";
     for (int version : List.of(142, 145, 166)) {
       assertThat(verifiedAfter(version, "SELECT 1")).as("V180 뒤 V" + version).isTrue();
-      assertThat(verifiedAfter(version, withoutAttachments + withoutFunctions))
+      assertThat(verifiedAfter(version, withoutAttachments + notRecorded))
           .as("V180 전 V" + version)
           .isTrue();
     }
     for (int version : List.of(145, 166)) {
       assertThat(verifiedAfter(version, withoutAttachments))
-          .as("V180 뒤에 종류만 되돌아간 V" + version)
+          .as("V180이 기록됐지만 종류는 옛것인 V" + version)
+          .isFalse();
+      assertThat(verifiedAfter(version, notRecorded.substring(2)))
+          .as("V180 기록 없이 종류만 늘어난 V" + version)
           .isFalse();
     }
   }

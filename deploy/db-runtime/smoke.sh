@@ -986,6 +986,14 @@ same_when_repeated() {
 run_step() {
     migrator < "$workdir/$1"
 }
+expect_verified_before_later() {
+    {
+        echo 'BEGIN;'
+        echo "DELETE FROM public.flyway_schema_history WHERE version ~ '^[0-9]+\$' AND version::int > $1;"
+        cat "$workdir/verify-v$1.sql"
+        echo 'ROLLBACK;'
+    } | expect_sql t migrator
+}
 "${compose[@]}" stop -t 60 member operator
 if [[ -n "$added_versions" ]]; then
     migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
@@ -1939,7 +1947,7 @@ for version in $(tr ' ' '\n' <<<"$added_versions" | sort -rn); do
     fi
 done
 if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
-    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_verified_before_later 145
 fi
 for version in $(tr ' ' '\n' <<<"$import_tail" | sort -rn); do
     if [[ "$version" != 143 ]]; then
@@ -2236,7 +2244,7 @@ for version in $import_tail; do
             migrator < "$workdir/apply-v$version.sql"
             ;;
     esac
-    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    expect_verified_before_later "$version"
     echo "ROLLBACK_PASS V$version guarded isolated reversal and deferred reapplication"
 done
 if [[ "$import_tail" == *145 ]]; then
@@ -2269,7 +2277,7 @@ for version in $added_versions; do
         fi
     done
     run_added_steps "$version"
-    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    expect_verified_before_later "$version"
     echo "ROLLBACK_PASS V$version isolated reversal and reapplication"
 done
 if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
