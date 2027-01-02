@@ -1,0 +1,203 @@
+package com.sairo.be.domain.home.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.DeployedRoles;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoleDataSource;
+import com.sairo.be.support.TaskViewCheck;
+import com.sairo.be.support.fixture.TestData;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
+class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
+
+  private static final int MIGRATION = 175;
+  private static final List<String> TABLES = List.of("task_view_count", "task_view_delta");
+  private static final List<String> FUNCTIONS =
+      List.of(
+          "sairo_task_view_kind(bigint, bigint, bigint, text)",
+          "sairo_task_view_assign()",
+          "sairo_task_view_sync(bigint[])",
+          "sairo_task_view_backfill(bigint, integer)",
+          "sairo_task_view_source_changed()",
+          "sairo_task_view_compact(boolean)",
+          "sairo_task_view_counted()");
+
+  @Autowired private PostgreSQLContainer postgres;
+  @Autowired private DataSource dataSource;
+  private DeployedRoles roles;
+
+  @BeforeEach
+  void applyRoles() throws Exception {
+    roles = new DeployedRoles(postgres);
+    roles.apply();
+  }
+
+  @AfterEach
+  void removeRoles() throws Exception {
+    roles.remove();
+  }
+
+  private static String deployed(String name) throws Exception {
+    return Files.readString(Path.of("deploy/db-runtime", name)).replace("\r\n", "\n");
+  }
+
+  @Test
+  void 검증_SQL은_열과_제약과_색인과_방아쇠와_함수와_권한이_하나라도_다르면_거절한다() throws Exception {
+    List<String> changes = new ArrayList<>();
+    for (String table : TABLES) {
+      for (String change :
+          DeployedRoles.privilegeDrift("public." + table, List.of("SELECT"), List.of())) {
+        if (!change.contains("(id)") && !change.contains("GRANT OPTION")) {
+          changes.add(change);
+        }
+      }
+      changes.add("ALTER TABLE public." + table + " ADD COLUMN extra integer");
+      changes.add("ALTER TABLE public." + table + " ALTER status DROP NOT NULL");
+    }
+    changes.removeIf(change -> change.contains("task_view_count ALTER status DROP"));
+    changes.add("ALTER TABLE public.task_view_count DROP CONSTRAINT task_view_count_pkey");
+    changes.add("ALTER TABLE public.task ALTER view_kind SET DEFAULT 'PERSONAL'");
+    changes.add("ALTER TABLE public.task ALTER view_kind TYPE varchar(20)");
+    changes.add("ALTER TABLE public.task DROP CONSTRAINT task_view_kind_check");
+    changes.add("DROP INDEX public.ix_task_office_view_due");
+    changes.add("DROP INDEX public.ix_task_view_pending");
+    for (String function : FUNCTIONS) {
+      changes.add("GRANT EXECUTE ON FUNCTION public." + function + " TO " + DeployedRoles.MEMBER);
+      changes.add("GRANT EXECUTE ON FUNCTION public." + function + " TO PUBLIC");
+      changes.add("ALTER FUNCTION public." + function + " RESET search_path");
+      if (!function.startsWith("sairo_task_view_kind")) {
+        changes.add("ALTER FUNCTION public." + function + " SECURITY INVOKER");
+      }
+    }
+    for (String trigger :
+        List.of(
+            "task_view_assign ON public.task",
+            "task_view_updated ON public.task",
+            "task_view_cleared ON public.task",
+            "work_share_task_view_deleted ON public.work_share",
+            "work_assignment_event_task_view_inserted ON public.work_assignment_event")) {
+      changes.add("DROP TRIGGER " + trigger);
+    }
+    changes.add("ALTER TABLE public.task DISABLE TRIGGER task_view_inserted");
+    roles.assertVerifyRejects(MIGRATION, changes);
+  }
+
+  @Test
+  void 검증_SQL은_채우지_않은_업무나_어긋난_건수를_거절하고_되돌리기는_끝까지_실행된다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    task(owner);
+    assertThat(roles.verified(MIGRATION)).isTrue();
+    assertThat(roles.verifiedAfter(MIGRATION, "UPDATE public.task SET view_kind = NULL")).isFalse();
+    assertThat(roles.verifiedAfter(MIGRATION, "UPDATE public.task_view_delta SET task_delta = 2"))
+        .isFalse();
+    roles.rehearseRollback(MIGRATION);
+    assertThat(roles.verified(MIGRATION)).isTrue();
+  }
+
+  @Test
+  void 배포_SQL은_없는_색인을_다시_만들고_빈_구분을_모두_채운다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    for (int i = 0; i < 1_203; i++) {
+      task(owner);
+    }
+    roles.admin("UPDATE public.task SET view_kind = NULL");
+    roles.admin("DROP INDEX public.ix_task_office_view_due, public.ix_task_view_pending");
+    assertThat(roles.verified(MIGRATION)).isFalse();
+
+    List<String> builds =
+        deployed("build-v175.sql")
+            .lines()
+            .filter(line -> line.startsWith("CREATE INDEX CONCURRENTLY"))
+            .toList();
+    assertThat(builds).hasSize(2);
+    for (String build : builds) {
+      roles.admin(build);
+    }
+    String backfill = deployed("backfill-v175.sql");
+    int end = backfill.indexOf("\n$$;\n") + "\n$$;\n".length();
+    roles.admin(backfill.substring(0, end));
+    for (String statement : backfill.substring(end).split(";\\s*")) {
+      if (!statement.isBlank()) {
+        roles.admin(statement);
+      }
+    }
+    assertThat(roles.verified(MIGRATION)).isTrue();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT sum(task_count)::bigint FROM task_view_count", Long.class))
+        .isEqualTo(1_203);
+  }
+
+  private long task(TestData.Staff staff) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date) VALUES (?, '업무', ?,"
+            + " current_date) RETURNING id",
+        Long.class,
+        staff.office().getId(),
+        staff.membership().getId());
+  }
+
+  @Test
+  void 두_서버의_권한으로_업무와_공유와_배정을_바꿔도_구분과_건수가_맞는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long ownerId = owner.membership().getId();
+    long agentId = agent.membership().getId();
+    for (String role : List.of(DeployedRoles.MEMBER, DeployedRoles.OPERATOR)) {
+      long shared = task(owner);
+      long removed = task(owner);
+      RuntimeRoleDataSource.as(
+          dataSource,
+          role,
+          () -> {
+            assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+                .isEqualTo(role);
+            if (role.equals(DeployedRoles.MEMBER)) {
+              jdbcTemplate.update(
+                  "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+                      + " shared_by_membership_id, created_at) VALUES (?, 'TASK', ?, ?, ?, now())",
+                  office,
+                  shared,
+                  agentId,
+                  ownerId);
+              jdbcTemplate.update(
+                  "UPDATE task SET assignee_membership_id = ? WHERE id = ?", agentId, removed);
+              jdbcTemplate.update(
+                  "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+                      + " to_membership_id, actor_membership_id, created_at) VALUES (?, 'TASK', ?,"
+                      + " 'ASSIGN', ?, ?, now())",
+                  office,
+                  removed,
+                  agentId,
+                  ownerId);
+              assertThat(kinds(shared, removed)).containsExactly("SHARED", "ASSIGNED");
+            }
+            jdbcTemplate.update("DELETE FROM work_share WHERE target_id = ?", shared);
+            jdbcTemplate.update("DELETE FROM task WHERE id = ?", removed);
+          });
+      assertThat(kinds(shared, removed)).containsExactly("PERSONAL");
+      TaskViewCheck.assertConsistent(jdbcTemplate);
+    }
+  }
+
+  private List<String> kinds(long first, long second) {
+    return jdbcTemplate.queryForList(
+        "SELECT view_kind FROM task WHERE id IN (?, ?) ORDER BY id", String.class, first, second);
+  }
+}
