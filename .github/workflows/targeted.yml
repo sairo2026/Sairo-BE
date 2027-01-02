@@ -3,7 +3,8 @@ name: Targeted tests
 on:
   push:
     branches:
-      - "work-0103/m-evidence"
+      - "work-1229/**"
+      - "work-0101/**"
 
 permissions:
   contents: read
@@ -13,86 +14,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  targeted:
+  measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 8
       matrix:
-        seoul: ["2027-01-02 03:00", "2027-02-15 11:00"]
+        include:
+          - { ballast: 300, uploaders: 0, slots: 1, attempt: 1 }
+          - { ballast: 300, uploaders: 0, slots: 2, attempt: 1 }
+          - { ballast: 300, uploaders: 0, slots: 1, attempt: 2 }
+          - { ballast: 300, uploaders: 0, slots: 2, attempt: 2 }
+    name: direct (held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK 21
-        id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
 
-      - name: Restore previously resolved Gradle dependencies
-        if: steps.java.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.gradle/caches
-          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
-          restore-keys: setup-java-Linux-x64-gradle-
-
-      - name: Verify patched JDK
-        run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Run formatting checks and selected tests
+      - name: Measure large imports with the member server heap
         env:
-          SEOUL: ${{ matrix.seoul }}
-          WARM_UP: com.sairo.be.domain.billing.controller.InternalTestOfficeJobExclusionIntegrationTest
+          PERF_DIRECT_BALLAST_MB: ${{ matrix.ballast }}
+          PERF_DIRECT: 'true'
+          PERF_DIRECT_UPLOADERS: ${{ matrix.uploaders }}
+          SAIRO_MIGRATION_PREVIEW_SLOTS: ${{ matrix.slots }}
+          PERF_MAX_HEAP: 640m
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError
+          PERF_RESULT_DIR: build/perf-results-large-import
         run: |
           set -euo pipefail
-          bash deploy/scripts/run-ci-gradle.sh testClasses --no-daemon
-          docker pull -q postgres:17-alpine
-          docker pull -q redis:7.4.12-alpine
-          docker pull -q redis:7.4-alpine
-          ./gradlew --console=plain test --tests "$WARM_UP" --no-daemon
-          rm -rf build/test-results/test
-          shift_seconds=0
-          if [[ "$SEOUL" != now ]]; then
-            sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
-            sudo timedatectl set-ntp false || true
-            shift_seconds=$(( $(TZ=Asia/Seoul date -d "$SEOUL" +%s) - $(date +%s) ))
-            trap 'sudo date -s "@$(( $(date +%s) - shift_seconds ))"' EXIT
-            sudo date -s "@$(( $(date +%s) + shift_seconds ))"
-          fi
-          TZ=Asia/Seoul date
-          ./gradlew --console=plain --offline test \
-            --tests '*LaunchPaidPromotionIntegrationTest' \
-            --tests '*StandardPriceFirstPaymentIntegrationTest' \
-            --tests '*InternalTestClassificationChargeRaceIntegrationTest' \
-            --tests '*BillingReconciliationServiceIntegrationTest' \
-            --no-daemon --continue -PtestMaxHeapSize=2g
-          TZ=Asia/Seoul date
-
-      - name: Show failures
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-          total = bad = 0
-          for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              for c in et.parse(p).getroot().findall("testcase"):
-                  total += 1
-                  print("RAN", c.get("classname").rsplit(".", 1)[-1], c.get("name"))
-                  for tag in ("failure", "error"):
-                      n = c.find(tag)
-                      if n is not None:
-                          bad += 1
-                          print("FAILED", c.get("classname"), c.get("name"))
-                          print("\n".join((n.text or "").splitlines()[:25]))
-          print("executed", total, "failed", bad)
-          raise SystemExit(0 if total and not bad else 1)
-          PY
+          trap 'cat build/perf-results-large-import/summary.md || true' EXIT
+          nproc; free -m
+          bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*DirectImportHeapIntegrationTest' --no-daemon
