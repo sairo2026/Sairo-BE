@@ -7,8 +7,10 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.zip.CRC32;
+import java.util.zip.ZipException;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveInputStream;
 import org.apache.poi.openxml4j.opc.OPCPackage;
 import org.apache.poi.openxml4j.util.ZipSecureFile;
 import org.apache.poi.ss.usermodel.DataFormatter;
@@ -103,13 +105,15 @@ final class XlsxSheetReader {
     byte[] buffer = new byte[8192];
     long total = 0;
     int entries = 0;
-    try (ZipInputStream zip = new ZipInputStream(content)) {
-      for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+    try (ZipArchiveInputStream zip = new ZipArchiveInputStream(content)) {
+      for (ZipArchiveEntry entry = zip.getNextEntry(); entry != null; ) {
         if (++entries > SpreadsheetParser.MAX_ZIP_ENTRIES) {
           throw tooLarge();
         }
         long size = 0;
-        for (int read = zip.read(buffer); read > 0; read = zip.read(buffer)) {
+        CRC32 checksum = new CRC32();
+        for (int read = zip.read(buffer); read >= 0; read = zip.read(buffer)) {
+          checksum.update(buffer, 0, read);
           size += read;
           total += read;
           if (size > SpreadsheetParser.MAX_ZIP_ENTRY_BYTES
@@ -117,6 +121,11 @@ final class XlsxSheetReader {
             throw tooLarge();
           }
         }
+        ZipArchiveEntry next = zip.getNextEntry();
+        if (entry.getCrc() != checksum.getValue()) {
+          throw new ZipException("압축을 푼 내용이 원본과 다릅니다.");
+        }
+        entry = next;
       }
     }
   }

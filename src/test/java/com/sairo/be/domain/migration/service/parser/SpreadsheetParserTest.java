@@ -13,11 +13,23 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.SpreadsheetFixtures;
 import com.sairo.be.support.SpreadsheetFixtures.Formula;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
+import org.apache.commons.compress.archivers.zip.Zip64Mode;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class SpreadsheetParserTest {
 
@@ -255,6 +267,79 @@ class SpreadsheetParserTest {
     assertRejected(
         () -> SpreadsheetParser.parse(new byte[] {'a', 0, 'b'}, "a.csv", null),
         ErrorCode.UNSUPPORTED_FILE_TYPE);
+  }
+
+  private static byte[] streamed(boolean shared, Zip64Mode mode) throws IOException {
+    try (var book = new SXSSFWorkbook(null, 100, false, shared);
+        var out = new ByteArrayOutputStream()) {
+      book.setZip64Mode(mode);
+      var sheet = book.createSheet("고객");
+      var header = sheet.createRow(0);
+      header.createCell(0).setCellValue("고객명");
+      header.createCell(1).setCellValue("면적");
+      var line = sheet.createRow(1);
+      line.createCell(0).setCellValue("합성 고객");
+      line.createCell(1).setCellValue(59.9);
+      book.write(out);
+      return out.toByteArray();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "true,Always",
+    "false,Always",
+    "true,AlwaysWithCompatibility",
+    "false,AlwaysWithCompatibility",
+    "false,AsNeeded",
+    "false,Never"
+  })
+  void 다른_프로그램이_이어_쓰기로_만든_엑셀도_같은_값으로_읽는다(boolean shared, Zip64Mode mode) throws IOException {
+    ParsedSheet sheet =
+        SpreadsheetParser.parse(streamed(shared, mode), "고객.xlsx", "고객").sheets().getFirst();
+    assertThat(sheet.headers()).containsExactly("고객명", "면적");
+    assertThat(sheet.rows()).hasSize(1);
+    assertThat(sheet.rows().getFirst().cells()).containsExactly("합성 고객", "59.9");
+  }
+
+  @Test
+  void 압축한_내용이_검사값과_다르면_거절한다() throws IOException {
+    byte[] name = "합성 고객".getBytes(StandardCharsets.UTF_8);
+    byte[] content = stored(streamed(false, Zip64Mode.Never));
+    assertThat(SpreadsheetParser.parse(content, "고객.xlsx", null).sheets()).hasSize(1);
+    int at = indexOf(content, name);
+    content[at + name.length - 1] ^= 1;
+    assertRejected(
+        () -> SpreadsheetParser.parse(content, "고객.xlsx", null), ErrorCode.UNSUPPORTED_FILE_TYPE);
+  }
+
+  private static byte[] stored(byte[] content) throws IOException {
+    var out = new ByteArrayOutputStream();
+    try (var source = new ZipInputStream(new ByteArrayInputStream(content));
+        var target = new ZipOutputStream(out)) {
+      for (ZipEntry entry = source.getNextEntry(); entry != null; entry = source.getNextEntry()) {
+        byte[] data = source.readAllBytes();
+        CRC32 checksum = new CRC32();
+        checksum.update(data);
+        ZipEntry copy = new ZipEntry(entry.getName());
+        copy.setMethod(ZipEntry.STORED);
+        copy.setSize(data.length);
+        copy.setCrc(checksum.getValue());
+        target.putNextEntry(copy);
+        target.write(data);
+        target.closeEntry();
+      }
+    }
+    return out.toByteArray();
+  }
+
+  private static int indexOf(byte[] content, byte[] part) {
+    for (int i = 0; i <= content.length - part.length; i++) {
+      if (Arrays.equals(content, i, i + part.length, part, 0, part.length)) {
+        return i;
+      }
+    }
+    throw new AssertionError("찾는 값이 없습니다.");
   }
 
   @Test
