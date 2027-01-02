@@ -20,11 +20,13 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ContractRe
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.Offer;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.PromotionStatus;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.State;
+import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.IntegrationTest;
@@ -60,14 +62,19 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 @TestPropertySource(
     properties = {
-      "sairo.billing.launch-paid-promotion-enabled=true",
-      "sairo.billing.launch-offer-published=true",
-      "sairo.billing.launch-paid-promotion-statement-version=V2"
+      "sairo.billing.charging-started=true",
+      "sairo.billing.public-live-billing-enabled=false",
+      "sairo.billing.launch-paid-promotion-enabled=false",
+      "sairo.billing.launch-paid-promotion-statement-version=V2",
+      "sairo.billing.refund-subscription-end-enabled=true",
+      "sairo.billing.flat-rate-general-first-paid-enabled=false",
+      "sairo.billing.legacy-purchase-enabled=false"
     })
 @Import(OneMonthContractIntegrationTest.OffsetClockConfig.class)
 class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
@@ -124,10 +131,13 @@ class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private InvoiceIssuer invoiceIssuer;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private LiveChargingGuard liveChargingGuard;
   @Autowired private TransactionTemplate transactionTemplate;
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+
+  private Object originalLiveKey;
 
   record Owner(TestData.Staff staff, long officeId, long subscriptionId) {
     StaffPrincipal principal() {
@@ -150,12 +160,15 @@ class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
   }
 
   @BeforeEach
-  void resetGateway() {
+  void chargeOnlyOfficesOpenedOneByOne() {
     paymentGateway.reset();
+    originalLiveKey = ReflectionTestUtils.getField(liveChargingGuard, "liveKey");
+    ReflectionTestUtils.setField(liveChargingGuard, "liveKey", true);
   }
 
   @AfterEach
   void restore() {
+    ReflectionTestUtils.setField(liveChargingGuard, "liveKey", originalLiveKey);
     offsetClock.reset();
     paymentGateway.reset();
   }
@@ -658,6 +671,15 @@ class OneMonthContractIntegrationTest extends OpsConsoleTestBase {
         fixtures.subscription(officeId).status("PRE_PAYMENT").prePaymentSince(now).insert();
     fixtures.billingCustomerWithKey(
         officeId, "customer-key-" + officeId, billingKeyCipher.encrypt("plain-billing-key-1"));
+    assertThat(liveChargingGuard.officeAllowed(officeId)).isFalse();
+    assertThat(liveChargingGuard.officeAllowedForScheduledRun(officeId)).isFalse();
+    jdbcTemplate.update(
+        "INSERT INTO billing_live_office_opening_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'OPEN', ?, 'TEST')",
+        officeId,
+        operator("Opener", OperatorRole.BILLING).id());
+    assertThat(liveChargingGuard.officeAllowed(officeId)).isTrue();
+    assertThat(liveChargingGuard.officeAllowedForScheduledRun(officeId)).isTrue();
     return new Owner(staff, officeId, subscriptionId);
   }
 }
