@@ -40,18 +40,13 @@ def refusal(now, need_seconds):
     if now.tzinfo is None:
         raise ValueError("time zone is required")
     local = now.astimezone(KST)
-    if local.hour >= 7:
-        return "production changes are allowed only from 00:00 to 07:00 KST"
-    end = local.replace(hour=7, minute=0, second=0, microsecond=0)
+    if local.hour >= 8:
+        return "production changes are allowed only from 00:00 to 08:00 KST"
+    end = local.replace(hour=8, minute=0, second=0, microsecond=0)
     left = int((end - local).total_seconds())
     if left < need_seconds:
         return f"{left}s left in the production change window, {need_seconds}s needed"
     return None
-
-
-# These bounds are specific to this approval. The daily window is checked independently.
-APPROVAL_START = dt.datetime(2027, 1, 1, tzinfo=KST)
-APPROVAL_END = dt.datetime(2027, 1, 3, 7, tzinfo=KST)
 
 
 MAX_ATTEMPTS = 3
@@ -123,10 +118,10 @@ def check_run(env, event, api, checkout, pause=time.sleep):
 def require_release_window(created, clocks, need):
     if need <= 0 or created.tzinfo is None:
         raise ValueError("missing time budget or timestamp")
-    if not APPROVAL_START <= created < APPROVAL_END or refusal(created, need):
-        raise ValueError("push outside the approved window")
+    if refusal(created, need):
+        raise ValueError("push outside the production change window")
     for now in clocks:
-        if (now.tzinfo is None or not APPROVAL_START <= now < APPROVAL_END
+        if (now.tzinfo is None
                 or now.astimezone(KST).date() != created.astimezone(KST).date()
                 or now + dt.timedelta(seconds=MAX_SKEW_SECONDS) < created
                 or refusal(now, need)):

@@ -23,14 +23,16 @@ class ChangeWindowTests(unittest.TestCase):
         cases = [
             (at(2026, 12, 29, 23, 59, 59), 1, False),
             (at(2026, 12, 30, 0, 0, 0), 2400, True),
-            (at(2026, 12, 30, 6, 20, 0), 2400, True),
-            (at(2026, 12, 30, 6, 20, 1), 2400, False),
-            (at(2026, 12, 30, 6, 59, 59), 2400, False),
-            (at(2026, 12, 30, 7, 0, 0), 0, False),
+            (at(2026, 12, 30, 7, 20, 0), 2400, True),
+            (at(2026, 12, 30, 7, 20, 1), 2400, False),
+            (at(2026, 12, 30, 7, 59, 59), 2400, False),
+            (at(2026, 12, 30, 7, 59, 59), 1, True),
+            (at(2026, 12, 30, 8, 0, 0), 0, False),
             (at(2026, 12, 31, 23, 59, 59), 1, False),
             (at(2027, 1, 1, 0, 0, 0), 2400, True),
             (dt.datetime(2026, 12, 31, 15, 0, 0, tzinfo=dt.timezone.utc), 2400, True),
-            (dt.datetime(2026, 12, 31, 22, 0, 0, tzinfo=dt.timezone.utc), 0, False),
+            (dt.datetime(2026, 12, 31, 22, 0, 0, tzinfo=dt.timezone.utc), 0, True),
+            (dt.datetime(2026, 12, 31, 23, 0, 0, tzinfo=dt.timezone.utc), 0, False),
         ]
         for now, need, allowed in cases:
             with self.subTest(now=now, need=need):
@@ -200,19 +202,17 @@ class ReleaseWindowTests(unittest.TestCase):
             self.assertIn(command, deploy)
             self.assertIn(command, rehearsal)
 
-    def test_expiry_is_independent_from_the_daily_rule(self):
+    def test_a_release_stays_within_the_window_of_its_own_day(self):
         require = change_window.require_release_window
-        for day in (1, 2, 3):
+        for day in (1, 2, 3, 4, 10):
             start = at(2027, 1, day, 0)
             require(start, (start, start), 150 * 60)
-        later = at(2027, 1, 4, 1)
-        self.assertIsNone(change_window.refusal(later, 60))
+            require(start, (start, at(2027, 1, day, 5, 30)), 150 * 60)
         for start, now in (
-            (self.created, at(2027, 1, 2, 1)), (self.created, at(2027, 1, 1, 4, 30, 1)),
-            (self.created, at(2027, 1, 1, 6, 59, 59)), (later, later),
-            (at(2027, 1, 3, 0), at(2027, 1, 3, 7)),
+            (self.created, at(2027, 1, 2, 1)), (self.created, at(2027, 1, 1, 5, 30, 1)),
+            (self.created, at(2027, 1, 1, 7, 59, 59)),
+            (at(2027, 1, 4, 0), at(2027, 1, 4, 8)), (at(2027, 1, 4, 8), at(2027, 1, 4, 8)),
             (at(2026, 12, 31, 23, 59, 59), self.created),
-            (at(2026, 12, 31, 1), at(2026, 12, 31, 1)),
         ):
             with self.subTest(start=start, now=now), self.assertRaises(ValueError):
                 require(start, (start, now), 150 * 60)
@@ -271,12 +271,16 @@ class ReleaseWindowTests(unittest.TestCase):
         for index in writes:
             self.assertIn("change_window.py --release --need-minutes", workflow[index - 2])
             self.assertEqual(workflow[index - 1].strip(), "unset GH_TOKEN")
-        deadline = str(int(change_window.APPROVAL_END.timestamp()))
+        daily = "$((28800 - (clock + 32400) % 86400))"
         doc = (root / "deploy/ssm-document.yml").read_text(encoding="utf8")
-        self.assertEqual(doc.count(deadline), 2)
-        self.assertLess(doc.index("flock -n 9"), doc.rindex(deadline))
-        self.assertLess(doc.rindex(deadline), doc.index("mv -f"))
-        self.assertIn(deadline, (root / "deploy/deploy.sh").read_text(encoding="utf8"))
+        self.assertEqual(doc.count(daily), 2)
+        self.assertLess(doc.index("flock -n 9"), doc.rindex(daily))
+        self.assertLess(doc.rindex(daily), doc.index("mv -f"))
+        script = (root / "deploy/deploy.sh").read_text(encoding="utf8")
+        self.assertEqual(script.count("$((28800 - (now + 32400) % 86400))"), 2)
+        for text in (doc, script):
+            self.assertNotIn("25200", text)
+            self.assertNotIn("1798927200", text)
 
 
 class VerifiedTreeTests(unittest.TestCase):

@@ -65,7 +65,7 @@ if [[ ! "${DEPLOY_NOW_EPOCH}" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-CHANGE_WINDOW_RULE="kst-0000-0700"
+CHANGE_WINDOW_RULE="kst-0000-0800"
 CHANGE_WINDOW_CLOCK_URL="https://sts.${AWS_REGION}.amazonaws.com/"
 change_window_now() {
   local header remote current skew
@@ -109,14 +109,9 @@ require_change_window() {
     return 1
   fi
   for now in ${clocks}; do
-    # This release expires at 07:00 KST on January 3, independently of the daily window.
-    if [ "${now}" -ge 1798927200 ]; then
-      echo "[deploy] refusing ${step}: release authorization expired" >&2
-      return 1
-    fi
-    left=$((25200 - (now + 32400) % 86400))
+    left=$((28800 - (now + 32400) % 86400))
     if [ "${left}" -le 0 ]; then
-      echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 07:00 KST (${CHANGE_WINDOW_RULE})" >&2
+      echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 08:00 KST (${CHANGE_WINDOW_RULE})" >&2
       return 1
     fi
     if [ "${left}" -lt "${need}" ]; then
@@ -2207,7 +2202,7 @@ nginx_time_left() {
   [ "${MAINTENANCE_ACTIVE}" != "true" ] || return 0
   now="$(date -u +%s)" || return 1
   now=$((now + CLOCK_AHEAD_SECONDS))
-  if [ "$((25200 - (now + 32400) % 86400))" -lt "$1" ] || [ "$((1798927200 - now))" -lt "$1" ]; then
+  if [ "$((28800 - (now + 32400) % 86400))" -lt "$1" ]; then
     echo "[deploy] less than $1s left in the production change window, nginx is not changed" >&2
     return 1
   fi

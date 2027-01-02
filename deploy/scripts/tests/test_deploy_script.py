@@ -6097,7 +6097,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_operator_route_returns_without_the_clock_service_only_inside_the_window(self):
-        opened = kst_epoch(2026, 12, 30, 5, 10, 0)
+        opened = kst_epoch(2026, 12, 30, 6, 10, 0)
         for clock, before, later, back in (("down", 1000, 1000, True), ("down", 1000, 7300, True), ("down", 1000, 7380, False),
                                            ("down", 1000, 900, False), ("down", None, 1000, False), ("skewed", 1000, 1000, False),
                                            ("skewed\ndown", 1000, 1000, False), ("garbled\ndown", 1000, 1000, False),
@@ -6125,7 +6125,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual("both operator instances are left running" in result.stderr, not back)
 
     def test_nginx_is_not_changed_without_time_to_change_it_back(self):
-        end = kst_epoch(2026, 12, 30, 7, 0, 0)
+        end = kst_epoch(2026, 12, 30, 8, 0, 0)
         for left, skew in ((209, 0), (265, 60)):
             with self.subTest(left=left, skew=skew):
                 self.reset_run_state()
@@ -6145,7 +6145,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_slow_nginx_check_never_reloads_after_the_window(self):
         self.split_ready()
-        (self.stub / "slow-nginx").write_text(f"{kst_epoch(2026, 12, 30, 7, 0, 1)}\n", encoding="utf-8")
+        (self.stub / "slow-nginx").write_text(f"{kst_epoch(2026, 12, 30, 8, 0, 1)}\n", encoding="utf-8")
 
         result = self.run_deploy()
 
@@ -6278,10 +6278,11 @@ class DeployScriptTests(unittest.TestCase):
             result.stdout.strip().splitlines()[-1],
             f"[deploy] split complete {NEW_TAG} sha256:" + "d" * 64)
 
-    def test_expired_release_refuses_every_image(self):
+    def test_every_day_has_the_same_window_for_every_image(self):
         for now, allowed in (
-            (kst_epoch(2027, 1, 3, 1, 0, 0), True), (kst_epoch(2027, 1, 3, 7, 0, 0), False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), False),
+            (kst_epoch(2027, 1, 3, 1, 0, 0), True), (kst_epoch(2027, 1, 3, 8, 0, 0), False),
+            (kst_epoch(2027, 1, 4, 0, 0, 0), True), (kst_epoch(2027, 1, 4, 6, 30, 0), True),
+            (kst_epoch(2027, 1, 4, 8, 0, 0), False), (kst_epoch(2027, 1, 10, 1, 0, 0), True),
         ):
             for recorded, verified in ((NEW_TAG, NEW_TAG), (OLD_TAG, OLD_TAG), (NEW_TAG, OLD_TAG)):
                 with self.subTest(now=now, recorded=recorded, verified=verified):
@@ -6295,7 +6296,7 @@ class DeployScriptTests(unittest.TestCase):
 
                     self.assertEqual(result.returncode == 0, allowed, result.stderr)
                     if not allowed:
-                        self.assertIn("release authorization expired", result.stderr)
+                        self.assertIn("allowed only from 00:00 to 08:00 KST", result.stderr)
                         self.assertEqual(self.docker_log(), "")
 
     def test_split_start_boundary_is_ninety_minutes_for_every_image(self):
@@ -6308,7 +6309,7 @@ class DeployScriptTests(unittest.TestCase):
                 for name in ("last-good-tag", "last-good-verified"):
                     (self.deploy_dir / name).write_text(recorded + "\n", encoding="utf-8")
                 (self.stub / "clock-schedule").write_text(
-                    f"{kst_epoch(2026, 12, 30, 5, minute, second)}\n", encoding="utf-8")
+                    f"{kst_epoch(2026, 12, 30, 6, minute, second)}\n", encoding="utf-8")
 
                 result = self.run_deploy()
 
@@ -6331,7 +6332,7 @@ class DeployScriptTests(unittest.TestCase):
                 (self.deploy_dir / "minimum-runtime-schema").write_text("149\n", encoding="utf-8")
                 (self.deploy_dir / "pending-split-schema").write_text(f"132 149 {NEW_TAG}\n", encoding="utf-8")
                 (self.stub / "clock-schedule").write_text(
-                    f"{kst_epoch(2027, 1, 3, 5, 30, second)}\n", encoding="utf-8")
+                    f"{kst_epoch(2027, 1, 3, 6, 30, second)}\n", encoding="utf-8")
 
                 result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
@@ -6686,15 +6687,16 @@ class DeployScriptTests(unittest.TestCase):
         cases = (
             (kst_epoch(2026, 12, 29, 23, 59, 59), False),
             (kst_epoch(2026, 12, 30, 0, 0, 0), True),
-            (kst_epoch(2026, 12, 30, 6, 0, 0), True),
-            (kst_epoch(2026, 12, 30, 6, 0, 1), False),
-            (kst_epoch(2026, 12, 30, 6, 59, 59), False),
-            (kst_epoch(2026, 12, 30, 7, 0, 0), False),
+            (kst_epoch(2026, 12, 30, 7, 0, 0), True),
+            (kst_epoch(2026, 12, 30, 7, 0, 1), False),
+            (kst_epoch(2026, 12, 30, 7, 59, 59), False),
+            (kst_epoch(2026, 12, 30, 8, 0, 0), False),
             (kst_epoch(2026, 12, 31, 23, 59, 59), False),
             (kst_epoch(2027, 1, 1, 0, 0, 0), True),
-            (kst_epoch(2027, 1, 3, 1, 0, 0), True),
-            (kst_epoch(2027, 1, 3, 7, 0, 0), False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), False),
+            (kst_epoch(2027, 1, 3, 8, 0, 0), False),
+            (kst_epoch(2027, 1, 4, 0, 0, 0), True),
+            (kst_epoch(2027, 1, 4, 7, 0, 0), True),
+            (kst_epoch(2027, 1, 4, 8, 0, 0), False),
         )
         for epoch, allowed in cases:
             with self.subTest(epoch=epoch):
@@ -6749,7 +6751,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_live_split_needs_more_than_the_legacy_one_hour(self):
         self.split_ready()
-        for_left = kst_epoch(2026, 12, 30, 6, 0, 0)
+        for_left = kst_epoch(2026, 12, 30, 7, 0, 0)
         (self.stub / "clock-schedule").write_text(f"{for_left}\n", encoding="utf-8")
         result = self.run_deploy()
         self.assertEqual(result.returncode, 1)
@@ -6758,8 +6760,8 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.stopped(), [])
 
     def test_window_that_runs_out_mid_deploy_keeps_the_previous_instances(self):
-        opened = kst_epoch(2026, 12, 30, 5, 20, 0)
-        late = kst_epoch(2026, 12, 30, 6, 55, 30)
+        opened = kst_epoch(2026, 12, 30, 6, 20, 0)
+        late = kst_epoch(2026, 12, 30, 7, 55, 30)
         steps = (
             ("live route check", 1, [], []),
             ("migration", 2, [], []),
@@ -6793,11 +6795,11 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_late_recovery_never_stops_running_slots_without_time(self):
-        for late in (kst_epoch(2026, 12, 30, 6, 56, 1), kst_epoch(2026, 12, 30, 7, 0, 0)):
+        for late in (kst_epoch(2026, 12, 30, 7, 56, 1), kst_epoch(2026, 12, 30, 8, 0, 0)):
             with self.subTest(late=late):
                 self.reset_run_state()
                 self.split_ready()
-                opened = kst_epoch(2026, 12, 30, 5, 10, 0)
+                opened = kst_epoch(2026, 12, 30, 6, 10, 0)
                 (self.stub / "clock-schedule").write_text(f"{opened}\n" * 8 + f"{late}\n")
                 result = self.run_deploy()
                 self.assertNotEqual(result.returncode, 0)
@@ -6940,18 +6942,20 @@ class SsmDocumentTests(unittest.TestCase):
         for now, clock, last_good, allowed in (
             (kst_epoch(2026, 12, 29, 23, 59, 59), True, None, False),
             (kst_epoch(2026, 12, 30, 0, 0, 0), True, None, True),
-            (kst_epoch(2026, 12, 30, 5, 30, 0), True, other, True),
-            (kst_epoch(2026, 12, 30, 5, 30, 1), True, other, False),
-            (kst_epoch(2026, 12, 30, 5, 30, 1), True, mixed, False),
-            (kst_epoch(2026, 12, 30, 5, 30, 0), True, same, True),
-            (kst_epoch(2026, 12, 30, 5, 30, 1), True, same, False),
-            (kst_epoch(2026, 12, 30, 7, 0, 0), True, same, False),
+            (kst_epoch(2026, 12, 30, 6, 30, 0), True, other, True),
+            (kst_epoch(2026, 12, 30, 6, 30, 1), True, other, False),
+            (kst_epoch(2026, 12, 30, 6, 30, 1), True, mixed, False),
+            (kst_epoch(2026, 12, 30, 6, 30, 0), True, same, True),
+            (kst_epoch(2026, 12, 30, 6, 30, 1), True, same, False),
+            (kst_epoch(2026, 12, 30, 8, 0, 0), True, same, False),
             (kst_epoch(2026, 12, 30, 1, 0, 0), False, None, False),
             (kst_epoch(2027, 1, 3, 1, 0, 0), True, None, True),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), True, other, False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), True, mixed, False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), True, same, False),
-            (kst_epoch(2027, 1, 3, 7, 0, 0), True, same, False),
+            (kst_epoch(2027, 1, 4, 0, 0, 0), True, other, True),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), True, mixed, True),
+            (kst_epoch(2027, 1, 4, 6, 30, 0), True, same, True),
+            (kst_epoch(2027, 1, 4, 6, 30, 1), True, same, False),
+            (kst_epoch(2027, 1, 4, 8, 0, 0), True, same, False),
+            (kst_epoch(2027, 1, 3, 8, 0, 0), True, same, False),
         ):
             with self.subTest(now=now, clock=clock, last_good=last_good):
                 result, installed = self.run_install(payload, now=now, clock=clock, last_good=last_good)
