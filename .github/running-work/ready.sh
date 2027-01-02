@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+own=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$here/../v132-zero-payments/common.sh" "$1" "$2"
-ask() { docker exec -i -e PGPASSWORD=isolated-migrator pg psql -X -qAt -F '|' -v ON_ERROR_STOP=1 -h 127.0.0.1 -U boundary_migrator -d base -f - < "$here/running-work.sql" > "$out/answer.txt" 2> "$out/error.txt" || { cat "$out/error.txt"; return 1; }; }
+ask() { docker exec -i -e PGPASSWORD=isolated-migrator pg psql -X -qAt -F '|' -v ON_ERROR_STOP=1 -h 127.0.0.1 -U boundary_migrator -d "$db" -f - < "$own/running-work.sql" > "$out/answer.txt" 2> "$out/error.txt" || { cat "$out/error.txt"; return 1; }; }
 stops() {
   local seen
   ask || { fail "$1: the query failed"; return; }
@@ -12,7 +13,9 @@ stops() {
   seen=$(grep '^W' "$out/answer.txt" | awk -F'|' '{split($1, w, " "); for (i = 3; i <= 5; i++) if ($i ~ /멈춤$/) printf "%s%s:%s", (n++ ? " " : ""), w[1], i - 2}')
   expect "$1" "${seen:-none}" "$2"
 }
-change() { { echo "SET session_replication_role = replica;"; cat; } | admin base > /dev/null; }
+change() { { echo "SET session_replication_role = replica;"; cat; } | admin "$db" > /dev/null; }
+admin postgres -c "CREATE DATABASE clean OWNER boundary_migrator TEMPLATE base"
+db=base
 change <<'SQL'
 DO $$ DECLARE c record; BEGIN
   FOR c IN SELECT conrelid::regclass AS t, conname FROM pg_constraint WHERE contype = 'c'
@@ -45,7 +48,13 @@ docker exec -d -e PGPASSWORD=isolated-member pg psql -h 127.0.0.1 -U sairo_membe
 sleep 33
 stops "a long transaction" "W7:3 W11:1 W11:2 W11:3"
 sleep 15
-step up first 169 base
+db=clean
+change <<< "UPDATE import_batch SET updated_at = now() - interval '61 minutes' WHERE status = 'EXECUTING'; UPDATE import_row_result SET updated_at = now() - interval '61 minutes'; UPDATE export_job SET status = 'FAILED', failure_reason = 'x' WHERE status = 'PENDING'"
+admin clean < "$runtime/revoke-public.sql"
+admin clean -c "GRANT CONNECT ON DATABASE clean TO sairo_member_runtime, sairo_operator_runtime"
+admin clean -c "COMMENT ON TABLE flyway_schema_history IS 'sairo-split-grants-through=132'"
+stops "the copy on 132" "W7:3"
+step up first 169 clean
 stops "nothing open on 169" "W7:1"
 change <<< "COMMENT ON TABLE flyway_schema_history IS 'sairo-split-grants-through=132'"
 stops "grants behind the schema" "W7:1 W8:1 W8:2 W8:3"
