@@ -16,17 +16,19 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        include:
-          - { heap: 1024m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000', alone: 'false', ballast: 300, uploaders: 2, slots: 1, attempt: 1 }
-    name: owners (alone ${{ matrix.alone }} ${{ matrix.heap }} ${{ matrix.gc }} held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
+    timeout-minutes: 100
+    name: same machine (held 300MB, uploads 2, slots 1)
     steps:
-      - name: Checkout
+      - name: Checkout the candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: n2
+
+      - name: Checkout the production version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a3f3fa27d1309083ace23c23542762fc5c53328a
+          path: prod
 
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
@@ -35,18 +37,29 @@ jobs:
           java-version: "21.0.13.1+2"
           cache: gradle
 
-      - name: Measure large imports with the member server heap
+      - name: Measure both versions and both heaps one after another
         env:
-          PERF_DIRECT_BALLAST_MB: ${{ matrix.ballast }}
+          PERF_DIRECT_BALLAST_MB: 300
           PERF_DIRECT: 'true'
-          PERF_DIRECT_UPLOADERS: ${{ matrix.uploaders }}
-          SAIRO_MIGRATION_PREVIEW_SLOTS: ${{ matrix.slots }}
-          PERF_MAX_HEAP: ${{ matrix.heap }}
-          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError ${{ matrix.gc }} -Xlog:gc*=info:file=/tmp/gc.log -Xlog:gc+alloc=trace:file=/tmp/alloc.log:uptime,tags:filecount=0 -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/heap.hprof
-          PERF_DIRECT_ALONE: ${{ matrix.alone }}
+          PERF_DIRECT_UPLOADERS: 2
+          SAIRO_MIGRATION_PREVIEW_SLOTS: 1
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000 -Xlog:gc*=info:file=/tmp/gc.log -Xlog:gc+alloc=trace:file=/tmp/alloc.log:uptime,tags:filecount=0
+          PERF_DIRECT_ALONE: 'false'
           PERF_RESULT_DIR: build/perf-results-large-import
         run: |
-          set -euo pipefail
-          trap 'cat build/perf-results-large-import/summary.md || true; echo GCLOG; head -12 /tmp/gc.log; tail -45 /tmp/gc.log; python3 .github/heap/stalls.py /tmp/alloc.log; python3 .github/heap/short.py; grep -c "Pause Full" /tmp/gc.log || true; grep -E "Pause|Terminating" /tmp/gc.log | tail -5; if test -f /tmp/heap.hprof; then java -Xmx9g .github/heap/HeapOwners.java /tmp/heap.hprof; rm -f /tmp/heap.hprof; fi' EXIT
-          nproc; free -m
-          bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*DirectImportHeapIntegrationTest' --no-daemon
+          nproc; free -m; lscpu | grep 'Model name'
+          failed=0
+          for run in 'prod 640m' 'n2 640m' 'n2 1024m'; do
+            set -- $run
+            rm -f /tmp/gc.log /tmp/alloc.log /tmp/answers.txt
+            rm -rf "$1/build/perf-results-large-import"
+            echo "CELL $1 $2 $(date +%T)"
+            (cd "$1" && PERF_MAX_HEAP="$2" bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*DirectImportHeapIntegrationTest' --no-daemon) || { failed=1; echo "CELL FAILED $1 $2"; }
+            echo "RESULT $1 $2"
+            cat "$1/build/perf-results-large-import/summary.md" || true
+            python3 n2/.github/heap/stalls.py /tmp/alloc.log || true
+            python3 n2/.github/heap/short.py || true
+            grep -c 'Pause Full' /tmp/gc.log || true
+            grep -E 'Pause|Terminating' /tmp/gc.log | tail -3 || true
+          done
+          exit $failed
