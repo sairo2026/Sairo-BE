@@ -1,6 +1,8 @@
 package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.domain.migration.ImportWorkbookFixture.filled;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static com.sairo.be.support.SpreadsheetFixtures.row;
 import static com.sairo.be.support.SpreadsheetFixtures.sheets;
 import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
@@ -8,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
@@ -16,6 +19,8 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -243,6 +248,78 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
     assertThat(texts(house))
         .containsExactly(
             "서울특별시 중구 예시로 3", null, "2027-03-15", "false", null, "OWNER_OCCUPIED", null, null);
+  }
+
+  protected void assertWrongSheetStops(Cookie cookie, long batch) throws Exception {
+    String url = "/api/import-batches/" + batch;
+    JsonNode suggestion =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(url + "/mapping-suggestion", cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(suggestion.get("suggestedMappings")).isEmpty();
+    var body = JsonNodeFactory.instance.objectNode().put("sourceSystem", "SAIRO");
+    var mappings = body.putArray("mappings");
+    suggestion
+        .get("sourceColumns")
+        .forEach(
+            column ->
+                mappings
+                    .addObject()
+                    .put("sourceColumn", column.get("name").asString())
+                    .put("targetField", "EXTRA_INFO"));
+    for (String content :
+        List.of(body.toString(), "{\"sourceSystem\":\"SAIRO\",\"mappings\":[]}")) {
+      assertFieldError(
+          mockMvc.perform(jsonPutAs(url + "/mapping", content, cookie, batchVersion(batch))),
+          "mappings",
+          "REQUIRED");
+    }
+    assertError(mockMvc.perform(authedGet(url + "/preview", cookie)), ErrorCode.INVALID_TRANSITION);
+    assertError(
+        mockMvc.perform(jsonPostAs(url + "/execute", "", cookie)), ErrorCode.INVALID_TRANSITION);
+    assertThat(count("customer")).isZero();
+    assertThat(count("property")).isZero();
+  }
+
+  private long wrongSheet(Cookie cookie, String type, String sheet) throws Exception {
+    long batch = uploadBatch(cookie, "간편.xlsx", typedWorkbook(), type);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-batches/" + batch + "/sheet",
+                "{\"sheetName\":\"" + sheet + "\"}",
+                cookie,
+                batchVersion(batch)))
+        .andExpect(status().isOk());
+    return batch;
+  }
+
+  @ParameterizedTest
+  @CsvSource({"CUSTOMER,매물", "PROPERTY,고객"})
+  void 종류와_다른_시트를_고르면_이름_열이_연결되지_않아_실행_전에_멈춘다(String type, String sheet) throws Exception {
+    Cookie cookie = owner();
+    assertWrongSheetStops(cookie, wrongSheet(cookie, type, sheet));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"CUSTOMER,매물,매물명,customerName,customer", "PROPERTY,고객,고객명,propertyName,property"})
+  void 다른_시트의_이름_열을_사람이_직접_연결하면_서버는_막지_않고_저장한다(
+      String type, String sheet, String column, String field, String table) throws Exception {
+    Cookie cookie = owner();
+    long batch = wrongSheet(cookie, type, sheet);
+    confirmMapping(
+        cookie,
+        batch,
+        "{\"sourceSystem\":\"SAIRO\",\"mappings\":[{\"sourceColumn\":\""
+            + column
+            + "\",\"targetField\":\""
+            + field
+            + "\"}]}");
+    executeBatch(cookie, batch);
+    assertCounts(cookie, batch, 3, 0, 0);
+    assertThat(count(table)).isEqualTo(3);
   }
 
   private JsonNode failures(Cookie cookie, long batch) throws Exception {

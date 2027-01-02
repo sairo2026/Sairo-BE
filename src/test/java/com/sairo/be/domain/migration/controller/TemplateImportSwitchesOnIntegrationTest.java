@@ -13,6 +13,8 @@ import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
@@ -78,9 +80,7 @@ class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
     assertExampleProperties(cookie);
   }
 
-  @Test
-  void 큰_파일로_올리면_시트를_고르게_한_뒤_결과가_같다() throws Exception {
-    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+  private JsonNode sentLarge(Cookie cookie, String type, String sheet) throws Exception {
     byte[] book = typedWorkbook();
     JsonNode started =
         answer(
@@ -90,7 +90,9 @@ class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
                     + book.length
                     + ",\"sha256\":\""
                     + HmacSupport.sha256Hex(book)
-                    + "\",\"targetType\":\"PROPERTY\"}",
+                    + "\",\"targetType\":\""
+                    + type
+                    + "\"}",
                 cookie),
             201);
     String upload = UPLOADS + "/" + started.get("uploadId").longValue();
@@ -109,14 +111,49 @@ class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
     assertThat(waiting.get("sheetNames").toString()).isEqualTo("[\"고객\",\"매물\"]");
 
     mockMvc
-        .perform(jsonPostAs(upload + "/complete", "{\"sheetName\":\"매물\"}", cookie))
+        .perform(jsonPostAs(upload + "/complete", "{\"sheetName\":\"" + sheet + "\"}", cookie))
         .andExpect(status().isOk());
     assertThat(answer(authedGet(upload, cookie), 200).get("status").asString())
         .isEqualTo("COMPLETED");
+    return started;
+  }
+
+  private long onlyBatch() {
     Long batch = jdbcTemplate.queryForObject("SELECT id FROM import_batch", Long.class);
+    return batch == null ? -1 : batch;
+  }
+
+  @Test
+  void 큰_파일로_올리면_시트를_고르게_한_뒤_결과가_같다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    JsonNode started = sentLarge(cookie, "PROPERTY", "매물");
+    long batch = onlyBatch();
     mapByHeaders(cookie, batch, 16);
     execute(cookie, started.get("sessionId").longValue(), batch);
     assertCounts(cookie, batch, 3, 0, 0);
     assertExampleProperties(cookie);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"CUSTOMER,매물", "PROPERTY,고객"})
+  void 큰_파일에서_종류와_다른_시트를_골라도_실행_전에_멈춘다(String type, String sheet) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    JsonNode started = sentLarge(cookie, type, sheet);
+    long batch = onlyBatch();
+    assertWrongSheetStops(cookie, batch);
+    long session = started.get("sessionId").longValue();
+    assertThat(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        "/api/import-sessions/" + session + "/execute",
+                        sessionFiles(batch),
+                        cookie))
+                .andReturn()
+                .getResponse()
+                .getStatus())
+        .isBetween(400, 499);
+    assertThat(count("customer")).isZero();
+    assertThat(count("property")).isZero();
   }
 }
