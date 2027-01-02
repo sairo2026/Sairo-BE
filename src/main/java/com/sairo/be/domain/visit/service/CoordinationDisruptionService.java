@@ -33,7 +33,9 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -72,6 +74,8 @@ public class CoordinationDisruptionService {
   private final ScheduleStateService stateService;
   private final CustomerReferenceService customerReferences;
   private final ApplyGrantService grantService;
+  private final AdvisoryLock advisoryLock;
+  private final EntityManager entityManager;
   private final Clock clock;
 
   public CoordinationDisruptionService(
@@ -88,6 +92,8 @@ public class CoordinationDisruptionService {
       ScheduleStateService stateService,
       CustomerReferenceService customerReferences,
       ApplyGrantService grantService,
+      AdvisoryLock advisoryLock,
+      EntityManager entityManager,
       Clock clock) {
     this.access = access;
     this.coordinationRepository = coordinationRepository;
@@ -102,6 +108,8 @@ public class CoordinationDisruptionService {
     this.stateService = stateService;
     this.customerReferences = customerReferences;
     this.grantService = grantService;
+    this.advisoryLock = advisoryLock;
+    this.entityManager = entityManager;
     this.clock = clock;
   }
 
@@ -243,19 +251,11 @@ public class CoordinationDisruptionService {
     if (revokedAt.toInstant().isAfter(now)) {
       throw CustomerInput.invalid("revokedAt", FieldErrorCode.OUT_OF_RANGE, "미래 시각은 입력할 수 없습니다.");
     }
+    Optional<PropertyAccessApproval> held = lockApproval(principal, coordinationId, approvalId);
     VisitCoordination coordination = locked(principal, coordinationId, expectedVersion);
-    Set<Long> ownProperties =
-        new java.util.HashSet<>(
-            candidateRepository
-                .findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId)
-                .stream()
-                .filter(candidate -> candidate.getPropertyOfficeId().equals(principal.officeId()))
-                .map(VisitCandidateProperty::getPropertyId)
-                .toList());
+    Set<Long> ownProperties = ownProperties(principal, coordinationId);
     PropertyAccessApproval approval =
-        approvalRepository
-            .findForUpdateById(approvalId)
-            .filter(found -> ownProperties.contains(found.getPropertyId()))
+        held.filter(found -> ownProperties.contains(found.getPropertyId()))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!approval.isRevoked()) {
       approval.revoke(
@@ -285,6 +285,31 @@ public class CoordinationDisruptionService {
         approval.getRevokedByUserId(),
         coordination.getStatus().name(),
         coordination.getVersion());
+  }
+
+  private Optional<PropertyAccessApproval> lockApproval(
+      StaffPrincipal principal, Long coordinationId, Long approvalId) {
+    access.view(principal, coordinationId);
+    Set<Long> ownProperties = ownProperties(principal, coordinationId);
+    boolean own =
+        approvalRepository
+            .findById(approvalId)
+            .filter(found -> ownProperties.contains(found.getPropertyId()))
+            .isPresent();
+    if (own) {
+      advisoryLock.lockForTransaction(ApprovalAccess.lockKey(approvalId));
+    }
+    entityManager.flush();
+    entityManager.clear();
+    return own ? approvalRepository.findForUpdateById(approvalId) : Optional.empty();
+  }
+
+  private Set<Long> ownProperties(StaffPrincipal principal, Long coordinationId) {
+    return new java.util.HashSet<>(
+        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId).stream()
+            .filter(candidate -> candidate.getPropertyOfficeId().equals(principal.officeId()))
+            .map(VisitCandidateProperty::getPropertyId)
+            .toList());
   }
 
   private boolean usesApproval(Long coordinationId, Long approvalId, Instant now) {
