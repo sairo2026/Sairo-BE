@@ -224,7 +224,8 @@ base_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$BASE_SHA:src/main")" || exi
 head_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$HEAD_SHA:src/main")" || exit 1
 PRODUCT_SHA=6b1874d709e0b98b48f36f21bfaef8125a47dc3c
 git fetch --no-tags --depth=1 origin "$PRODUCT_SHA" || exit 1
-git -C "$HEAD_DIR" diff --exit-code "$PRODUCT_SHA" -- . ':(exclude).github/scripts/overlap_trials.sh' || exit 1
+git -C "$HEAD_DIR" diff --exit-code "$PRODUCT_SHA" -- . ':(exclude).github/scripts/overlap_trials.sh' \
+  ':(exclude).github/scripts/writer_sampler.py' ':(exclude).github/workflows/scale-performance.yml' || exit 1
 printf '후보 소스 %s, src/main %s, 측정 커밋 %s\n' \
   "$PRODUCT_SHA" "$(git -C "$HEAD_DIR" rev-parse "$PRODUCT_SHA:src/main")" "$HEAD_SHA" \
   | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
