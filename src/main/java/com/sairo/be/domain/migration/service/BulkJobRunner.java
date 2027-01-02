@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -30,21 +31,25 @@ public class BulkJobRunner implements DisposableBean {
   private final BulkJobProcessor processor;
   private final Clock clock;
   private final StaffWorkQueue queue;
+  private final ApplicationEventPublisher events;
 
   public BulkJobRunner(
       BulkJobRepository repository,
       BulkJobProcessor processor,
       Clock clock,
-      ImportJobExecutor importExecutor) {
+      ImportJobExecutor importExecutor,
+      ApplicationEventPublisher events) {
     this.repository = repository;
     this.processor = processor;
     this.clock = clock;
+    this.events = events;
     this.queue = new StaffWorkQueue("bulk-job", importExecutor);
   }
 
   private final class Run implements BooleanSupplier {
     private final long jobId;
     private Integer token;
+    private Long activationId;
     private Map<Long, ImportLink> importLinks;
 
     private Run(long jobId) {
@@ -57,7 +62,11 @@ public class BulkJobRunner implements DisposableBean {
         Instant now = clock.instant();
         token = repository.claim(jobId, now, now.minus(STALE)).orElse(null);
       }
-      return token != null && runChunk(jobId, token, this);
+      boolean more = token != null && runChunk(jobId, token, this);
+      if (!more && activationId != null) {
+        events.publishEvent(new BulkJobFinishedEvent(activationId));
+      }
+      return more;
     }
 
     private Item withImportLink(Job job, Item item) {
@@ -84,6 +93,7 @@ public class BulkJobRunner implements DisposableBean {
       return false;
     }
     Job job = found.get();
+    run.activationId = job.activationId();
     Optional<StaffPrincipal> actor = repository.findActor(job);
     if (actor.isEmpty()) {
       processor.fail(job, token, BulkJobProcessor.PERMISSION_REVOKED);

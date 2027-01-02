@@ -65,7 +65,7 @@ class BulkActivationReadIntegrationTest extends ImportIntegrationTestBase {
               return invocation.callRealMethod();
             })
         .when(target)
-        .record(anyLong(), anyInt(), anyInt(), any(), any(), any(), any());
+        .record(anyLong(), anyInt(), anyInt(), any(), any(), any(), any(), any());
 
     String detail =
         "FILTER".equals(selection)

@@ -173,6 +173,7 @@ public class ImportPropertyActivationService {
         body,
         false,
         (id, row, confirm) -> {
+          properties.lockProperty(office, id);
           var filled = repository.findActivation(office, batchId, id);
           var result =
               imported.undoActivation(
@@ -180,6 +181,7 @@ public class ImportPropertyActivationService {
                   id,
                   row.get("version").longValue(),
                   filled.map(Filled::version).orElse(null),
+                  filled.map(Filled::untouched).orElse(false),
                   filled.map(Filled::fields).orElse(List.of()),
                   filled.map(Filled::previousAddress).orElse(null),
                   confirm);

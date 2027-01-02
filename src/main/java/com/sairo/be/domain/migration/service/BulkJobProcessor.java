@@ -111,6 +111,7 @@ public class BulkJobProcessor {
                 outcome.result(),
                 outcome.reason(),
                 outcome.assignedMembershipId(),
+                item.importLink() == null ? null : item.importLink().id(),
                 clock.instant());
           });
     } catch (Stopped stopped) {
@@ -166,6 +167,7 @@ public class BulkJobProcessor {
                 item.itemNo(),
                 BulkItemResult.FAILED,
                 reason,
+                null,
                 null,
                 clock.instant());
           });
@@ -240,7 +242,9 @@ public class BulkJobProcessor {
                 item.targetId(),
                 item.targetVersion(),
                 job.managingMembershipId(),
-                job.sourceBatchId() != null);
+                job.sourceBatchId() != null,
+                item.address(),
+                item.duplicateOverrideReason());
         if (item.importLink() != null && "ACTIVATED".equals(activation.status())) {
           activations.recordLinkedActivation(
               job.officeId(),
@@ -254,7 +258,12 @@ public class BulkJobProcessor {
           case "ACTIVATED" ->
               new Outcome(BulkItemResult.SUCCEEDED, null, activation.assignedMembershipId());
           case "ALREADY_ACTIVE" -> new Outcome(BulkItemResult.UNCHANGED, activation.status());
-          default -> new Outcome(BulkItemResult.FAILED, activation.status());
+          default ->
+              new Outcome(
+                  BulkItemResult.FAILED,
+                  job.activationId() == null || activation.reason() == null
+                      ? activation.status()
+                      : activation.reason());
         };
       }
       case PROPERTY_ASSIGN, CUSTOMER_ASSIGN ->
@@ -298,6 +307,9 @@ public class BulkJobProcessor {
   private void close(long jobId, BulkJobStatus status, String reason) {
     repository.close(jobId, status, reason, clock.instant());
     Job job = repository.lock(jobId).orElseThrow();
+    if (job.activationId() != null) {
+      return;
+    }
     for (Recipient recipient : repository.unannouncedRecipients(jobId, job.announcedToken())) {
       if (recipient.membershipId() != job.runByMembershipId()) {
         notifications.publishToMembership(
@@ -314,7 +326,7 @@ public class BulkJobProcessor {
     repository.markAnnounced(jobId);
   }
 
-  private static String message(BulkJobKind kind, int count) {
+  static String message(BulkJobKind kind, int count) {
     return switch (kind) {
       case CUSTOMER_ASSIGN -> "고객 " + count + "명의 담당자로 지정되었습니다.";
       case PROPERTY_ASSIGN -> "매물 " + count + "건의 담당자로 지정되었습니다.";

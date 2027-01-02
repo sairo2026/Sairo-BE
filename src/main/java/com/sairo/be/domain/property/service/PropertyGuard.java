@@ -92,9 +92,11 @@ public class PropertyGuard {
   }
 
   public Long defaultManager(StaffPrincipal principal) {
-    return canManage(principal.officeId(), principal.membershipId())
-        ? principal.membershipId()
-        : approvedOwner(principal.officeId());
+    return defaultManager(principal.officeId(), principal.membershipId());
+  }
+
+  public Long defaultManager(Long officeId, Long membershipId) {
+    return canManage(officeId, membershipId) ? membershipId : approvedOwner(officeId);
   }
 
   public boolean canManage(Long officeId, Long membershipId) {

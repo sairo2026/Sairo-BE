@@ -126,6 +126,7 @@ public class PropertyImportService {
       long propertyId,
       long version,
       Long activatedVersion,
+      boolean untouched,
       List<String> filled,
       String previousAddress,
       boolean confirm) {
@@ -145,7 +146,7 @@ public class PropertyImportService {
       blocked = "NOT_ACTIVATED_HERE";
     } else if (current != version) {
       blocked = "VERSION_CONFLICT";
-    } else if (!current.equals(activatedVersion)) {
+    } else if (!current.equals(activatedVersion) || !untouched) {
       blocked = "FOLLOW_UP_EDIT";
     } else if (archiveRepository.hasReferences(principal.officeId(), propertyId)) {
       blocked = "IN_USE";

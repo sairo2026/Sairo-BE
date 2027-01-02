@@ -65,6 +65,7 @@ class BulkJobProcessorTest {
           null,
           NOW,
           NOW,
+          null,
           null);
 
   private final BulkJobRepository repository = mock(BulkJobRepository.class);

@@ -779,6 +779,22 @@ public class PropertyReadRepository {
         .list();
   }
 
+  public List<VersionedId> findTargetsAfter(
+      long officeId, ListFilter filter, long after, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("after", after);
+    params.put("limit", limit);
+    return jdbcClient
+        .sql(
+            "SELECT p.id, p.version FROM property p"
+                + where
+                + " AND p.id > :after ORDER BY p.id LIMIT :limit")
+        .params(params)
+        .query((rs, rowNum) -> new VersionedId(rs.getLong(1), rs.getLong(2)))
+        .list();
+  }
+
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {
     StringBuilder where = new StringBuilder(" WHERE p.office_id = :officeId");
     params.put("officeId", officeId);
@@ -1161,15 +1177,13 @@ public class PropertyReadRepository {
     }
     jdbcClient
         .sql(
-            "SELECT oo.property_id, oo.role, COALESCE(visible.name, (SELECT cu.name FROM customer cu"
-                + " WHERE cu.id = oo.customer_id AND cu.office_id = oo.office_id))"
-                + " FROM property_owner_occupant oo"
-                + " LEFT JOIN customer visible ON visible.office_id = :officeId"
-                + " AND visible.id = oo.customer_id AND visible.deleted_at IS NULL"
-                + " WHERE oo.office_id = :officeId AND oo.property_id IN (:ids)"
-                + " AND oo.role IN ('OWNER', 'OCCUPANT') AND oo.start_date <= :today"
-                + " AND (oo.end_date IS NULL OR oo.end_date >= :today)"
-                + " ORDER BY oo.start_date DESC, oo.id")
+            "SELECT oo.property_id, oo.role, COALESCE(visible.name, (SELECT cu.name FROM customer"
+                + " cu WHERE cu.id = oo.customer_id AND cu.office_id = oo.office_id)) FROM"
+                + " property_owner_occupant oo LEFT JOIN customer visible ON visible.office_id ="
+                + " :officeId AND visible.id = oo.customer_id AND visible.deleted_at IS NULL WHERE"
+                + " oo.office_id = :officeId AND oo.property_id IN (:ids) AND oo.role IN ('OWNER',"
+                + " 'OCCUPANT') AND oo.start_date <= :today AND (oo.end_date IS NULL OR oo.end_date"
+                + " >= :today) ORDER BY oo.start_date DESC, oo.id")
         .param("ids", propertyIds)
         .param("officeId", officeId)
         .param("today", today)

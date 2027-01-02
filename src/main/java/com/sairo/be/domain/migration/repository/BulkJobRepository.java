@@ -45,7 +45,8 @@ public class BulkJobRepository {
       String failureReason,
       Instant createdAt,
       Instant startedAt,
-      Instant finishedAt) {
+      Instant finishedAt,
+      Long activationId) {
 
     public int processed() {
       return succeeded + unchanged + failed;
@@ -68,14 +69,25 @@ public class BulkJobRepository {
 
   public record ImportLink(long id, long batchId) {}
 
-  public record Item(int itemNo, long targetId, long targetVersion, ImportLink importLink) {
+  public record Item(
+      int itemNo,
+      long targetId,
+      long targetVersion,
+      ImportLink importLink,
+      String address,
+      String duplicateOverrideReason) {
 
     public Item(int itemNo, long targetId, long targetVersion) {
-      this(itemNo, targetId, targetVersion, null);
+      this(itemNo, targetId, targetVersion, null, null, null);
     }
 
     public Item importedBy(ImportLink link) {
-      return new Item(itemNo, targetId, targetVersion, link);
+      return new Item(itemNo, targetId, targetVersion, link, address, duplicateOverrideReason);
+    }
+
+    @Override
+    public String toString() {
+      return "Item[" + itemNo + "]";
     }
   }
 
@@ -97,7 +109,8 @@ public class BulkJobRepository {
       "id, office_id, kind, status, managing_membership_id, category_id, only_unassigned,"
           + " source_batch_id, created_by_membership_id, run_by_membership_id, run_by_role,"
           + " run_token, total_count, succeeded_count, unchanged_count, failed_count,"
-          + " conflict_count, announced_token, failure_reason, created_at, started_at, finished_at";
+          + " conflict_count, announced_token, failure_reason, created_at, started_at, finished_at,"
+          + " activation_id";
 
   private static final String VISIBLE =
       """
@@ -225,7 +238,7 @@ public class BulkJobRepository {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM bulk_job WHERE office_id = :office"
+                + " FROM bulk_job WHERE office_id = :office AND activation_id IS NULL"
                 + " AND (finished_at IS NULL OR finished_at >= :kept)"
                 + (viewer == null ? "" : VISIBLE)
                 + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
@@ -283,11 +296,20 @@ public class BulkJobRepository {
 
   public List<Item> pendingItems(long jobId, int limit) {
     return jdbc.sql(
-            "SELECT item_no, target_id, target_version FROM bulk_job_item"
+            "SELECT item_no, target_id, target_version, address, duplicate_override_reason"
+                + " FROM bulk_job_item"
                 + " WHERE job_id = :job AND result = 'PENDING' ORDER BY item_no LIMIT :limit")
         .param("job", jobId)
         .param("limit", limit)
-        .query((rs, n) -> new Item(rs.getInt(1), rs.getLong(2), rs.getLong(3)))
+        .query(
+            (rs, n) ->
+                new Item(
+                    rs.getInt(1),
+                    rs.getLong(2),
+                    rs.getLong(3),
+                    null,
+                    rs.getString(4),
+                    rs.getString(5)))
         .list();
   }
 
@@ -362,17 +384,20 @@ public class BulkJobRepository {
       BulkItemResult result,
       String reason,
       Long assignedMembershipId,
+      Long importLinkId,
       Instant now) {
     int changed =
         jdbc.sql(
                 "UPDATE bulk_job_item SET result = :result, reason = :reason, processed_at = :now,"
-                    + " run_token = :token, assigned_membership_id = :assigned"
+                    + " run_token = :token, assigned_membership_id = :assigned,"
+                    + " address = NULL, duplicate_override_reason = NULL, import_link_id = :link"
                     + " WHERE job_id = :job AND item_no = :no AND result = 'PENDING'")
             .param("result", result.name())
             .param("reason", reason)
             .param("now", Timestamp.from(now))
             .param("token", token)
             .param("assigned", assignedMembershipId)
+            .param("link", importLinkId)
             .param("job", jobId)
             .param("no", itemNo)
             .update();
@@ -590,7 +615,8 @@ public class BulkJobRepository {
         rs.getString(19),
         rs.getTimestamp(20).toInstant(),
         instant(rs, 21),
-        instant(rs, 22));
+        instant(rs, 22),
+        (Long) rs.getObject(23));
   }
 
   private static Instant instant(ResultSet rs, int column) throws SQLException {

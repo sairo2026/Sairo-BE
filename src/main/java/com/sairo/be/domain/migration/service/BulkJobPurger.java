@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
+import com.sairo.be.domain.migration.repository.PropertyActivationRepository;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -19,10 +20,15 @@ public class BulkJobPurger {
   private static final int MAX_STEPS = 200;
 
   private final BulkJobRepository repository;
+  private final PropertyActivationRepository activations;
   private final TransactionTemplate transaction;
 
-  public BulkJobPurger(BulkJobRepository repository, PlatformTransactionManager manager) {
+  public BulkJobPurger(
+      BulkJobRepository repository,
+      PropertyActivationRepository activations,
+      PlatformTransactionManager manager) {
     this.repository = repository;
+    this.activations = activations;
     this.transaction = new TransactionTemplate(manager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
@@ -37,7 +43,8 @@ public class BulkJobPurger {
       }
       removed += deleted.get();
     }
-    return removed;
+    Integer closed = transaction.execute(status -> activations.deleteExpired(before, ITEM_CHUNK));
+    return removed + (closed == null ? 0 : closed);
   }
 
   private Optional<Integer> purgeStep(Instant before) {

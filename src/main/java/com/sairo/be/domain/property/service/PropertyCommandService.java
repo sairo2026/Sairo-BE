@@ -316,11 +316,17 @@ public class PropertyCommandService {
       Long propertyId,
       long version,
       Long emptyManagerFill,
-      boolean importing) {
+      boolean importing,
+      String address,
+      String duplicateOverrideReason) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     var row = JsonNodeFactory.instance.objectNode().put("version", version);
     if (property.getManagingMembershipId() == null && emptyManagerFill != null) {
       row.put("managingMembershipId", emptyManagerFill);
+    }
+    if (address != null) {
+      row.put("address", address);
+      row.put("duplicateOverrideReason", duplicateOverrideReason);
     }
     return activate(principal, propertyId, row, true, false, importing, null);
   }

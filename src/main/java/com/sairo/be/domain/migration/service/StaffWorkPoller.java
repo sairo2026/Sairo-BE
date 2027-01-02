@@ -40,6 +40,7 @@ public class StaffWorkPoller implements DisposableBean {
   private final StaffWorkRuntime runtime;
   private final BulkJobRepository bulkJobs;
   private final BulkJobRunner bulkRunner;
+  private final PropertyActivationRunner activations;
   private final ImportRunResumer importRuns;
   private final ImportSessionRepository sessions;
   private final ImportSessionRunner sessionRunner;
@@ -53,6 +54,7 @@ public class StaffWorkPoller implements DisposableBean {
       StaffWorkRuntime runtime,
       BulkJobRepository bulkJobs,
       BulkJobRunner bulkRunner,
+      PropertyActivationRunner activations,
       ImportRunResumer importRuns,
       ImportSessionRepository sessions,
       ImportSessionRunner sessionRunner,
@@ -71,6 +73,7 @@ public class StaffWorkPoller implements DisposableBean {
     this.runtime = runtime;
     this.bulkJobs = bulkJobs;
     this.bulkRunner = bulkRunner;
+    this.activations = activations;
     this.importRuns = importRuns;
     this.sessions = sessions;
     this.sessionRunner = sessionRunner;
@@ -105,6 +108,7 @@ public class StaffWorkPoller implements DisposableBean {
         });
     once("import-session", () -> sessions.runningIdle(LIMIT), sessionRunner::dispatch);
     once("import-upload", this::stalledUploads, splitter::dispatch);
+    once("property-activation", () -> activations.idle(LIMIT), activations::dispatch);
   }
 
   private List<Long> resumableJobs() {

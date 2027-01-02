@@ -150,6 +150,19 @@ public class PropertyQueryService {
     return readRepository.findTargets(officeId, filter, limit);
   }
 
+  public List<VersionedId> bulkTargetsAfter(
+      long officeId, PropertyListRequest request, long after, int limit) {
+    var filter = toFilter(request);
+    readRepository.useCustomPlans();
+    return readRepository.findTargetsAfter(officeId, filter, after, limit);
+  }
+
+  public long countTargets(long officeId, PropertyListRequest request) {
+    var filter = toFilter(request);
+    readRepository.useCustomPlans();
+    return readRepository.countList(officeId, filter);
+  }
+
   private List<PropertyListItemResponse> listItems(
       long officeId,
       PropertyReadRepository.ListFilter filter,

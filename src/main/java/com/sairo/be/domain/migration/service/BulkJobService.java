@@ -232,6 +232,7 @@ public class BulkJobService {
         repository
             .find(principal.officeId(), jobId)
             .filter(this::kept)
+            .filter(job -> job.activationId() == null)
             .filter(
                 job ->
                     principal.role() == StaffRole.OWNER
@@ -349,26 +350,28 @@ public class BulkJobService {
       return List.of();
     }
     return properties.bulkTargets(
-        officeId,
-        new PropertyListRequest(
-            filter.keyword(),
-            filter.categoryId(),
-            filter.dealType(),
-            filter.priceMin(),
-            filter.priceMax(),
-            filter.areaType(),
-            filter.areaMin(),
-            filter.areaMax(),
-            filter.managingMembershipId(),
-            activate ? "DRAFT" : filter.registrationStage(),
-            false,
-            null,
-            filter.searchScope(),
-            filter.region(),
-            filter.moveInType(),
-            filter.moveInBy(),
-            filter.dealStatus()),
-        maxItems + 1);
+        officeId, inStage(filter, activate ? "DRAFT" : filter.registrationStage()), maxItems + 1);
+  }
+
+  static PropertyListRequest inStage(PropertyListRequest filter, String stage) {
+    return new PropertyListRequest(
+        filter.keyword(),
+        filter.categoryId(),
+        filter.dealType(),
+        filter.priceMin(),
+        filter.priceMax(),
+        filter.areaType(),
+        filter.areaMin(),
+        filter.areaMax(),
+        filter.managingMembershipId(),
+        stage,
+        false,
+        null,
+        filter.searchScope(),
+        filter.region(),
+        filter.moveInType(),
+        filter.moveInBy(),
+        filter.dealStatus());
   }
 
   private static List<VersionedId> listedTargets(List<BulkJobRequest.Item> items) {
@@ -389,7 +392,7 @@ public class BulkJobService {
     return items.stream().map(item -> new VersionedId(item.id(), item.version())).toList();
   }
 
-  private static void rejectArchived(Boolean archived) {
+  static void rejectArchived(Boolean archived) {
     if (Boolean.TRUE.equals(archived)) {
       throw invalid("selection.archived", FieldErrorCode.NOT_ALLOWED, "보관한 기록은 일괄로 바꿀 수 없습니다.");
     }
@@ -404,7 +407,7 @@ public class BulkJobService {
     throw invalid("kind", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
   }
 
-  private static BulkItemResult result(String value) {
+  static BulkItemResult result(String value) {
     if (value == null) {
       return null;
     }
@@ -435,7 +438,7 @@ public class BulkJobService {
     return new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
   }
 
-  private static BusinessException invalid(String field, FieldErrorCode code, String message) {
+  static BusinessException invalid(String field, FieldErrorCode code, String message) {
     return BusinessException.withFieldErrors(
         ErrorCode.INVALID_REQUEST, List.of(new FieldErrorItem(field, code, message)));
   }
