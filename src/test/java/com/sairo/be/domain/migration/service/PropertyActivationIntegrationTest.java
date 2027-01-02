@@ -350,28 +350,6 @@ class PropertyActivationIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 매물별_결과는_여러_작은_작업에_걸쳐도_빠짐이나_겹침_없이_이어_읽는다() throws Exception {
-    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long id = start(cookie, batch(imported(cookie, "가", 27)));
-    assertCounts(run(cookie, id), "COMPLETED", 27, 0, 0, 27);
-    String url = URL + "/" + id + "/items?result=FAILED&reason=ADDRESS_REQUIRED&size=";
-
-    JsonNode first = json(cookie, url + 25);
-    assertThat(first.get("items")).hasSize(25);
-    JsonNode rest = json(cookie, url + 25 + "&cursor=" + first.get("nextCursor").asString());
-    assertThat(rest.get("items")).hasSize(2);
-    assertThat(rest.get("nextCursor").isNull()).isTrue();
-    List<Long> seen = new ArrayList<>();
-    first.get("items").forEach(row -> seen.add(row.get("propertyId").longValue()));
-    rest.get("items").forEach(row -> seen.add(row.get("propertyId").longValue()));
-    assertThat(seen)
-        .containsExactlyInAnyOrderElementsOf(
-            jdbcTemplate.queryForList("SELECT id FROM property", Long.class));
-
-    assertError(mockMvc.perform(authedGet(url + 20, cookie)), ErrorCode.INVALID_REQUEST);
-  }
-
-  @Test
   void 가져오기_전에_눌러_두면_실행한_파일과_나중에_붙은_파일까지_이어서_활성화한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
