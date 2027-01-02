@@ -255,7 +255,7 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private JsonNode summary(Cookie cookie, long batch) throws Exception {
-    return get(cookie, "/api/import-batches/" + batch + "/preview?page=0&size=1").get("summary");
+    return get(cookie, "/api/import-batches/" + batch + "/preview?page=0&size=25").get("summary");
   }
 
   private String memo(String name) {
