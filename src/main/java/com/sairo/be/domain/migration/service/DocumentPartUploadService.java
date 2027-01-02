@@ -26,9 +26,11 @@ import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Value;
@@ -44,6 +46,8 @@ public class DocumentPartUploadService implements PartUploads {
 
   private static final int MAX_OPEN_PER_USER = 10;
   private static final int RETRY_SECONDS = 2;
+  private static final Set<Kind> MEMBER_DOCUMENTS =
+      EnumSet.of(Kind.CONTRACT_DOCUMENT, Kind.REGISTRATION_EVIDENCE, Kind.SUPPORT_ATTACHMENT);
   private static final int ASSEMBLING_PER_OWNER = 1;
   private static final RateLimitRule PARTS =
       RateLimitRule.of("document-upload-part", 120, Duration.ofMinutes(1));
@@ -59,6 +63,7 @@ public class DocumentPartUploadService implements PartUploads {
   private final Clock clock;
   private final boolean documentsEnabled;
   private final boolean photosEnabled;
+  private final boolean attachmentsEnabled;
   private final UploadCapacity receiving;
   private final UploadCapacity assembling;
 
@@ -74,6 +79,7 @@ public class DocumentPartUploadService implements PartUploads {
       Clock clock,
       @Value("${sairo.document-part-upload-enabled:false}") boolean documentsEnabled,
       @Value("${sairo.property-photo-part-upload-enabled:false}") boolean photosEnabled,
+      @Value("${sairo.support-attachment-part-upload-enabled:false}") boolean attachmentsEnabled,
       @Value("${sairo.part-upload-receive-slots:8}") int receiveSlots,
       @Value("${sairo.part-upload-receive-slots-per-office:3}") int receiveSlotsPerOffice,
       @Value("${sairo.part-upload-assembly-megabytes:60}") int assemblyMegabytes) {
@@ -88,6 +94,7 @@ public class DocumentPartUploadService implements PartUploads {
     this.clock = clock;
     this.documentsEnabled = documentsEnabled;
     this.photosEnabled = photosEnabled;
+    this.attachmentsEnabled = attachmentsEnabled;
     this.receiving = new UploadCapacity(receiveSlots, receiveSlotsPerOffice);
     this.assembling = new UploadCapacity(assemblyMegabytes * 1024L * 1024L, ASSEMBLING_PER_OWNER);
   }
@@ -129,13 +136,14 @@ public class DocumentPartUploadService implements PartUploads {
       throw ImportRequestParser.invalid(
           "sha256", FieldErrorCode.INVALID_FORMAT, "소문자 64자리 16진수여야 합니다.");
     }
-    advisoryLock.lockForTransaction("document-upload:" + target.userId());
+    advisoryLock.lockForTransaction("document-upload:" + uploader(target));
     Instant aliveSince = aliveSince(target);
     Optional<DocumentUpload> resumable = documents.findResumable(target, size, sha256, aliveSince);
     if (resumable.isPresent()) {
       return view(target, resumable.get());
     }
-    if (documents.countOpen(target.kind(), target.userId(), aliveSince) >= MAX_OPEN_PER_USER) {
+    if (documents.countOpen(countedWith(target.kind()), target.userId(), aliveSince)
+        >= MAX_OPEN_PER_USER) {
       throw new BusinessException(ErrorCode.RATE_LIMITED);
     }
     int partBytes = ImportLargeUploadPolicy.PART_BYTES;
@@ -161,7 +169,7 @@ public class DocumentPartUploadService implements PartUploads {
   @Override
   public void receive(Target target, long uploadId, int index, InputStream body, long length) {
     requireReceiving(target.kind());
-    limits.hit(PARTS, String.valueOf(target.userId()));
+    limits.hit(PARTS, uploader(target));
     DocumentUpload upload = uploading(target, uploadId, false);
     if (index < 0 || index >= upload.partCount()) {
       throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
@@ -214,7 +222,7 @@ public class DocumentPartUploadService implements PartUploads {
           if ("COMPLETED".equals(own(target, uploadId, true).status())) {
             throw new BusinessException(ErrorCode.INVALID_TRANSITION);
           }
-          uploads.cancel(uploadId, clock.instant());
+          documents.cancel(uploadId, clock.instant());
         });
     clearParts(uploadId);
   }
@@ -299,11 +307,27 @@ public class DocumentPartUploadService implements PartUploads {
   }
 
   private boolean enabled(Kind kind) {
-    return kind == Kind.PROPERTY_PHOTO ? photosEnabled : documentsEnabled;
+    return switch (kind) {
+      case CONTRACT_DOCUMENT, REGISTRATION_EVIDENCE -> documentsEnabled;
+      case PROPERTY_PHOTO -> photosEnabled;
+      case SUPPORT_ATTACHMENT, OPERATOR_SUPPORT_ATTACHMENT -> attachmentsEnabled;
+    };
+  }
+
+  private static Set<Kind> countedWith(Kind kind) {
+    return kind == Kind.PROPERTY_PHOTO || kind == Kind.OPERATOR_SUPPORT_ATTACHMENT
+        ? EnumSet.of(kind)
+        : MEMBER_DOCUMENTS;
+  }
+
+  private static String uploader(Target target) {
+    return target.kind() == Kind.OPERATOR_SUPPORT_ATTACHMENT
+        ? "operator:" + target.userId()
+        : String.valueOf(target.userId());
   }
 
   private static String owner(Target target) {
-    return target.officeId() == null ? "user:" + target.userId() : "office:" + target.officeId();
+    return target.officeId() == null ? "user:" + uploader(target) : "office:" + target.officeId();
   }
 
   private DocumentUpload own(Target target, long uploadId, boolean lock) {

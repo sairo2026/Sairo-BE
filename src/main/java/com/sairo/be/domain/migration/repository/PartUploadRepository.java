@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -102,16 +103,22 @@ public class PartUploadRepository {
         .optional();
   }
 
-  public int countOpen(Kind kind, long userId, Instant aliveSince) {
+  public int countOpen(Set<Kind> kinds, long userId, Instant aliveSince) {
     return jdbc.sql(
             "SELECT count(*) FROM import_upload WHERE user_id = :user AND kind <> 'IMPORT'"
-                + " AND (kind = 'PROPERTY_PHOTO') = :photo AND status = 'UPLOADING'"
-                + " AND updated_at >= :alive")
-        .param("photo", kind == Kind.PROPERTY_PHOTO)
+                + " AND kind IN (:kinds) AND status = 'UPLOADING' AND updated_at >= :alive")
+        .param("kinds", kinds.stream().map(Kind::name).toList())
         .param("user", userId)
         .param("alive", Timestamp.from(aliveSince))
         .query(Integer.class)
         .single();
+  }
+
+  public void cancel(long id, Instant now) {
+    jdbc.sql("UPDATE import_upload SET status = 'CANCELLED', updated_at = :now WHERE id = :id")
+        .param("now", Timestamp.from(now))
+        .param("id", id)
+        .update();
   }
 
   public void complete(long id, Instant now) {

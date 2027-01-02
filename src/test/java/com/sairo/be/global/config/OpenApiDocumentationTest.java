@@ -220,6 +220,17 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/support-inquiries/{inquiryId}/notes", Set.of("201")),
           Map.entry("POST /api/ops/support-inquiries/{inquiryId}/attachments", Set.of("201")),
           Map.entry(
+              "POST /api/ops/support-inquiries/{inquiryId}/attachment-uploads", Set.of("201")),
+          Map.entry(
+              "PUT /api/ops/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}/parts/{index}",
+              Set.of("204")),
+          Map.entry(
+              "GET /api/ops/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}",
+              Set.of("200")),
+          Map.entry(
+              "DELETE /api/ops/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}",
+              Set.of("204")),
+          Map.entry(
               "GET /api/ops/support-inquiries/{inquiryId}/attachments/{attachmentId}",
               Set.of("200")),
           Map.entry("PATCH /api/ops/support-inquiries/{inquiryId}/priority", Set.of("200")),
@@ -419,6 +430,16 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/support-inquiries/{inquiryId}", Set.of("200")),
           Map.entry("POST /api/support-inquiries/{inquiryId}/replies", Set.of("201")),
           Map.entry("POST /api/support-inquiries/{inquiryId}/attachments", Set.of("201")),
+          Map.entry("POST /api/support-inquiries/{inquiryId}/attachment-uploads", Set.of("201")),
+          Map.entry(
+              "PUT /api/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}/parts/{index}",
+              Set.of("204")),
+          Map.entry(
+              "GET /api/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}",
+              Set.of("200")),
+          Map.entry(
+              "DELETE /api/support-inquiries/{inquiryId}/attachment-uploads/{uploadId}",
+              Set.of("204")),
           Map.entry(
               "GET /api/support-inquiries/{inquiryId}/attachments/{attachmentId}", Set.of("200")),
           Map.entry("GET /api/enterprise-leads/notice", Set.of("200")),

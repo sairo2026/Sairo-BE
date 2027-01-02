@@ -9,12 +9,15 @@ import com.sairo.be.domain.support.mapper.SupportInquiryMapper;
 import com.sairo.be.domain.support.repository.SupportInquiryAttachmentRepository;
 import com.sairo.be.domain.support.repository.SupportInquiryMessageRepository;
 import com.sairo.be.domain.support.repository.SupportInquiryRepository;
+import com.sairo.be.domain.support.service.SupportAttachmentParts.Stored;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
@@ -34,6 +37,8 @@ public class SupportAttachmentService {
   private final SupportInquiryAttachmentRepository attachmentRepository;
   private final ObjectStorage objectStorage;
   private final AttachmentScanDispatcher scanDispatcher;
+  private final PartUploads partUploads;
+  private final SupportAttachmentParts parts;
   private final Clock clock;
 
   public SupportAttachmentService(
@@ -42,22 +47,23 @@ public class SupportAttachmentService {
       SupportInquiryAttachmentRepository attachmentRepository,
       ObjectStorage objectStorage,
       AttachmentScanDispatcher scanDispatcher,
+      PartUploads partUploads,
+      SupportAttachmentParts parts,
       Clock clock) {
     this.inquiryRepository = inquiryRepository;
     this.messageRepository = messageRepository;
     this.attachmentRepository = attachmentRepository;
     this.objectStorage = objectStorage;
     this.scanDispatcher = scanDispatcher;
+    this.partUploads = partUploads;
+    this.parts = parts;
     this.clock = clock;
   }
 
   @Transactional
   public SupportInquiryAttachmentResponse upload(
       StaffPrincipal principal, Long inquiryId, MultipartFile file, String messageIdInput) {
-    SupportInquiry inquiry =
-        inquiryRepository
-            .findForUpdateByRequester(inquiryId, principal.userId())
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    SupportInquiry inquiry = lockOwn(principal, inquiryId);
     if (file == null || file.isEmpty()) {
       throw CustomerInput.invalid("file", FieldErrorCode.REQUIRED, "파일이 필요합니다.");
     }
@@ -67,14 +73,10 @@ public class SupportAttachmentService {
     if (file.getSize() > AttachmentRules.MAX_BYTES) {
       throw new BusinessException(ErrorCode.ATTACHMENT_TOO_LARGE);
     }
-    if (attachmentRepository.countByInquiryIdAndUploadedByUserIdIsNotNull(inquiryId)
-        >= AttachmentRules.MAX_PER_INQUIRY) {
-      throw new BusinessException(ErrorCode.ATTACHMENT_LIMIT_EXCEEDED);
-    }
+    requireRoom(inquiryId);
     byte[] content = read(file);
     AttachmentRules.requireSignatureMatches(mediaType, content);
 
-    Instant now = clock.instant();
     String key =
         "support-inquiries/"
             + inquiryId
@@ -83,25 +85,116 @@ public class SupportAttachmentService {
             + AttachmentRules.extension(fileName);
     objectStorage.put(key, content, mediaType);
     try {
-      SupportInquiryAttachment saved =
-          attachmentRepository.saveAndFlush(
-              SupportInquiryAttachment.uploadedByRequester(
-                  inquiryId,
-                  messageId,
-                  principal.userId(),
-                  key,
-                  fileName,
-                  mediaType,
-                  content.length,
-                  now));
-      inquiry.requesterAdded(now);
-      inquiryRepository.saveAndFlush(inquiry);
-      scanDispatcher.dispatch(saved.getId());
-      return SupportInquiryMapper.toAttachment(saved);
+      return register(
+          principal,
+          new Place(inquiry, messageId),
+          new Stored(key, fileName, mediaType, content.length));
     } catch (RuntimeException e) {
       objectStorage.delete(key);
       throw e;
     }
+  }
+
+  private record Place(SupportInquiry inquiry, Long messageId) {}
+
+  public SupportInquiryAttachmentResponse uploadParts(
+      StaffPrincipal principal,
+      Long inquiryId,
+      MultipartFile file,
+      String messageIdInput,
+      long uploadId,
+      String originalName) {
+    partUploads.requireAssembling(PartUploads.Kind.SUPPORT_ATTACHMENT);
+    requireOwn(principal, inquiryId);
+    String fileName = SupportAttachmentParts.submittedName(file, originalName);
+    String mediaType = AttachmentRules.mediaTypeFor(fileName, null);
+    return parts.submit(
+        target(principal, inquiryId),
+        uploadId,
+        fileName,
+        mediaType,
+        content -> AttachmentRules.requireSignatureMatches(mediaType, content),
+        () -> lockPlace(principal, inquiryId, messageIdInput),
+        (place, stored) -> register(principal, place, stored));
+  }
+
+  public PartUploads.Progress startUpload(
+      StaffPrincipal principal, Long inquiryId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.SUPPORT_ATTACHMENT);
+    requireOwn(principal, inquiryId);
+    return partUploads.start(target(principal, inquiryId), request);
+  }
+
+  public PartUploads.Progress uploadProgress(
+      StaffPrincipal principal, Long inquiryId, Long uploadId) {
+    return partUploads.progress(target(principal, inquiryId), uploadId);
+  }
+
+  public void uploadPart(
+      StaffPrincipal principal,
+      Long inquiryId,
+      Long uploadId,
+      int index,
+      InputStream body,
+      long length) {
+    partUploads.requireReceiving(PartUploads.Kind.SUPPORT_ATTACHMENT);
+    requireOwn(principal, inquiryId);
+    partUploads.receive(target(principal, inquiryId), uploadId, index, body, length);
+  }
+
+  public void cancelUpload(StaffPrincipal principal, Long inquiryId, Long uploadId) {
+    partUploads.cancel(target(principal, inquiryId), uploadId);
+  }
+
+  private static PartUploads.Target target(StaffPrincipal principal, Long inquiryId) {
+    return new PartUploads.Target(
+        PartUploads.Kind.SUPPORT_ATTACHMENT, inquiryId, principal.userId(), null, null);
+  }
+
+  private void requireOwn(StaffPrincipal principal, Long inquiryId) {
+    inquiryRepository
+        .findByIdAndRequesterUserId(inquiryId, principal.userId())
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private SupportInquiry lockOwn(StaffPrincipal principal, Long inquiryId) {
+    return inquiryRepository
+        .findForUpdateByRequester(inquiryId, principal.userId())
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private Place lockPlace(StaffPrincipal principal, Long inquiryId, String messageIdInput) {
+    SupportInquiry inquiry = lockOwn(principal, inquiryId);
+    Long messageId = requesterMessage(inquiryId, principal.userId(), messageIdInput);
+    requireRoom(inquiryId);
+    return new Place(inquiry, messageId);
+  }
+
+  private void requireRoom(Long inquiryId) {
+    if (attachmentRepository.countByInquiryIdAndUploadedByUserIdIsNotNull(inquiryId)
+        >= AttachmentRules.MAX_PER_INQUIRY) {
+      throw new BusinessException(ErrorCode.ATTACHMENT_LIMIT_EXCEEDED);
+    }
+  }
+
+  private SupportInquiryAttachmentResponse register(
+      StaffPrincipal principal, Place place, Stored stored) {
+    Instant now = clock.instant();
+    SupportInquiryAttachment saved =
+        attachmentRepository.saveAndFlush(
+            SupportInquiryAttachment.uploadedByRequester(
+                place.inquiry().getId(),
+                place.messageId(),
+                principal.userId(),
+                stored.objectKey(),
+                stored.fileName(),
+                stored.mediaType(),
+                stored.size(),
+                now));
+    place.inquiry().requesterAdded(now);
+    inquiryRepository.saveAndFlush(place.inquiry());
+    scanDispatcher.dispatch(saved.getId());
+    return SupportInquiryMapper.toAttachment(saved);
   }
 
   @Transactional(readOnly = true)

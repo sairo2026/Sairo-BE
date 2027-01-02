@@ -24,9 +24,11 @@ public class PendingFiles {
   public enum Kind {
     PROPERTY_PHOTO("properties/[1-9][0-9]*/" + UUID + "\\.(jpg|png|webp)"),
     UPLOAD_PART(
-        "(contracts|office-registration|properties|import-batches)/[1-9][0-9]*/uploads/[1-9][0-9]*/"
+        "(contracts|office-registration|properties|import-batches|support-inquiries)"
+            + "/[1-9][0-9]*/uploads/[1-9][0-9]*/"
             + UUID),
-    CONTRACT_DOCUMENT("contracts/[1-9][0-9]*/documents/" + UUID + "\\.(pdf|jpg|png)");
+    CONTRACT_DOCUMENT("contracts/[1-9][0-9]*/documents/" + UUID + "\\.(pdf|jpg|png)"),
+    SUPPORT_ATTACHMENT("support-inquiries/[1-9][0-9]*/" + UUID + "\\.(pdf|jpg|jpeg|png)");
 
     private final Pattern key;
 

@@ -1,5 +1,9 @@
 SET search_path = pg_catalog, public;
 
+WITH operator_upload AS (
+    SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '177')
+           AND has_table_privilege('sairo_operator_runtime', to_regclass('public.import_upload'), 'INSERT') AS added
+)
 SELECT EXISTS (
     SELECT FROM public.flyway_schema_history WHERE success AND version = '142'
 )
@@ -34,9 +38,9 @@ AND NOT EXISTS (
         ('sairo_member_runtime', 'import_session', 'SELECT,INSERT,UPDATE', ''),
         ('sairo_operator_runtime', 'import_session', 'SELECT,DELETE', ''),
         ('sairo_member_runtime', 'import_upload', 'SELECT,INSERT,UPDATE', ''),
-        ('sairo_operator_runtime', 'import_upload', 'SELECT,DELETE', 'status,failure_code,updated_at'),
+        ('sairo_operator_runtime', 'import_upload', CASE WHEN (SELECT added FROM operator_upload) THEN 'SELECT,INSERT,DELETE' ELSE 'SELECT,DELETE' END, 'status,failure_code,updated_at'),
         ('sairo_member_runtime', 'import_upload_part', 'SELECT,INSERT,DELETE', ''),
-        ('sairo_operator_runtime', 'import_upload_part', 'SELECT,DELETE', '')
+        ('sairo_operator_runtime', 'import_upload_part', CASE WHEN (SELECT added FROM operator_upload) THEN 'SELECT,INSERT,DELETE' ELSE 'SELECT,DELETE' END, '')
     ) AS want(role_name, relation, allowed, update_columns)
     WHERE EXISTS (
         SELECT FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS privilege
@@ -57,7 +61,7 @@ AND NOT EXISTS (
         ('sairo_member_runtime', 'import_session_id_seq', true),
         ('sairo_operator_runtime', 'import_session_id_seq', false),
         ('sairo_member_runtime', 'import_upload_id_seq', true),
-        ('sairo_operator_runtime', 'import_upload_id_seq', false)
+        ('sairo_operator_runtime', 'import_upload_id_seq', (SELECT added FROM operator_upload))
     ) AS want(role_name, sequence, allowed)
     WHERE has_sequence_privilege(want.role_name, 'public.' || want.sequence, 'USAGE') IS DISTINCT FROM want.allowed
        OR has_sequence_privilege(want.role_name, 'public.' || want.sequence, 'SELECT, UPDATE')
