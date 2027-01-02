@@ -124,6 +124,37 @@ class ImportUploadDuplicateIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 시트를_고르지_않은_올리기와_고른_올리기를_확인_없이_함께_받지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long room = session(cookie);
+    long first = started(cookie, room, "");
+
+    assertExisting(start(cookie, room, ",\"sheetName\":\"고객\""), first, "UPLOADING");
+    assertThat(started(cookie, room, "")).isEqualTo(first);
+    assertThat(started(cookie, room, ",\"sheetName\":\"고객\",\"confirmDuplicate\":true"))
+        .isNotEqualTo(first);
+
+    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long otherRoom = session(other);
+    long named = started(other, otherRoom, ",\"sheetName\":\"고객\"");
+    assertExisting(start(other, otherRoom, ""), named, "UPLOADING");
+    assertThat(count("import_upload")).isEqualTo(3);
+  }
+
+  @Test
+  void 다른_직원은_같은_묶음에_파일을_올리지_못한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    long room = session(agent);
+    started(agent, room, "");
+
+    for (String extra : List.of("", ",\"confirmDuplicate\":true")) {
+      assertError(start(cookieOf(owner), room, extra), ErrorCode.FORBIDDEN);
+    }
+    assertThat(count("import_upload")).isEqualTo(1);
+  }
+
+  @Test
   void 실패하거나_취소한_올리기는_두_벌이_될_수_있을_때만_다시_접수를_막는다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long room = session(cookie);

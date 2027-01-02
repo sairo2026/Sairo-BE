@@ -191,7 +191,7 @@ public class ImportLargeUploadService {
       return resumable.get().id();
     }
     if (!confirmed) {
-      requireNotUploaded(principal, requestedSessionId, type, size, sha256);
+      requireNotUploaded(principal, requestedSessionId, type, size, sha256, sheetName);
     }
     requireSlot(principal);
     long sessionId;
@@ -223,10 +223,21 @@ public class ImportLargeUploadService {
   }
 
   private void requireNotUploaded(
-      StaffPrincipal principal, Long sessionId, ImportTargetType type, long size, String sha256) {
+      StaffPrincipal principal,
+      Long sessionId,
+      ImportTargetType type,
+      long size,
+      String sha256,
+      String sheetName) {
     uploads
         .findDuplicate(
-            principal.officeId(), principal.membershipId(), type, size, sha256, sessionId)
+            principal.officeId(),
+            principal.membershipId(),
+            type,
+            size,
+            sha256,
+            sessionId,
+            sheetName)
         .ifPresent(
             existing -> {
               throw BusinessException.withDetails(
