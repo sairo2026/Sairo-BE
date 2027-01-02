@@ -46,13 +46,13 @@ final class XlsxSheetReader {
 
   static void read(Path file, SheetRows rows, Runnable progress) throws Exception {
     try (XlsxArchive archive = XlsxArchive.open(file, progress);
-        OPCPackage pkg = OPCPackage.open(archive)) {
-      read(pkg, new BoundedSharedStrings(pkg), rows, archive::startSheets);
+        OPCPackage pkg = OPCPackage.open(archive);
+        SpooledSharedStrings strings = SpooledSharedStrings.read(pkg)) {
+      read(pkg, strings, rows, archive::startSheets);
     }
   }
 
-  private static void read(
-      OPCPackage pkg, SharedStrings strings, SheetRows rows, Runnable beforeSheets)
+  static void read(OPCPackage pkg, SharedStrings strings, SheetRows rows, Runnable beforeSheets)
       throws Exception {
     XSSFReader reader = new XSSFReader(pkg);
     StylesTable styles = reader.getStylesTable();

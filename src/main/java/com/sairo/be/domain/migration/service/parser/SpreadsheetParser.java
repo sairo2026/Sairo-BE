@@ -7,6 +7,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -134,9 +135,12 @@ public final class SpreadsheetParser {
     }
   }
 
-  private static BusinessException rejected(Throwable error) {
+  private static RuntimeException rejected(Throwable error) {
     if (error instanceof BusinessException business) {
       return business;
+    }
+    if (error instanceof UncheckedIOException storage) {
+      return storage;
     }
     if (error instanceof EncryptedDocumentException) {
       return new BusinessException(ErrorCode.ENCRYPTED_FILE_REJECTED);

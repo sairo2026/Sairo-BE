@@ -22,7 +22,7 @@ final class XlsxArchive implements ZipEntrySource {
 
   static final int MAX_ENTRIES = 20_000;
   static final long MAX_SHEET_BYTES = 1024L * 1024 * 1024;
-  static final long MAX_SHARED_STRINGS_BYTES = 128L * 1024 * 1024;
+  static final long MAX_SHARED_STRINGS_BYTES = 1024L * 1024 * 1024;
   static final long MAX_TOTAL_BYTES = 1536L * 1024 * 1024;
 
   private static final long RATIO_GRACE_BYTES = 100L * 1024;
