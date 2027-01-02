@@ -79,8 +79,7 @@ public class ImportUploadRepository {
       long fileSize,
       String fileSha256,
       int partBytes,
-      int partCount,
-      String selectedSheet) {}
+      int partCount) {}
 
   public static boolean keepsParts(String failureCode) {
     return INTERNAL_ERROR.equals(failureCode) || SHEET_REQUIRED.equals(failureCode);
@@ -106,10 +105,10 @@ public class ImportUploadRepository {
     return jdbc.sql(
             """
             INSERT INTO import_upload (office_id, membership_id, session_id, target_type,
-                file_name, file_size, file_sha256, part_bytes, part_count, selected_sheet_name,
-                created_at, updated_at)
+                file_name, file_size, file_sha256, part_bytes, part_count, created_at,
+                updated_at)
             VALUES (:office, :member, :session, :type, :name, :size, :sha, :partBytes, :parts,
-                :sheet, :now, :now)
+                :now, :now)
             RETURNING id
             """)
         .param("office", upload.officeId())
@@ -121,7 +120,6 @@ public class ImportUploadRepository {
         .param("sha", upload.fileSha256())
         .param("partBytes", upload.partBytes())
         .param("parts", upload.partCount())
-        .param("sheet", upload.selectedSheet())
         .param("now", Timestamp.from(now))
         .query(Long.class)
         .single();
@@ -154,15 +152,13 @@ public class ImportUploadRepository {
       ImportTargetType type,
       long size,
       String sha256,
-      Long sessionId,
-      String sheetName) {
+      Long sessionId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
                 + " FROM import_upload u WHERE office_id = :office AND membership_id = :member"
                 + " AND status = 'UPLOADING' AND target_type = :type AND file_size = :size"
                 + " AND file_sha256 = :sha"
-                + " AND selected_sheet_name IS NOT DISTINCT FROM CAST(:sheet AS varchar)"
                 + (sessionId == null
                     ? " AND EXISTS (SELECT 1 FROM import_session s WHERE s.id = u.session_id"
                         + " AND s.auto_created)"
@@ -173,7 +169,6 @@ public class ImportUploadRepository {
         .param("type", type.name())
         .param("size", size)
         .param("sha", sha256)
-        .param("sheet", sheetName)
         .param("session", sessionId)
         .query(ImportUploadRepository::map)
         .optional();
@@ -185,16 +180,13 @@ public class ImportUploadRepository {
       ImportTargetType type,
       long size,
       String sha256,
-      Long sessionId,
-      String sheetName) {
+      Long sessionId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
                 + " FROM import_upload u WHERE office_id = :office AND membership_id = :member"
                 + " AND (status IN ('SPLITTING', 'COMPLETED') OR created_files > 0"
-                + " OR status = 'FAILED' AND failure_code IN ('INTERNAL_ERROR', 'SHEET_REQUIRED')"
-                + " OR status = 'UPLOADING' AND (selected_sheet_name IS NULL"
-                + " OR CAST(:sheet AS varchar) IS NULL))"
+                + " OR status = 'FAILED' AND failure_code IN ('INTERNAL_ERROR', 'SHEET_REQUIRED'))"
                 + " AND target_type = :type AND file_size = :size AND file_sha256 = :sha"
                 + (sessionId == null
                     ? " AND EXISTS (SELECT 1 FROM import_session s WHERE s.id = u.session_id"
@@ -206,7 +198,6 @@ public class ImportUploadRepository {
         .param("type", type.name())
         .param("size", size)
         .param("sha", sha256)
-        .param("sheet", sheetName)
         .param("session", sessionId)
         .query(ImportUploadRepository::map)
         .optional();

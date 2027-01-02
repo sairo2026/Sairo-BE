@@ -190,6 +190,15 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
 
       assertThat(result.get("status").asString()).as(total).isEqualTo("FAILED");
       assertThat(result.get("failureCode").asString()).as(total).isEqualTo("INTERNAL_ERROR");
+      assertThat(result.get("retryable").asBoolean()).as(total).isTrue();
+      assertThat(count("import_upload_part")).as(total).isOne();
+      long batches = count("import_batch");
+
+      jdbcTemplate.update(
+          "UPDATE import_upload SET " + total + " = " + total + " - 1 WHERE id = ?", id);
+      assertThat(complete(cookie, id).get("status").asString()).as(total).isEqualTo("COMPLETED");
+      assertThat(count("import_batch")).as(total).isEqualTo(batches);
+      assertThat(count("import_upload_part")).as(total).isZero();
     }
   }
 
@@ -349,7 +358,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.uploads[0].status").value("COMPLETED"));
   }
 
-  private long sentWorkbook(Cookie cookie, String sheetField) throws Exception {
+  private long sentWorkbook(Cookie cookie) throws Exception {
     byte[] content =
         xlsx(
             sheets(
@@ -369,9 +378,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
                                 + content.length
                                 + ",\"sha256\":\""
                                 + HmacSupport.sha256Hex(content)
-                                + "\",\"targetType\":\"CUSTOMER\""
-                                + sheetField
-                                + "}",
+                                + "\",\"targetType\":\"CUSTOMER\"}",
                             cookie))
                     .andExpect(status().isCreated())
                     .andReturn())
@@ -384,7 +391,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 줄이_있는_시트가_여럿이면_고른_시트만_나눈다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long id = sentWorkbook(cookie, "");
+    long id = sentWorkbook(cookie);
 
     JsonNode waiting = complete(cookie, id);
     assertThat(waiting.get("status").asString()).isEqualTo("FAILED");
@@ -407,8 +414,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
         .containsExactly("고객 고객 2-3행.csv");
   }
 
-  private JsonNode startIn(Cookie cookie, byte[] content, Long sessionId, String sheet)
-      throws Exception {
+  private JsonNode startIn(Cookie cookie, byte[] content, Long sessionId) throws Exception {
     return AuthFlowSupport.json(
         mockMvc
             .perform(
@@ -420,9 +426,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
                         + HmacSupport.sha256Hex(content)
                         + "\",\"targetType\":\"CUSTOMER\",\"sessionId\":"
                         + sessionId
-                        + ",\"sheetName\":\""
-                        + sheet
-                        + "\"}",
+                        + "}",
                     cookie))
             .andExpect(status().isCreated())
             .andReturn());
@@ -439,25 +443,19 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 같은_파일이라도_다른_묶음이나_다른_시트를_고르면_먼저_올리던_것을_바꾸지_않는다() throws Exception {
+  void 같은_파일이라도_묶음이_다르면_먼저_올리던_것을_바꾸지_않는다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     byte[] content = customerCsv("C-1,가람,,,");
     long roomA = session(cookie);
     long roomB = session(cookie);
-    JsonNode first = startIn(cookie, content, roomA, "가");
+    JsonNode first = startIn(cookie, content, roomA);
     long id = first.get("uploadId").longValue();
 
-    JsonNode other = startIn(cookie, content, roomB, "나");
+    JsonNode other = startIn(cookie, content, roomB);
     assertThat(other.get("uploadId").longValue()).isNotEqualTo(id);
     assertThat(other.get("sessionId").longValue()).isEqualTo(roomB);
-    mockMvc
-        .perform(deleteAs(UPLOADS + "/" + other.get("uploadId").longValue(), cookie))
-        .andExpect(status().isNoContent());
-    JsonNode sheet = startIn(cookie, content, roomA, "나");
-    assertThat(sheet.get("uploadId").longValue()).isNotEqualTo(id);
-
-    assertThat(view(cookie, id).get("selectedSheetName").asString()).isEqualTo("가");
-    assertThat(startIn(cookie, content, roomA, "가").get("uploadId").longValue()).isEqualTo(id);
+    assertThat(view(cookie, id).get("sessionId").longValue()).isEqualTo(roomA);
+    assertThat(startIn(cookie, content, roomA).get("uploadId").longValue()).isEqualTo(id);
   }
 
   @Test
@@ -500,8 +498,11 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 나누기를_시작한_뒤에_다른_시트를_고르면_거절한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long id = sentWorkbook(cookie, ",\"sheetName\":\"고객\"");
-    complete(cookie, id);
+    long id = sentWorkbook(cookie);
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "{\"sheetName\":\"고객\"}", cookie))
+        .andExpect(status().isOk());
+    assertThat(view(cookie, id).get("status").asString()).isEqualTo("COMPLETED");
 
     assertError(
         mockMvc.perform(
@@ -515,7 +516,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 실패한_올리기를_다시_나눌_때도_사무소의_동시_두_건_한도를_지킨다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long waiting = sentWorkbook(cookie, "");
+    long waiting = sentWorkbook(cookie);
     assertThat(complete(cookie, waiting).get("failureCode").asString()).isEqualTo("SHEET_REQUIRED");
     long one = started(cookie, customerCsv("C-1,가람,,,")).get("uploadId").longValue();
     started(cookie, customerCsv("C-2,나래,,,"));
@@ -533,10 +534,11 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 처음에_고른_시트는_이어서_나눌_때도_그대로_쓴다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long id = sentWorkbook(cookie, ",\"sheetName\":\"고객\"");
+    long id = sentWorkbook(cookie);
     jdbcTemplate.update(
         "UPDATE import_upload SET status = 'SPLITTING', total_rows = 2, total_files = 1,"
-            + " run_token = 1, run_attempts = 1, heartbeat_at = now() - interval '5 minutes'"
+            + " selected_sheet_name = '고객', run_token = 1, run_attempts = 1,"
+            + " heartbeat_at = now() - interval '5 minutes'"
             + " WHERE id = ?",
         id);
 

@@ -131,7 +131,10 @@ public class ImportLargeUploadService {
       throw ImportRequestParser.invalid(
           "sha256", FieldErrorCode.INVALID_FORMAT, "소문자 64자리 16진수여야 합니다.");
     }
-    String sheetName = sheetName(request.sheetName());
+    if (sheetName(request.sheetName()) != null) {
+      throw ImportRequestParser.invalid(
+          "sheetName", FieldErrorCode.NOT_ALLOWED, "시트는 파일을 다 보낸 뒤에 고릅니다.");
+    }
     ObjectNode body =
         JsonNodeFactory.instance
             .objectNode()
@@ -140,9 +143,6 @@ public class ImportLargeUploadService {
             .put("sha256", sha256)
             .put("targetType", type.name())
             .put("sessionId", request.sessionId());
-    if (sheetName != null) {
-      body.put("sheetName", sheetName);
-    }
     boolean confirmed = Boolean.TRUE.equals(request.confirmDuplicate());
     if (confirmed) {
       body.put("confirmDuplicate", true);
@@ -156,15 +156,7 @@ public class ImportLargeUploadService {
             ImportSessionService.Receipt.class,
             () ->
                 new ImportSessionService.Receipt(
-                    open(
-                        principal,
-                        request.sessionId(),
-                        type,
-                        fileName,
-                        size,
-                        sha256,
-                        sheetName,
-                        confirmed)));
+                    open(principal, request.sessionId(), type, fileName, size, sha256, confirmed)));
     return view(own(principal, receipt.id(), false));
   }
 
@@ -175,23 +167,16 @@ public class ImportLargeUploadService {
       String fileName,
       long size,
       String sha256,
-      String sheetName,
       boolean confirmed) {
     lockSlots(principal);
     Optional<Upload> resumable =
         uploads.findResumable(
-            principal.officeId(),
-            principal.membershipId(),
-            type,
-            size,
-            sha256,
-            requestedSessionId,
-            sheetName);
+            principal.officeId(), principal.membershipId(), type, size, sha256, requestedSessionId);
     if (resumable.isPresent()) {
       return resumable.get().id();
     }
     if (!confirmed) {
-      requireNotUploaded(principal, requestedSessionId, type, size, sha256, sheetName);
+      requireNotUploaded(principal, requestedSessionId, type, size, sha256);
     }
     requireSlot(principal);
     long sessionId;
@@ -217,27 +202,15 @@ public class ImportLargeUploadService {
             size,
             sha256,
             partBytes,
-            (int) ((size + partBytes - 1) / partBytes),
-            sheetName),
+            (int) ((size + partBytes - 1) / partBytes)),
         clock.instant());
   }
 
   private void requireNotUploaded(
-      StaffPrincipal principal,
-      Long sessionId,
-      ImportTargetType type,
-      long size,
-      String sha256,
-      String sheetName) {
+      StaffPrincipal principal, Long sessionId, ImportTargetType type, long size, String sha256) {
     uploads
         .findDuplicate(
-            principal.officeId(),
-            principal.membershipId(),
-            type,
-            size,
-            sha256,
-            sessionId,
-            sheetName)
+            principal.officeId(), principal.membershipId(), type, size, sha256, sessionId)
         .ifPresent(
             existing -> {
               throw BusinessException.withDetails(
