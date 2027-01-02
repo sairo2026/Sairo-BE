@@ -20,6 +20,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -603,6 +604,25 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
           }
           return null;
         });
+    for (String path : List.of("/actuator/health", "/api/customers")) {
+      jobs.add(
+          () -> {
+            Path answers = Path.of("/tmp/answers.txt");
+            while (working.get()) {
+              long asked = ManagementFactory.getRuntimeMXBean().getUptime();
+              int answer =
+                  mockMvc.perform(authedGet(path, busy)).andReturn().getResponse().getStatus();
+              long answered = ManagementFactory.getRuntimeMXBean().getUptime();
+              Files.writeString(
+                  answers,
+                  "%d %d %d %s%n".formatted(asked, answered - asked, answer, path),
+                  StandardOpenOption.CREATE,
+                  StandardOpenOption.APPEND);
+              Thread.sleep(200);
+            }
+            return null;
+          });
+    }
     return all(jobs);
   }
 
