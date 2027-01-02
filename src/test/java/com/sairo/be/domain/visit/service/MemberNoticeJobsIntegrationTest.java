@@ -99,6 +99,7 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
     String base = "http://127.0.0.1:" + PROVIDER.getAddress().getPort();
     registry.add("sairo.batch.enabled", () -> "false");
     registry.add("sairo.push.enabled", () -> "true");
+    registry.add("sairo.push.audience", () -> "ALL");
     registry.add("sairo.push.fcm.project-id", () -> "sairo-push-test");
     registry.add("sairo.push.fcm.service-account", () -> account);
     registry.add("sairo.push.fcm.base-url", () -> base);
@@ -122,7 +123,7 @@ class MemberNoticeJobsIntegrationTest extends VisitOutcomeTestBase {
     assertThat(batchEnabled).isFalse();
     jdbcTemplate.update(
         "INSERT INTO notification_feed_state (name, active_since, last_run_at) SELECT"
-            + " name, now() - interval '1 minute', now() FROM unnest(ARRAY['PUSH',"
+            + " name, now() - interval '1 minute', now() FROM unnest(ARRAY['PUSH:ALL',"
             + " 'VISIT', 'IMPORT']) AS name");
     RequestFixture f = requestFixture();
     TestData.Staff agent = staffIn(f.owner().office(), OfficeMembershipRole.AGENT);

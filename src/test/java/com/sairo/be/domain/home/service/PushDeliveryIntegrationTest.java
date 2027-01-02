@@ -7,6 +7,8 @@ import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
 import com.sairo.be.domain.home.repository.PushDeliveryRepository;
 import com.sairo.be.domain.home.repository.PushPreferenceRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MemberDevicePurge;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
@@ -119,9 +121,21 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
     time.pass(Duration.ofSeconds(15));
   }
 
+  private static PushAudience listed(Long... offices) {
+    return new PushAudience(
+        "LISTED",
+        java.util.Arrays.stream(offices)
+            .map(String::valueOf)
+            .collect(java.util.stream.Collectors.joining(",")));
+  }
+
   private PushDeliveryService service() {
+    return service(new PushAudience("ALL", ""));
+  }
+
+  private PushDeliveryService service(PushAudience audience) {
     return new PushDeliveryService(
-        repository, preferences, access, emails, feed, provider, cipher, time);
+        repository, preferences, access, emails, feed, provider, audience, cipher, time);
   }
 
   private long device(long userId, String address, Instant registeredAt) {
@@ -423,6 +437,91 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 목록에_든_사무소에만_행을_만들고_목록이_비었으면_아무것도_하지_않는다() {
+    jdbcTemplate.update("DELETE FROM notification_feed_state");
+    TestData.Staff outside = newStaff(OfficeMembershipRole.OWNER);
+    device(outside.user().getId(), "outside", START);
+    PushDeliveryService nobody = service(listed());
+    PushDeliveryService only = service(listed(owner.office().getId()));
+    assertThat(nobody.run()).isZero();
+    assertThat(jdbcTemplate.queryForList("SELECT * FROM notification_feed_state")).isEmpty();
+    only.run();
+    time.pass(Duration.ofSeconds(15));
+    long mine = security();
+    long withoutOffice = notice(owner.user().getId(), null, "TERMS_CHANGED", "NONE", null);
+    notice(outside.user().getId(), outside.office().getId(), "SECURITY_ALERT", "NONE", null);
+    notice(outside.user().getId(), null, "TERMS_CHANGED", "NONE", null);
+    notice(outside.user().getId(), owner.office().getId(), "SECURITY_ALERT", "NONE", null);
+
+    assertThat(nobody.run()).isZero();
+    assertThat(only.run()).isEqualTo(2);
+
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT notification_id FROM push_delivery ORDER BY notification_id", Long.class))
+        .containsExactly(mine, withoutOffice);
+    assertThat(provider.messages)
+        .extracting(PushSender.PushMessage::address)
+        .containsOnly("owner-phone");
+  }
+
+  @Test
+  void 모두로_넓혀도_지난_알림은_나가지_않고_좁히면_대기분도_보내지_않는다() {
+    jdbcTemplate.update("DELETE FROM notification_feed_state");
+    TestData.Staff outside = newStaff(OfficeMembershipRole.OWNER);
+    device(outside.user().getId(), "outside", START);
+    PushDeliveryService only = service(listed(owner.office().getId()));
+    PushDeliveryService everyone = service();
+    only.run();
+    time.pass(Duration.ofSeconds(15));
+    long old =
+        notice(outside.user().getId(), outside.office().getId(), "SECURITY_ALERT", "NONE", null);
+    only.run();
+    time.pass(Duration.ofSeconds(15));
+
+    assertThat(everyone.run()).isZero();
+    time.pass(Duration.ofSeconds(15));
+    provider.result = PushSender.Result.of(PushSender.Outcome.RETRY, "TIMEOUT");
+    long fresh =
+        notice(outside.user().getId(), outside.office().getId(), "SECURITY_ALERT", "NONE", null);
+    everyone.run();
+    assertThat(provider.messages).hasSize(1);
+    assertThat(jdbcTemplate.queryForList("SELECT notification_id FROM push_delivery", Long.class))
+        .containsExactly(fresh)
+        .doesNotContain(old);
+
+    provider.result = PushSender.Result.of(PushSender.Outcome.ACCEPTED, null);
+    time.pass(Duration.ofMinutes(2));
+    assertThat(only.run()).isZero();
+    assertThat(provider.messages).hasSize(1);
+    assertThat(state(fresh)).isEqualTo("SKIPPED NOT_IN_AUDIENCE");
+  }
+
+  @Test
+  void 수신_설정은_목록에_든_사무소에만_열린다() {
+    long user = owner.user().getId();
+    long office = owner.office().getId();
+    PushPreferenceService open = new PushPreferenceService(preferences, time, listed(office), true);
+    assertThat(open.get(user, office).categories()).hasSize(5);
+    for (PushPreferenceService closed :
+        List.of(
+            new PushPreferenceService(preferences, time, listed(office + 1), true),
+            new PushPreferenceService(preferences, time, listed(), true),
+            new PushPreferenceService(preferences, time, new PushAudience("ALL", ""), false))) {
+      assertNotFound(() -> closed.get(user, office));
+      assertNotFound(() -> closed.update(user, office, Map.of("VISIT", false)));
+    }
+    assertNotFound(() -> open.get(user, null));
+  }
+
+  private static void assertNotFound(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+    org.assertj.core.api.Assertions.assertThatThrownBy(call)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  @Test
   void 보내던_서버가_사라지면_다른_서버가_십_분_뒤에_한_번만_보낸다() {
     provider.result = PushSender.Result.of(PushSender.Outcome.UNAUTHORIZED, "TOKEN_REJECTED");
     long id = security();
@@ -602,6 +701,21 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
               "REVOKE SELECT (session_hash) ON public.mobile_device FROM " + DeployedRoles.OPERATOR,
               "GRANT DELETE ON public.notification_feed_state TO " + DeployedRoles.MEMBER));
       roles.assertVerifyRejects(MIGRATION, drift);
+      roles.assertVerifyRejects(
+          128,
+          List.of(
+              "GRANT SELECT (token_cipher) ON public.mobile_device TO " + DeployedRoles.OPERATOR,
+              "GRANT SELECT (token_hash) ON public.mobile_device TO " + DeployedRoles.OPERATOR,
+              "GRANT SELECT ON public.mobile_device TO " + DeployedRoles.OPERATOR));
+      for (String column : List.of("token_cipher", "token_hash")) {
+        RuntimeRoleDataSource.as(
+            dataSource,
+            DeployedRoles.OPERATOR,
+            () ->
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> jdbcTemplate.queryForList("SELECT " + column + " FROM mobile_device"))
+                    .hasStackTraceContaining("permission denied"));
+      }
     } finally {
       roles.remove();
     }

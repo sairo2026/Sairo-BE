@@ -54,7 +54,9 @@ public class PushDeliveryRepository {
       Collection<String> types,
       Collection<String> laterTypes,
       Instant laterAt,
-      Duration lifetime) {
+      Duration lifetime,
+      boolean everyone,
+      Collection<Long> offices) {
     return jdbcClient
         .sql(
             """
@@ -70,6 +72,9 @@ public class PushDeliveryRepository {
                    AND n.created_at >= GREATEST(CAST(:since AS timestamptz), d.created_at)
              WHERE d.session_hash IS NOT NULL AND d.last_registered_at > :deviceSince
                AND n.notification_type IN (:types)
+               AND (:everyone OR (COALESCE(n.office_id IN (:offices), true) AND EXISTS (
+                     SELECT FROM office_membership m WHERE m.user_id = d.user_id
+                        AND m.status = 'APPROVED' AND m.office_id IN (:offices))))
                AND NOT EXISTS (SELECT FROM push_delivery p
                                 WHERE p.notification_id = n.id AND p.device_id = d.id)
              ORDER BY n.id, d.id
@@ -82,6 +87,8 @@ public class PushDeliveryRepository {
         .param("since", Timestamp.from(since))
         .param("deviceSince", Timestamp.from(deviceSince))
         .param("types", types)
+        .param("everyone", everyone)
+        .param("offices", offices.isEmpty() ? List.of(0L) : offices)
         .update();
   }
 
@@ -197,6 +204,16 @@ public class PushDeliveryRepository {
         .query(Boolean.class)
         .optional()
         .orElse(true);
+  }
+
+  public Optional<Long> officeOf(long userId) {
+    return jdbcClient
+        .sql(
+            "SELECT office_id FROM office_membership WHERE user_id = :user AND status = 'APPROVED'"
+                + " ORDER BY id LIMIT 1")
+        .param("user", userId)
+        .query(Long.class)
+        .optional();
   }
 
   public boolean accept(Claimed row, Instant now) {

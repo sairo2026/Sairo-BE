@@ -26,28 +26,31 @@ public class PushPreferenceService {
 
   private final PushPreferenceRepository repository;
   private final Clock clock;
+  private final PushAudience audience;
   private final boolean enabled;
 
   public PushPreferenceService(
       PushPreferenceRepository repository,
       Clock clock,
+      PushAudience audience,
       @Value("${sairo.push.enabled:false}") boolean enabled) {
     this.repository = repository;
     this.clock = clock;
+    this.audience = audience;
     this.enabled = enabled;
   }
 
   @Transactional(readOnly = true)
-  public PushPreferencesResponse get(long userId) {
-    requireOpen();
+  public PushPreferencesResponse get(long userId, Long officeId) {
+    requireOpen(officeId);
     Map<String, Boolean> categories = new LinkedHashMap<>();
     repository.optionalCategories(userId).forEach((key, on) -> categories.put(key.name(), on));
     return new PushPreferencesResponse(categories, MANDATORY);
   }
 
   @Transactional
-  public PushPreferencesResponse update(long userId, Map<String, Boolean> changes) {
-    requireOpen();
+  public PushPreferencesResponse update(long userId, Long officeId, Map<String, Boolean> changes) {
+    requireOpen(officeId);
     Map<PushCategory, Boolean> accepted = new TreeMap<>();
     changes.forEach(
         (name, enabled) -> {
@@ -63,11 +66,11 @@ public class PushPreferenceService {
         });
     Instant now = clock.instant();
     accepted.forEach((category, enabled) -> repository.save(userId, category, enabled, now));
-    return get(userId);
+    return get(userId, officeId);
   }
 
-  private void requireOpen() {
-    if (!enabled) {
+  private void requireOpen(Long officeId) {
+    if (!enabled || !audience.includes(officeId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
   }

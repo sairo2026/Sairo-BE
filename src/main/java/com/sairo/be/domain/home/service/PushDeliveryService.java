@@ -30,7 +30,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class PushDeliveryService {
 
-  static final String FEED = "PUSH";
   static final Duration LONGEST_GAP = Duration.ofMinutes(5);
   static final Duration LIFETIME = Duration.ofHours(24);
   static final Duration DEVICE_LIFETIME = Duration.ofDays(30);
@@ -57,6 +56,7 @@ public class PushDeliveryService {
   private final NotificationDeliveryRepository emails;
   private final NotificationFeed feed;
   private final PushSender sender;
+  private final PushAudience audience;
   private final TextCipher cipher;
   private final Clock clock;
   private volatile Instant pausedUntil = Instant.EPOCH;
@@ -70,6 +70,7 @@ public class PushDeliveryService {
       NotificationDeliveryRepository emails,
       NotificationFeed feed,
       PushSender sender,
+      PushAudience audience,
       TextCipher cipher,
       Clock clock) {
     this.repository = repository;
@@ -78,16 +79,17 @@ public class PushDeliveryService {
     this.emails = emails;
     this.feed = feed;
     this.sender = sender;
+    this.audience = audience;
     this.cipher = cipher;
     this.clock = clock;
   }
 
   public int run() {
-    if (!sender.ready()) {
+    if (!sender.ready() || audience.nobody()) {
       return 0;
     }
     Instant now = clock.instant();
-    Window window = feed.enter(FEED, now, LONGEST_GAP);
+    Window window = feed.enter(audience.feedName(), now, LONGEST_GAP);
     if (window.started()) {
       repository.expireAllPending(now);
     }
@@ -104,7 +106,9 @@ public class PushDeliveryService {
             .atTime(CONTRACT_HOUR, 0)
             .atZone(TimeRules.DISPLAY_ZONE)
             .toInstant(),
-        LIFETIME);
+        LIFETIME,
+        audience.everyone(),
+        audience.offices());
     return sendDue();
   }
 
@@ -182,6 +186,11 @@ public class PushDeliveryService {
         || row.deviceUserId() != row.recipientUserId()
         || !row.registeredAt().isAfter(now.minus(DEVICE_LIFETIME))) {
       return "DEVICE_INACTIVE";
+    }
+    if (!audience.everyone()
+        && ((row.officeId() != null && !audience.includes(row.officeId()))
+            || !audience.includes(repository.officeOf(row.recipientUserId()).orElse(null)))) {
+      return "NOT_IN_AUDIENCE";
     }
     if (row.read()) {
       return "ALREADY_READ";

@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.push.enabled=true")
+@TestPropertySource(properties = {"sairo.push.enabled=true", "sairo.push.audience=ALL"})
 class PushPreferenceIntegrationTest extends PropertyIntegrationTestBase {
 
   private static final String PREFERENCES = "/api/me/push-preferences";
