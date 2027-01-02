@@ -241,7 +241,7 @@ jobs:
   overlap:
     if: ${{ inputs.enforce_overlap_slo || inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 355
 
     services:
       redis:
@@ -256,6 +256,8 @@ jobs:
 
     env:
       PERF_MODE: ${{ inputs.mode }}
+      PERF_TASK_SIZES: 'true'
+      TASK_BEFORE_SHA: 874be453fed22beaffab32256d6230c9073591a6
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
@@ -297,7 +299,7 @@ jobs:
       - name: Stop a diagnostic early on a CPU that is not requested
         if: ${{ !inputs.enforce_overlap_slo }}
         env:
-          WANTED_CPUS: "8370C|9V74"
+          WANTED_CPUS: "."
         run: |
           model="$(lscpu | sed -n 's/^Model name: *//p')"
           mkdir -p publish

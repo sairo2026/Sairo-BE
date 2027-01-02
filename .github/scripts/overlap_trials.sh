@@ -462,6 +462,12 @@ SQL
     fi
   } | LC_ALL=C sort -t'|' -k1,1 | cmp - "$PUBLISH/indexes-fixture.txt" || exit 1
 fi
+if [[ "${PERF_TASK_SIZES:-false}" == true ]]; then
+  [[ "$PERF_ENFORCE" == false && ( "$TRIAL_ORDER" == s,t || "$TRIAL_ORDER" == t,s ) ]] || exit 1
+  source "$HEAD_DIR/.github/scripts/task_sizes.sh"
+  prepare_task_sizes || exit 1
+  ORDER=()
+fi
 for i in "${!ORDER[@]}"; do
   template=sairo
   if [[ "$fixture" == true && "${ORDER[$i]}" == t ]]; then
@@ -533,6 +539,10 @@ if (( cpu_cap > 0 )); then
   fi
 fi
 source "$HEAD_DIR/.github/scripts/settle_trial.sh"
+if [[ "${PERF_TASK_SIZES:-false}" == true ]]; then
+  measure_task_sizes
+  exit $?
+fi
 printf 'enforce=%s\norder=%s\n' "$PERF_ENFORCE" "$TRIAL_ORDER" > "$PUBLISH/trial-plan.txt" || exit 1
 status=0
 probe_new_migrations || status=1
