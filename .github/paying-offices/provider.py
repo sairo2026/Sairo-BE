@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {
                     "mId": "synthetic-merchant", "customerKey": body["customerKey"],
                     "billingKey": f"synthetic-billing-key-{issued}", "method": "카드",
-                    "card": {"issuerCode": "61", "number": f"12345678****{issued % 10}23*"}})
+                    "card": {"issuerCode": "61", "number": f"12345678****{body['authKey'][-1]}23*"}})
             if path.endswith("/cancel"):
                 note("cancel", path)
                 return self.reply(500, {"code": "UNEXPECTED_CANCEL"})

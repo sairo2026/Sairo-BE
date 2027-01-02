@@ -7,8 +7,12 @@ permissions:
 env:
   IMAGES: "53212062046"
 jobs:
-  stopped:
+  rehearsal:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [stopped, rest]
     timeout-minutes: 90
     permissions:
       contents: read
@@ -32,10 +36,10 @@ jobs:
           done
           rm -rf images
           python3 -m pip install --quiet --break-system-packages "psycopg[binary]==3.2.13"
-      - run: bash .github/paying-offices/stopped.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
+      - run: bash .github/paying-offices/${{ matrix.part }}.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: stopped
+          name: ${{ matrix.part }}
           path: ${{ runner.temp }}/rehearsal/out
           retention-days: 14

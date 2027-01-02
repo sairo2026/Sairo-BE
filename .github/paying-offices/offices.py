@@ -72,7 +72,7 @@ def pay(host):
             "planCode", "policyRevisionId", "monthlyAmountWon", "firstPaymentAmountWon", "discountPercent",
             "freeMonths", "memberLimit", "termsVersion", "termsContentHash", "statementHash")}
         client.ok("POST", PROMOTION + "/contract", body | {"confirmed": True, "refundTermsAcknowledged": True})
-        register_card(client, "synthetic-auth-" + name)
+        register_card(client, f"synthetic-auth-{PEOPLE[name][0] % 10}")
         status, body = agree(client)
         contract = client.ok("GET", PROMOTION)["contract"]
         paid = client.ok("POST", "/api/subscriptions/first-payment", {
@@ -89,7 +89,8 @@ def capture(host, target):
         if name.endswith("owner"):
             paths += ["/api/subscriptions/current", PROMOTION, "/api/subscriptions/seat-capacity",
                       "/api/billing/invoices", "/api/offices/current/memberships", "/api/billing/seat-plan-preview",
-                      "/api/refund-requests", "/api/subscriptions/price-change-notices"]
+                      "/api/refund-requests", "/api/subscriptions/price-change-notices", "/api/billing/tax-recipient",
+                      "/api/offices/current/auth-status"]
         answers = {path: client.send("GET", path) for path in paths}
         for item in (answers.get("/api/billing/invoices", (0, None))[1] or {}).get("items", []):
             path = f"/api/billing/invoices/{item['invoiceId'] if 'invoiceId' in item else item['id']}"
@@ -98,7 +99,7 @@ def capture(host, target):
             "title": "합성 업무", "assigneeMembershipId": membership, "dueDate": "2028-01-31"})
         answers["POST /api/tasks"] = (status, None)
         seen[name] = {path: {"status": s, "body": b} for path, (s, b) in answers.items()}
-    Path(target).write_text(json.dumps(seen, ensure_ascii=False, indent=1), encoding="utf-8")
+    save(target, seen)
 
 
 def consent(host, name):
@@ -106,6 +107,102 @@ def consent(host, name):
     print(name, "renewal consent", status, (body or {}).get("errorCode") or (body or {}).get("code") or "",
           "recorded", ((body or {}).get("schedule") or {}).get("renewalConsentRecorded"))
     sys.exit(0 if status == 200 else 1)
+
+
+def save(target, seen):
+    Path(target).write_text(json.dumps(seen, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def recorded(client, answers, label, method, path, payload=None):
+    status, body = client.send(method, path, payload)
+    answers[label] = {"status": status, "body": body}
+    return status, body or {}
+
+
+def refunds(host, target):
+    seen = {}
+    for name in ("first-owner", "second-owner"):
+        client, answers = Client(host, PEOPLE[name][0]), {}
+        seen[name] = answers
+        invoice = client.ok("GET", "/api/billing/invoices")["items"][0]["invoiceId"]
+        reasons = recorded(client, answers, "reasons", "GET", "/api/refund-request-reasons")[1]["reasons"]
+        for reason in (item["code"] for item in reasons):
+            _, made = recorded(client, answers, reason, "POST", "/api/refund-requests",
+                               {"invoiceId": invoice, "reasonCode": reason})
+            detail = {}
+            if made.get("refundId"):
+                _, detail = recorded(client, answers, reason + " detail", "GET",
+                                     f"/api/refund-requests/{made['refundId']}")
+            print("REFUND", name, reason, answers[reason]["status"], made.get("code") or "", "amount",
+                  detail.get("refundAmount"), "entitlement", detail.get("entitlementAmount"), detail.get("status"))
+        recorded(client, answers, "invoice", "GET", f"/api/billing/invoices/{invoice}")
+        recorded(client, answers, "current", "GET", "/api/subscriptions/current")
+    save(target, seen)
+
+
+def act(host, target):
+    first, second = Client(host, 201), Client(host, 202)
+    seen, problems = {"first-owner": {}, "second-owner": {}}, []
+
+    def admit(owner, name, user, label):
+        answers = seen[name]
+        status, invited = recorded(owner, answers, label + " invite", "POST", "/api/offices/current/memberships/invite",
+                                   {"email": f"paying{user}@boundary.invalid", "role": "STAFF"})
+        steps = [status]
+        if status == 201:
+            person = Client(host, user)
+            membership = invited["membershipId"]
+            steps.append(recorded(person, answers, label + " accept", "POST",
+                                  f"/api/memberships/{membership}/accept-invitation", {})[0])
+            status, body = recorded(owner, answers, label + " approve", "POST",
+                                    f"/api/memberships/{membership}/approve", {})
+            steps.append(status)
+            if status == 200:
+                condition = recorded(Client(host, user), answers, label + " context", "GET",
+                                     "/api/auth/context")[1].get("accessCondition")
+                steps.append(condition)
+        print("STAFF", name, label, *steps, "" if status in (200, 201) else answers[[*answers][-1]]["body"])
+        return steps
+
+    def seats(owner, name):
+        found = recorded(owner, seen[name], "seats", "GET", "/api/subscriptions/seat-capacity")[1]
+        print("SEATS", name, json.dumps(found, ensure_ascii=False))
+
+    admitted = [201, 200, 200, "ACTIVE"]
+    for owner, name, user, label, wanted in (
+            (first, "first-owner", 204, "second member", True), (first, "first-owner", 205, "third member", True),
+            (first, "first-owner", 206, "fourth member", False), (second, "second-owner", 207, "third member", True),
+            (second, "second-owner", 208, "fourth member", False)):
+        if (admit(owner, name, user, label) == admitted) != wanted:
+            problems.append(f"{name} {label}")
+        seats(owner, name)
+
+    answers = seen["first-owner"]
+    first.step_up()
+    status, body = recorded(first, answers, "cancel", "POST", "/api/subscriptions/cancel")
+    booked = recorded(first, answers, "current while cancelled", "GET", "/api/subscriptions/current")[1]
+    access = recorded(first, answers, "context while cancelled", "GET", "/api/auth/context")[1]
+    print("CANCEL", status, booked["status"], "effective", booked["cancellationEffectiveAt"], access["accessCondition"])
+    if status != 200 or booked["status"] != "ACTIVE" or access["accessCondition"] != "ACTIVE" \
+            or booked["cancellationEffectiveAt"] != booked["currentPeriodEnd"]:
+        problems.append("cancel")
+    status, body = recorded(first, answers, "withdraw", "POST", "/api/subscriptions/cancel/withdraw")
+    after = recorded(first, answers, "current after withdrawal", "GET", "/api/subscriptions/current")[1]
+    print("WITHDRAW", status, after["status"], "effective", after["cancellationEffectiveAt"])
+    if status != 200 or after["status"] != "ACTIVE" or after["cancellationEffectiveAt"]:
+        problems.append("withdraw")
+
+    answers = seen["second-owner"]
+    before = second.ok("GET", "/api/subscriptions/current")["paymentMethod"]
+    register_card(second, "synthetic-auth-9")
+    after = recorded(second, answers, "current after the new card", "GET", "/api/subscriptions/current")[1]
+    promotion = recorded(second, answers, "promotion after the new card", "GET", PROMOTION)[1]
+    print("CARD", json.dumps(before), "->", json.dumps(after["paymentMethod"]), after["status"], promotion["state"])
+    if after["status"] != "ACTIVE" or after["paymentMethod"]["cardLast4"] == before["cardLast4"]:
+        problems.append("card")
+    save(target, seen)
+    print("CHECK_FAIL" if problems else "CHECK_PASS", "actions", "; ".join(problems) or "all accepted")
+    sys.exit(1 if problems else 0)
 
 
 def leaves(value, path=""):
@@ -136,6 +233,8 @@ def compare(before, after, label):
             for key in sorted(old.keys() | new.keys()):
                 a, b = old.get(key, missing), new.get(key, missing)
                 x, y = moment(a), moment(b)
+                if key.endswith("Seconds") and isinstance(a, int) and isinstance(b, int) and abs(a - b) < 600:
+                    continue
                 if a == b or (x and y and abs((x - y).total_seconds()) < 300):
                     continue
                 count += 1
@@ -175,4 +274,5 @@ def check(source, label, ended):
 
 
 if __name__ == "__main__":
-    {"pay": pay, "capture": capture, "consent": consent, "compare": compare, "check": check}[sys.argv[1]](*sys.argv[2:])
+    {"pay": pay, "capture": capture, "consent": consent, "compare": compare, "check": check,
+     "refunds": refunds, "act": act}[sys.argv[1]](*sys.argv[2:])

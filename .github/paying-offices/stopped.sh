@@ -1,24 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/setup.sh" "$1" "$2"
-offices() { python3 "$here/offices.py" "$@"; }
-
-echo "== the production source takes both first payments"
-clock "$(date +%s)"
-begin prod
-offices pay "$(address prod-member)"
-offices capture "$(address prod-member)" "$out/before-prod.json"
-rows prod
-finish paid prod
-expect "both offices paid" "$(rows prod | grep -c ' ACTIVE .*invoices=PAID:29500:FLAT-PRO-1-LPP50 attempts=1 ')" 2
-expect "period already reaches the end of the free months" "$(admin prod -c "SELECT count(*) FROM subscription s JOIN billing_launch_paid_promotion_benefit b ON b.office_id = s.office_id WHERE s.current_period_end = b.free_period_ends_at AND s.plan = 'SOLO'")" 2
-instant() { admin prod -c "SELECT floor(extract(epoch FROM $1))::bigint FROM billing_launch_paid_promotion_benefit"; }
-
-echo "== upgrade with the first image, then the same database for the next image"
-prepare first prod
-step upgrade first 169 first || fail "upgrade"
-expect "schema after the upgrade" "$(state first)" "169 0 sairo-split-grants-through=169 0"
-prepare next first
+source "$here/paid.sh"
 
 echo "== the query that will be read at every step"
 readonly first_mark=$(admin prod -c "SELECT left(md5(id::text), 6) FROM billing_flat_rate_contract WHERE office_id = 201")
@@ -40,30 +23,7 @@ for version in prod first next; do
 done
 
 echo "== the same calendar on the three sources"
-paid_end=$(instant "max(paid_period_ends_at)")
-free_end=$(instant "min(free_period_ends_at)")
-free_end_last=$(instant "max(free_period_ends_at)")
 echo "gap between the two offices: $((free_end_last - free_end)) seconds"
-day=86400
-phase() {
-  local label=$1 at=$2 ended=$3 consenting=${4:-} version
-  clock "$at"
-  echo "== $label, clock $(admin postgres -c "SELECT to_char(now() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI')")"
-  begin prod first next
-  for version in prod first next; do
-    offices capture "$(address "$version-member")" "$out/$label-$version.json"
-    offices check "$out/$label-$version.json" "$label $version" "$ended" || failures+=("$label $version")
-    if [ -n "$consenting" ]; then
-      offices consent "$(address "$version-member")" "$consenting" || fail "$label $version consent"
-    fi
-    echo "ROWS $label $version"
-    rows "$version"
-  done
-  offices compare "$out/$label-prod.json" "$out/$label-first.json" "$label prod->first"
-  offices compare "$out/$label-prod.json" "$out/$label-next.json" "$label prod->next"
-  finish "$label" prod first next
-  expect "$label charges received by the provider" "$(sent)" "$charges"
-}
 charges=2
 phase today "$(($(date +%s) + 60))" none
 phase paid-month-over "$((paid_end + 120))" none
@@ -88,5 +48,5 @@ for version in prod first next; do
 done
 cp "$WORK/provider/calls" "$out/provider.calls"
 echo "== result: ${#failures[@]} failed"
-printf 'CHECK_FAIL %s\n' ${failures[@]+"${failures[@]}"}
+if [ "${#failures[@]}" -gt 0 ]; then printf 'CHECK_FAIL %s\n' "${failures[@]}"; fi
 [ "${#failures[@]}" -eq 0 ]
