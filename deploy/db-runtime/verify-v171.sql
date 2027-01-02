@@ -91,28 +91,30 @@ AND NOT EXISTS (
                   '\(\(ARRAY\[([^]]*)\]\)::text\[\]\)', '(ARRAY[\1])', 'g'),
                   '\((''[^'']*''::character varying)\)::text', '\1', 'g') = want.definition)
 )
-AND NOT EXISTS (
-    SELECT FROM (VALUES
-        ('sairo_member_runtime', 'property_activation', 'SELECT,INSERT,UPDATE', ''),
-        ('sairo_operator_runtime', 'property_activation', 'SELECT,DELETE', 'updated_at'),
-        ('sairo_member_runtime', 'property_activation_file', 'SELECT,INSERT,UPDATE', ''),
-        ('sairo_operator_runtime', 'property_activation_file', '', '')
-    ) AS want(role_name, relation, allowed, update_columns)
-    WHERE EXISTS (
-        SELECT FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS privilege
-        WHERE has_table_privilege(want.role_name, to_regclass('public.' || want.relation), privilege)
-              IS DISTINCT FROM (privilege = ANY (string_to_array(want.allowed, ','))))
-       OR ('UPDATE' <> ALL (string_to_array(want.allowed, ',')) AND EXISTS (
-        SELECT FROM pg_attribute a
-        WHERE a.attrelid = to_regclass('public.' || want.relation) AND a.attnum > 0 AND NOT a.attisdropped
-          AND has_column_privilege(want.role_name, a.attrelid, a.attnum, 'UPDATE')
-              IS DISTINCT FROM (a.attname = ANY (string_to_array(want.update_columns, ',')))))
-)
-AND NOT EXISTS (
-    SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
-    WHERE acl.grantee = 0 AND c.oid IN (to_regclass('public.property_activation'),
-        to_regclass('public.property_activation_file'), to_regclass('public.property_activation_id_seq'))
-)
-AND has_sequence_privilege('sairo_member_runtime', to_regclass('public.property_activation_id_seq'), 'USAGE')
-AND NOT has_sequence_privilege('sairo_member_runtime', to_regclass('public.property_activation_id_seq'), 'SELECT,UPDATE')
-AND NOT has_sequence_privilege('sairo_operator_runtime', to_regclass('public.property_activation_id_seq'), 'SELECT,UPDATE,USAGE');
+AND (SELECT count(*) = 17 FROM pg_constraint
+     WHERE conrelid IN (to_regclass('public.property_activation'), to_regclass('public.property_activation_file'))
+       AND contype <> 'n')
+AND (SELECT count(*) = 9 FROM pg_index
+     WHERE indrelid IN (to_regclass('public.property_activation'), to_regclass('public.property_activation_file')))
+AND (SELECT array_agg(held.line ORDER BY held.line COLLATE "C")
+           = ARRAY['property_activation sairo_member_runtime INSERT', 'property_activation sairo_member_runtime SELECT',
+                   'property_activation sairo_member_runtime UPDATE', 'property_activation sairo_operator_runtime DELETE',
+                   'property_activation sairo_operator_runtime SELECT',
+                   'property_activation_file sairo_member_runtime INSERT', 'property_activation_file sairo_member_runtime SELECT',
+                   'property_activation_file sairo_member_runtime UPDATE',
+                   'property_activation_id_seq sairo_member_runtime USAGE']
+     FROM (
+         SELECT c.relname || ' ' || coalesce(r.rolname, 'PUBLIC') || ' ' || acl.privilege_type
+                || CASE WHEN acl.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END AS line
+         FROM pg_class c
+         CROSS JOIN LATERAL (
+             SELECT * FROM aclexplode(c.relacl)
+             UNION ALL
+             SELECT granted.* FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS granted
+             WHERE a.attrelid = c.oid
+         ) AS acl
+         LEFT JOIN pg_roles r ON r.oid = acl.grantee
+         WHERE c.oid IN (to_regclass('public.property_activation'), to_regclass('public.property_activation_file'),
+                         to_regclass('public.property_activation_id_seq'))
+           AND (acl.grantee = 0 OR r.rolname IN ('sairo_member_runtime', 'sairo_operator_runtime'))
+     ) AS held);

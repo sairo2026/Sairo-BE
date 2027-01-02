@@ -48,6 +48,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/contracts/search",
               "/api/bulk-jobs/preview",
               "/api/bulk-jobs/*/cancel",
+              "/api/property-activations/preview",
+              "/api/property-activations/*/cancel",
               "/api/import-batches/*/stop",
               "/api/import-sessions/*/stop")
           .stream()
@@ -75,6 +77,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/tasks/**",
               "/api/work/**",
               "/api/bulk-jobs/**",
+              "/api/property-activations/**",
               "/api/view-preferences/**",
               "/api/home/recent",
               "/api/offices/current/memberships/*/work-handover",

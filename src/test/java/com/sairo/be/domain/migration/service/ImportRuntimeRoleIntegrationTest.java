@@ -62,7 +62,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
 @Import(RuntimeRoleDataSource.Config.class)
-@TestPropertySource(properties = "sairo.export.schedule-enabled=true")
+@TestPropertySource(
+    properties = {"sairo.export.schedule-enabled=true", "sairo.property-activation.enabled=true"})
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String MEMBER = "sairo_member_runtime";
@@ -805,6 +806,34 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
               .andExpect(jsonPath("$.status").value("COMPLETED"))
               .andExpect(jsonPath("$.succeeded").value(2));
 
+          long drafts = readyPropertyBatch(member, "P-3,합성셋,,,,,,", "P-4,합성넷,,,,,,");
+          executeBatch(member, drafts);
+          jdbcTemplate.update(
+              "UPDATE property SET address = '시험로 ' || id WHERE registration_stage = 'DRAFT'"
+                  + " AND name = '합성셋'");
+          long activation =
+              id(
+                  jsonPostAs(
+                      "/api/property-activations",
+                      "{\"scope\":{\"type\":\"IMPORT_BATCH\",\"batchId\":" + drafts + "}}",
+                      member),
+                  "activationId");
+          mockMvc
+              .perform(authedGet("/api/property-activations/" + activation, member))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.status").value("COMPLETED"))
+              .andExpect(jsonPath("$.succeeded").value(1))
+              .andExpect(jsonPath("$.failed").value(1));
+          long undo =
+              id(
+                  jsonPostAs("/api/property-activations/" + activation + "/undo", "", member),
+                  "activationId");
+          mockMvc
+              .perform(authedGet("/api/property-activations/" + undo, member))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.status").value("COMPLETED"))
+              .andExpect(jsonPath("$.succeeded").value(1));
+
           long session = id(jsonPostAs("/api/import-sessions", "{}", member), "sessionId");
           long file = addToSession(member, session, customerCsv("C-1,가람,,,"));
           mockMvc
@@ -862,6 +891,16 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
                     + "}}",
                 boss),
             "jobId");
+    long activation =
+        id(
+            jsonPostAs(
+                "/api/property-activations",
+                "{\"scope\":{\"type\":\"IMPORT_BATCH\",\"batchId\":" + batch + "}}",
+                boss),
+            "activationId");
+    jdbcTemplate.update(
+        "UPDATE property_activation SET finished_at = now() - interval '91 days' WHERE id = ?",
+        activation);
     jdbcTemplate.update(
         "UPDATE bulk_job SET finished_at = now() - interval '91 days' WHERE id = ?", job);
     long stuck = readyCustomerBatch(boss, "C-1,가람,,,");
@@ -901,7 +940,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
               .isInstanceOf(DataAccessException.class)
               .rootCause()
               .hasMessageContaining("import_permission_event");
-          assertThat(purger.purge(Instant.now())).isEqualTo(1);
+          assertThat(purger.purge(Instant.now())).isEqualTo(2);
           assertThat(
                   new ImportStuckBatchRecovery(JdbcClient.create(jdbcTemplate), transactions)
                       .recover())
@@ -914,6 +953,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
         });
     assertThat(count("bulk_job")).isZero();
     assertThat(count("bulk_job_item")).isZero();
+    assertThat(count("property_activation")).isZero();
+    assertThat(count("property_activation_file")).isZero();
     assertThat(batchStatus(stuck)).isEqualTo("FAILED");
     assertThat(count("import_upload_part")).isZero();
     assertThat(jdbcTemplate.queryForList("SELECT status FROM export_job ORDER BY id", String.class))

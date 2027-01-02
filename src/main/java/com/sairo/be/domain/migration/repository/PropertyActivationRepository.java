@@ -101,8 +101,8 @@ public class PropertyActivationRepository {
     public static final Counts NONE = new Counts(0, 0, 0);
   }
 
-  public record FileCounts(long listed, long finished, long waiting, long total) {
-    public static final FileCounts NONE = new FileCounts(0, 0, 0, 0);
+  public record FileCounts(long listed, long finished, long waiting, long total, long added) {
+    public static final FileCounts NONE = new FileCounts(0, 0, 0, 0, 0);
   }
 
   public record FileRow(
@@ -736,7 +736,7 @@ public class PropertyActivationRepository {
     }
     jdbc.sql(
             """
-            SELECT a.id, listed.files, listed.finished, listed.total, waiting.files
+            SELECT a.id, listed.files, listed.finished, listed.total, waiting.files, added.files
               FROM property_activation a
              CROSS JOIN LATERAL (
                SELECT count(*) AS files, coalesce(sum(f.total_count), 0) AS total,
@@ -751,6 +751,13 @@ public class PropertyActivationRepository {
                   AND (b.id = a.batch_id OR b.session_id = a.session_id) AND %s
                   AND NOT EXISTS (SELECT FROM property_activation_file f
                                    WHERE f.activation_id = a.id AND f.batch_id = b.id)) waiting
+             CROSS JOIN LATERAL (
+               SELECT count(*) AS files FROM import_batch b
+                WHERE a.kind = 'ACTIVATE' AND a.finished_at IS NOT NULL
+                  AND b.session_id = a.session_id AND b.target_type = 'PROPERTY'
+                  AND b.status <> 'CANCELLED'
+                  AND NOT EXISTS (SELECT FROM property_activation_file f
+                                   WHERE f.activation_id = a.id AND f.batch_id = b.id)) added
              WHERE a.id IN (:ids)
             """
                 .formatted(UNFINISHED))
@@ -759,7 +766,8 @@ public class PropertyActivationRepository {
             rs -> {
               found.put(
                   rs.getLong(1),
-                  new FileCounts(rs.getLong(2), rs.getLong(3), rs.getLong(5), rs.getLong(4)));
+                  new FileCounts(
+                      rs.getLong(2), rs.getLong(3), rs.getLong(5), rs.getLong(4), rs.getLong(6)));
             });
     return found;
   }
@@ -1011,7 +1019,7 @@ public class PropertyActivationRepository {
         .param("office", officeId)
         .param("batch", batchId, Types.BIGINT)
         .param("session", sessionId, Types.BIGINT)
-        .query((rs, n) -> new FileCounts(rs.getLong(1), 0, rs.getLong(2), 0))
+        .query((rs, n) -> new FileCounts(rs.getLong(1), 0, rs.getLong(2), 0, 0))
         .single();
   }
 

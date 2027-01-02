@@ -555,6 +555,7 @@ public class PropertyActivationService {
         files.listed() + files.waiting(),
         files.finished(),
         files.waiting(),
+        files.added(),
         total,
         processed,
         total == null ? null : total - processed,
