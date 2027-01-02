@@ -200,7 +200,7 @@ public class ImportUploadSplitter implements DisposableBean {
     int token = claimed.get();
     Upload upload = uploads.findById(uploadId).orElseThrow();
     if (upload.runAttempts() > MAX_ATTEMPTS) {
-      finish(upload, token, ImportUploadRepository.INTERNAL_ERROR);
+      fail(upload, token, ImportUploadRepository.INTERNAL_ERROR);
       return;
     }
     String failure;
@@ -223,11 +223,25 @@ public class ImportUploadSplitter implements DisposableBean {
           LogMasking.sqlState(exception));
       failure = ImportUploadRepository.INTERNAL_ERROR;
     }
-    finish(upload, token, failure);
+    if (failure == null) {
+      complete(upload, token);
+    } else {
+      fail(upload, token, failure);
+    }
   }
 
-  private void finish(Upload upload, int token, String failure) {
-    if (uploads.finish(upload.id(), token, failure, clock.instant())
+  private void complete(Upload upload, int token) {
+    if (uploads.complete(upload.id(), token, clock.instant())) {
+      deleteParts(upload.id());
+      return;
+    }
+    if (uploads.fail(upload.id(), token, ImportUploadRepository.INTERNAL_ERROR, clock.instant())) {
+      log.error("등록한 파일 수나 줄 수가 잰 값과 달라 완료하지 않았습니다. uploadId={}", upload.id());
+    }
+  }
+
+  private void fail(Upload upload, int token, String failure) {
+    if (uploads.fail(upload.id(), token, failure, clock.instant())
         && !ImportUploadRepository.keepsParts(failure)) {
       deleteParts(upload.id());
     }

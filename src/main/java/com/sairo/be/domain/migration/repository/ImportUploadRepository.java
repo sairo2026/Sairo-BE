@@ -387,12 +387,24 @@ public class ImportUploadRepository {
         == 1;
   }
 
-  public boolean finish(long id, int token, String failureCode, Instant now) {
+  public boolean complete(long id, int token, Instant now) {
     return jdbc.sql(
-                "UPDATE import_upload SET status = :status, failure_code = :code,"
+                "UPDATE import_upload SET status = 'COMPLETED', failure_code = NULL,"
+                    + " updated_at = :now"
+                    + CLAIMED
+                    + " AND created_files = total_files AND created_rows = total_rows")
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .param("token", token)
+            .update()
+        == 1;
+  }
+
+  public boolean fail(long id, int token, String failureCode, Instant now) {
+    return jdbc.sql(
+                "UPDATE import_upload SET status = 'FAILED', failure_code = :code,"
                     + " updated_at = :now"
                     + CLAIMED)
-            .param("status", failureCode == null ? "COMPLETED" : "FAILED")
             .param("code", failureCode)
             .param("now", Timestamp.from(now))
             .param("id", id)
