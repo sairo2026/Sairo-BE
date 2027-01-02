@@ -14,102 +14,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  targeted:
+  measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - { size: 200, ballast: 300, split: 'csv xlsx', slots: 1 }
+    name: n2 (1024m, ${{ matrix.size }}MB, held ${{ matrix.ballast }}MB, split ${{ matrix.split || 'one by one' }}, slots ${{ matrix.slots }})
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Lint and test deploy script
-        run: |
-          shellcheck deploy/deploy.sh
-          python3 deploy/scripts/tests/test_deploy_script.py
-
       - name: Set up JDK 21
-        id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
 
-      - name: Restore previously resolved Gradle dependencies
-        if: steps.java.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.gradle/caches
-          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
-          restore-keys: setup-java-Linux-x64-gradle-
-
-      - name: Verify patched JDK
-        run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Run formatting checks and selected tests
+      - name: Measure large imports with the member server heap
         env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+          PERF_LARGE_IMPORT: 'true'
+          PERF_LARGE_IMPORT_MB: ${{ matrix.size }}
+          PERF_LARGE_IMPORT_BALLAST_MB: ${{ matrix.ballast }}
+          PERF_CASE_SPLIT: ${{ matrix.split }}
+          PERF_CASE_UPLOADERS: 2
+          PERF_CASE_ROW_BYTES: 400
+          SAIRO_MIGRATION_PREVIEW_SLOTS: ${{ matrix.slots }}
+          PERF_MAX_HEAP: 1024m
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000 -Xlog:gc*=info:file=/tmp/gc.log -Xlog:gc+alloc=trace:file=/tmp/alloc.log:uptime,tags:filecount=0 -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/heap.hprof
+          PERF_RESULT_DIR: build/perf-results-large-import
         run: |
           set -euo pipefail
-          args=()
-          while IFS= read -r name; do
-            [[ -z "$name" || "$name" == \#* ]] || args+=(--tests "$name")
-          done <<<"$TARGETED_TESTS"
-          [[ "${#args[@]}" -gt 0 ]]
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
-
-      - name: Show failures
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-          total = bad = skipped = 0
-          for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              suite = et.parse(p).getroot()
-              cases = suite.findall("testcase")
-              if int(suite.get("tests", "-1")) != len(cases):
-                  raise SystemExit("Incomplete per-method results.")
-              for c in cases:
-                  if c.find("skipped") is not None:
-                      skipped += 1
-                      print("SKIPPED", c.get("classname"), c.get("name"))
-                      continue
-                  total += 1
-                  for tag in ("failure", "error"):
-                      n = c.find(tag)
-                      if n is not None:
-                          bad += 1
-                          print("FAILED", c.get("classname"), c.get("name"))
-                          print("\n".join((n.text or "").splitlines()[:25]))
-          print("executed", total, "failed", bad, "skipped", skipped)
-          if not total or bad:
-              raise SystemExit(1)
-          PY
-
-      - name: Show error types of failed test classes
-        if: failure()
-        continue-on-error: true
-        run: python3 -B .github/scripts/failed_test_errors.py
+          trap 'cat build/perf-results-large-import/summary.md || true; echo GCLOG; head -12 /tmp/gc.log; tail -45 /tmp/gc.log; python3 .github/heap/stalls.py /tmp/alloc.log || true; python3 .github/heap/short.py || true; grep -c "Pause Full" /tmp/gc.log || true; grep -E "Pause|Terminating" /tmp/gc.log | tail -5; if test -f /tmp/heap.hprof; then java -Xmx9g .github/heap/HeapOwners.java /tmp/heap.hprof; rm -f /tmp/heap.hprof; fi' EXIT
+          nproc; free -m
+          bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*LargeImportHeapIntegrationTest' --no-daemon
