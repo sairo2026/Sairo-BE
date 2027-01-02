@@ -289,7 +289,7 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
                 "SELECT status || ' ' || error_code FROM system_job_run WHERE"
                     + " idempotency_key LIKE ?",
                 "contract-schedule-notice:" + id + ":INTERIM:%"))
-        .isEqualTo("FAILED SETTING_CHANGED");
+        .isEqualTo("FAILED TARGET_CHANGED");
   }
 
   private boolean waitsForUs(Future<?> other) {

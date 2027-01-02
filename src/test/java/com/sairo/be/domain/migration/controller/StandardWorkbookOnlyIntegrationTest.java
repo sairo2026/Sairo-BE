@@ -19,7 +19,11 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.export.standard-workbooks-enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.export.standard-workbooks-enabled=true",
+      "sairo.migration.new-fields-enabled=false"
+    })
 class StandardWorkbookOnlyIntegrationTest extends ExportIntegrationTestBase {
 
   private static final String BOOK = "reimport/SAIRO-1.xlsx";
