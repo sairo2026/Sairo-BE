@@ -11,6 +11,14 @@ if [[ "${ENFORCE_OVERLAP_SLO:-false}" == true ]]; then
 fi
 # The control and the candidate must run the same application for an index-only comparison.
 contract_only="${PERF_CONTRACT_ONLY:-false}"
+setting_only=false
+low_load=false
+if [[ "$TRIAL_ORDER" == *u* ]]; then
+  [[ "$TRIAL_ORDER" =~ ^[su](,[su])*$ && "$TRIAL_ORDER" == *s* && "$ENFORCE_OVERLAP_SLO" == false \
+    && "$DIAGNOSTICS" == false && "$PRODUCTION_DB_SETTINGS" == rds-20261230 ]] || exit 1
+  setting_only=true
+  if [[ "$USERS" == 10 ]]; then low_load=true; fi
+fi
 fixture=false
 native_diagnostic=false
 if [[ "$DIAGNOSTICS" == true && "$PERF_26_OFFICES" == true && ( "$TRIAL_ORDER" == s,t || "$TRIAL_ORDER" == t,s ) ]]; then
@@ -194,13 +202,14 @@ done
 expected_general=0
 if [[ "${PERF_26_OFFICES:-false}" == true ]]; then
   expected_general=1
-  if [[ "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_MID_OFFICES,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$USERS" != "1000000,1000000,24,10000,10000,100" ]]; then
+  if [[ "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_MID_OFFICES,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$USERS" != "1000000,1000000,24,10000,10000,100" && "$low_load" != true ]]; then
     echo 'distinct-same-read-26 requires large properties/customers 1000000, mid offices 24, mid properties/customers 10000, overlap users 100.' >&2
     exit 1
   fi
 fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
+if [[ "$low_load" == true ]]; then export PERF_MIXED_IMPORT=false PERF_LOW_LOAD=true; fi
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
 if [[ "$PERF_ENFORCE" == true || "$fixture" == true ]]; then
   if [[ "$PERF_26_OFFICES,$USERS,$ITERATIONS,$PERF_MIXED_POST_IMPORT_ACTIONS,$IMPORT_ROWS,$PERF_MIXED_PREVIEW_OFFICES" != "true,100,45,13,10000,4" \
@@ -428,11 +437,11 @@ has_base=0
 has_head=0
 for variant in "${ORDER[@]}"; do
   case "$variant" in
-    a | c | e | f | g | w | s) has_base=1 ;;
+    a | c | e | f | g | w | s | u) has_base=1 ;;
     *) has_head=1 ;;
   esac
 done
-if (( ! has_base || ! has_head )); then
+if [[ "$setting_only" != true ]] && (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
@@ -535,7 +544,7 @@ fi
 source "$HEAD_DIR/.github/scripts/settle_trial.sh"
 printf 'enforce=%s\norder=%s\n' "$PERF_ENFORCE" "$TRIAL_ORDER" > "$PUBLISH/trial-plan.txt" || exit 1
 status=0
-probe_new_migrations || status=1
+if [[ "$setting_only" != true ]]; then probe_new_migrations || status=1; fi
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
@@ -553,10 +562,11 @@ for variant in "${ORDER[@]}"; do
     control=true
     export PERF_IMPORT_WAIT_SECONDS=600
   fi
+  if [[ "$setting_only" == true ]]; then export PERF_IMPORT_WAIT_SECONDS=600; fi
   if [[ "$variant" == "w" || "$variant" == "x" ]]; then
     export PERF_IMPORT_DELAY_MS=30000
   fi
-  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" || "$variant" == "s" ]]; then
+  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" || "$variant" == "s" || "$variant" == "u" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else
@@ -571,7 +581,7 @@ for variant in "${ORDER[@]}"; do
   mkdir "$result" || exit 1
   printf '%s\n' "$sha" > "$result/sha.txt"
   unset PERF_EXPECTED_INDEXES
-  if [[ "$variant" =~ ^[st]$ ]]; then
+  if [[ "$variant" =~ ^[stu]$ ]]; then
     [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
     trial_db="sairo_trial_${index}"
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
@@ -580,7 +590,7 @@ for variant in "${ORDER[@]}"; do
     psql -X -v ON_ERROR_STOP=1 -d "$trial_db" \
       -f "$HEAD_DIR/src/test/resources/perf/launch-guard.sql" > /dev/null || exit 1
     export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-head.txt"
-    if [[ "$variant" == "s" ]]; then
+    if [[ "$variant" =~ ^[su]$ ]]; then
       export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
     elif [[ "$fixture" == true ]]; then
       export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-fixture.txt"
@@ -622,8 +632,14 @@ SQL
   fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
   unset PERF_MAX_HEAP PERF_PRODUCTION_RUNTIME
-  if [[ "$variant" =~ ^[st]$ ]]; then
+  if [[ "$variant" =~ ^[stu]$ ]]; then
     SPRING_DATASOURCE_URL+="&sslmode=require"
+    if [[ "$setting_only" == true ]]; then
+      SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?sslmode=require&logServerErrorDetail=false"
+      if [[ "$variant" == u ]]; then SPRING_DATASOURCE_URL+="&prepareThreshold=0"; fi
+      printf '%s\n' "$SPRING_DATASOURCE_URL" > "$result/datasource-url.txt"
+      SPRING_DATASOURCE_URL+="&options=-c%20statement_timeout=20000"
+    fi
     export PERF_MAX_HEAP=640m PERF_PRODUCTION_RUNTIME=true
   fi
   if [[ "$variant" == "i" ]]; then
@@ -640,7 +656,7 @@ SQL
   if [[ "$variant" == "n" ]]; then
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
   fi
-  if [[ "$variant" =~ ^[st]$ ]]; then
+  if [[ "$variant" =~ ^[stu]$ ]]; then
     prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}'
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
@@ -678,6 +694,15 @@ SQL
   if [[ -n "$cap_root" ]]; then
     python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$app_group" "$db_group" "$disk_device" "$result/pressure.csv" 2> "$result/pressure-error.txt" &
     pressure=$!
+  fi
+  connections=""
+  if [[ "$setting_only" == true ]]; then
+    PGAPPNAME=perf-connections psql -X -q -At -F, -d postgres > "$result/connections.csv" 2> "$result/connections-error.txt" < <(
+      while true; do
+        printf "SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint, count(*), count(*) FILTER (WHERE state='active'), count(*) FILTER (WHERE state LIKE 'idle in transaction%%') FROM pg_stat_activity WHERE datname='sairo_trial_%s' AND backend_type='client backend';\n" "$index"
+        sleep 1
+      done) &
+    connections=$!
   fi
   # Synthetic diagnostic only. Never add this sampler to release measurements.
   progress_pid=""
@@ -725,6 +750,10 @@ SQL
       echo 'Missing or malformed GIN pending-list samples.' >&2
       trial_status=1
     fi
+  fi
+  if [[ -n "$connections" ]]; then
+    kill "$connections" 2>/dev/null || true
+    wait "$connections" 2>/dev/null || true
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ -n "$cap_root" ]]; then
@@ -809,10 +838,20 @@ SQL
   if [[ "$PERF_ENFORCE" == true ]]; then
     python3 "$HEAD_DIR/.github/scripts/check_trial_complete.py" "$result" || complete=false
   fi
+  if [[ "$setting_only" == true ]]; then
+    settle_trial "$index-$variant" "$sha" "$control" "$complete" "$trial_status" || true
+    if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then status=1; fi
+    continue
+  fi
   settle_trial "$index-$variant" "$sha" "$control" "$complete" "$trial_status" || status=1
 done
 
 set_disk 0 0 "rbps=max wbps=max riops=max wiops=max" || status=1
+
+if [[ "$setting_only" == true ]]; then
+  cat "$PUBLISH/verdicts.txt" >> "$GITHUB_STEP_SUMMARY" || true
+  exit "$status"
+fi
 
 fingerprint_mismatches() {
   awk -F'|' 'NR == FNR { key[FNR] = $1 "|" $2 "|" $3; row[FNR] = $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6; ok[FNR] = ($4 == "200"); next }

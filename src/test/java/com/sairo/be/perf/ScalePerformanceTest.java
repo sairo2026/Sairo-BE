@@ -76,6 +76,7 @@ class ScalePerformanceTest {
 
   private static final boolean OFFICE_MIX_26 =
       Boolean.parseBoolean(env("PERF_26_OFFICES", "false"));
+  private static final boolean LOW_LOAD = Boolean.parseBoolean(env("PERF_LOW_LOAD", "false"));
   private static final int ITERATIONS = intEnv("PERF_ITERATIONS", 30);
   private static final int BUDGET_SECONDS = intEnv("PERF_BUDGET_SECONDS", 45);
   private static final boolean MIXED_HTTP = Boolean.parseBoolean(env("PERF_MIXED_HTTP", "false"));
@@ -242,11 +243,22 @@ class ScalePerformanceTest {
                     .map(GarbageCollectorMXBean::getName)
                     .toList());
     PerfReport.line("- 실행 조건: " + runtime);
-    PerfReport.write("runtime.txt", runtime + "\n");
+    PerfReport.write("runtime.txt", runtime + "\nprepareThreshold " + prepareThreshold() + "\n");
     if (Boolean.parseBoolean(env("PERF_PRODUCTION_RUNTIME", "false"))
         && !(heapMb == 640 && pool == 10 && async && tls && guarded)) {
       throw new IllegalStateException("운영과 같은 실행 조건이 아닙니다: " + runtime);
     }
+  }
+
+  private int prepareThreshold() throws Exception {
+    Class<?> driver = Class.forName("org.postgresql.PGConnection");
+    try (var connection = dataSource.unwrap(HikariDataSource.class).getConnection()) {
+      return (int) driver.getMethod("getPrepareThreshold").invoke(connection.unwrap(driver));
+    }
+  }
+
+  private long preparedStatements() {
+    return jdbc.queryForObject("SELECT count(*) FROM pg_prepared_statements", Long.class);
   }
 
   private String warmupResult(String beanName) {
@@ -1219,6 +1231,7 @@ class ScalePerformanceTest {
                       users)
                   : List.<Map<String, Object>>of();
           if (OFFICE_MIX_26
+              && !LOW_LOAD
               && (users != 100
                   || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
                       != 26)) {
@@ -1312,7 +1325,7 @@ class ScalePerformanceTest {
               TimeUnit.MILLISECONDS);
           int postImportActions = intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0);
           int totalActions = actions + postImportActions;
-          if (postImportActions > 0 && !withImport) {
+          if (postImportActions > 0 && !withImport && !LOW_LOAD) {
             throw new IllegalArgumentException(
                 "Trailing mixed requests require the CSV import trial.");
           }
@@ -1546,7 +1559,7 @@ class ScalePerformanceTest {
           }
           judgeImportSteps(withImport, "mixed");
           writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
-          if (postImportActions > 0) {
+          if (postImportActions > 0 && importTiming != null) {
             long finished = importTiming.finishedNanos();
             long after = samples.stream().filter(item -> item.startedNanos() >= finished).count();
             if (after < (long) users * postImportActions) {
@@ -1667,6 +1680,10 @@ class ScalePerformanceTest {
           }
           if (importTiming != null) {
             passed &= reportOverlapPhases(samples, importTiming);
+          }
+          PerfReport.line("- 준비된 문장 " + preparedStatements() + "개(풀 연결 하나)");
+          if (LOW_LOAD) {
+            return;
           }
           PerfReport.section("대형 사무소 키워드별 실행 계획");
           measure(
