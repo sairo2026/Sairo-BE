@@ -108,6 +108,50 @@ def wait(client, kind, path, field, open_states):
         seen[(f"{kind} never ended", 0)] += 1
 
 
+def prepared(client):
+    customer = client.send("customer", "POST", "/api/customers", {
+        "isCorporation": False, "name": "먼저", "managingMembershipId": 1, "dataSource": "합성", "processingBasis": "CONSENT",
+        "dataPurpose": "합성 시험", "retentionUntil": "2028-01-01", "phone": "01099990001"})["customerId"]
+    talk = client.send("consultation", "POST", f"/api/customers/{customer}/consultations", {
+        "occurredAt": "2027-01-01T10:00:00+09:00", "content": "합성 상담", "consultationType": "FIRST_INQUIRY"})
+    batch = upload(client, "CUSTOMER", CUSTOMER, [[f"first-{n}", f"먼저 {n}", f"0109999{1000 + n}", "", ""] for n in range(8)])["batchId"]
+    version = client.send("import read", "GET", f"/api/import-batches/{batch}")["version"]
+    client.send("import mapping", "PUT", f"/api/import-batches/{batch}/mapping",
+                {"sourceSystem": "양셀", "mappings": [{"sourceColumn": a, "targetField": b} for a, b in CUSTOMER.items()]}, version)
+    return {"customer": customer, "talk": talk["consultationId"], "version": talk["version"], "batch": batch}
+
+
+def firsts(cookies, kept):
+    customer, batch = kept["customer"], kept["batch"]
+    tasks = [
+        lambda c: signup(seed * 1000000 + 999001),
+        lambda c: c.send("first consultation", "POST", f"/api/customers/{customer}/consultations", {
+            "occurredAt": "2027-01-01T11:00:00+09:00", "content": "합성 상담", "consultationType": "FIRST_INQUIRY"}),
+        lambda c: c.send("first consultation revision", "PATCH", f"/api/customer-consultations/{kept['talk']}",
+                         {"content": "합성 정정", "correctionReason": "오타"}, kept["version"]),
+        lambda c: c.send("first demand condition", "POST", f"/api/customers/{customer}/demand-conditions",
+                         {"dealType": "SALE", "priceMax": 400000000, "regions": ["합성동"]}),
+        lambda c: c.send("first property", "POST", "/api/properties", {"name": "먼저", "categoryId": 1001}),
+        lambda c: upload(c, "CUSTOMER", CUSTOMER, [["first-u", "고객", "01099992000", "", ""]]),
+        lambda c: c.send("first export", "POST", "/api/exports", {"scope": "TABLES", "tables": ["CUSTOMER", "PROPERTY"]}),
+        lambda c: c.send("first import execute", "POST", f"/api/import-batches/{batch}/execute", raw=b""),
+    ]
+    gate = threading.Barrier(len(tasks))
+
+    def one(task):
+        client = Client(cookies)
+        gate.wait()
+        task(client)
+
+    running = [threading.Thread(target=one, args=(task,)) for task in tasks]
+    for item in running:
+        item.start()
+    for item in running:
+        item.join()
+    done = wait(Client(cookies), "first import", f"/api/import-batches/{batch}", "status", ("PENDING", "EXECUTING", "READY", "QUEUED"))
+    print("first import answer", json.dumps((done or {}).get("counts")))
+
+
 def transfers(client, imports, uploads, exports):
     for turn in range(uploads):
         upload(client, "CUSTOMER", CUSTOMER, [[f"{label}-u{turn}", "고객", f"010{seed}8{turn:06d}", "", ""]])
@@ -138,6 +182,10 @@ owner.send("health", "GET", "/actuator/health")
 if owner.send("login", "POST", "/api/auth/login", {"email": "owner@boundary.invalid", "password": "Boundary-smoke-420!"}) is None:
     sys.exit("login failed")
 owner.send("me", "GET", "/api/me")
+kept_path = sys.argv[9]
+if label == "after":
+    with open(kept_path, encoding="utf-8") as handle:
+        firsts(owner.text(), json.load(handle))
 barrier = threading.Barrier(THREADS)
 
 
@@ -146,6 +194,9 @@ def work(thread):
     for turn in range(rounds):
         barrier.wait()
         saves(client, thread, turn)
+        if label == "warm":
+            upload(client, "CUSTOMER", CUSTOMER, [[f"{label}-p{thread}-{turn}", "고객", f"010{seed}9{thread:02d}{turn:04d}", "", ""]])
+            client.send("export", "POST", "/api/exports", {"scope": "TABLES", "tables": ["CUSTOMER"]})
 
 
 threads = [threading.Thread(target=work, args=(n,)) for n in range(THREADS)]
@@ -154,5 +205,8 @@ for thread in threads:
 for thread in threads:
     thread.join()
 transfers(owner, *(int(n) for n in sys.argv[6:9]))
+if label == "warm":
+    with open(kept_path, "w", encoding="utf-8") as handle:
+        json.dump(prepared(owner), handle)
 for (kind, status), count in sorted(seen.items()):
     print(f"SENT {label} {count} x {kind} {status or ''}")

@@ -21,6 +21,20 @@ PY
 )
 credential=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(("sairo:toss-credential:" + sys.argv[1]).encode()).hexdigest())' "$provider_secret")
 admin pay -v billing_key="$key" -v credential="$credential" < "$here/payers.sql"
+admin pay <<'SQL'
+DO $$
+DECLARE item record;
+BEGIN
+  FOR item IN SELECT c.oid::regclass AS tab, pg_get_serial_sequence(c.oid::regclass::text, 'id') AS seq
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'id'
+    WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace
+  LOOP
+    IF item.seq IS NOT NULL THEN
+      EXECUTE format('SELECT setval(%L, greatest((SELECT coalesce(max(id), 0) FROM %s), 1) + 1000)', item.seq, item.tab);
+    END IF;
+  END LOOP;
+END $$;
+SQL
 paid() { admin pay -c "SELECT count(*) FROM billing_invoice WHERE subscription_id BETWEEN $1 AND $2 AND status = 'PAID'"; }
 seen="-infinity"
 cycle() {
@@ -69,6 +83,7 @@ for (user, what), count in sorted(found.items()):
     print(f"  cached plan {count} x {user} {what}", file=sys.stderr)
 for (user, what), count in sorted(other.items()):
     print(f"  other {count} x {user} {what}", file=sys.stderr)
+print(f"FAULT TABLES {label}: " + (", ".join(sorted({w.rsplit(" ", 1)[-1] for _, w in found})) or "-"), file=sys.stderr)
 print(f"FAULTS {label}: cached plan {sum(found.values())}, other {sum(other.values())}", file=sys.stderr)
 print(sum(found.values()), sum(other.values()))
 PY
@@ -79,7 +94,7 @@ start_app old-operator prod OPERATOR operator pay true 5 1
 healthy old-member old-operator || { fail "the earlier pair did not start"; exit 1; }
 cycle
 expect "renewals before the upgrade" "$(paid 201 212)" 12
-python3 "$here/saves.py" "$(address old-member)" "$out/calls.jsonl" warm 14 1 4 30 30
+python3 "$here/saves.py" "$(address old-member)" "$out/calls.jsonl" warm 14 1 12 0 4 "$out/kept.json"
 before=$(marks)
 echo "failed rows, batches, exports before the upgrade: $before"
 warm=$(pids); echo "connections before the upgrade"; echo "$warm"
@@ -102,7 +117,7 @@ fi
 began=$(date +%s.%N)
 [ "$mode" = now ] || faults_after "$finished" "$began" "while waiting" >/dev/null
 due
-python3 "$here/saves.py" "$(address old-member)" "$out/calls.jsonl" after 6 2 4 10 10
+python3 "$here/saves.py" "$(address old-member)" "$out/calls.jsonl" after 6 2 4 10 10 "$out/kept.json"
 cycle
 cycle
 sleep 2
@@ -118,7 +133,7 @@ tables=$(admin pay -c "SELECT string_agg(t || ' ' || n, ', ' ORDER BY t) FROM (
   SELECT 'app_user' t, count(*) n FROM app_user WHERE created_at > to_timestamp($began) UNION ALL
   SELECT 'billing_invoice', count(*) FROM billing_invoice WHERE created_at > to_timestamp($began) UNION ALL
   SELECT 'customer_consultation', count(*) FROM customer_consultation WHERE created_at > to_timestamp($began) UNION ALL
-  SELECT 'customer_consultation_revision', count(*) FROM customer_consultation_revision WHERE created_at > to_timestamp($began) UNION ALL
+  SELECT 'customer_consultation_revision', count(*) FROM customer_consultation_revision WHERE corrected_at > to_timestamp($began) UNION ALL
   SELECT 'customer_demand_condition', count(*) FROM customer_demand_condition WHERE created_at > to_timestamp($began) UNION ALL
   SELECT 'export_job', count(*) FROM export_job WHERE created_at > to_timestamp($began) UNION ALL
   SELECT 'import_batch', count(*) FROM import_batch WHERE created_at > to_timestamp($began) UNION ALL
