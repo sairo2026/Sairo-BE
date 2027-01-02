@@ -18,19 +18,14 @@ import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -63,24 +58,6 @@ class PartUploadHeapIntegrationTest extends OpsConsoleTestBase {
   private static final int RECEIVING = 8;
   private static final int ROUNDS = 4;
 
-  private static volatile Gate gate;
-
-  private record Gate(CountDownLatch arrived, CountDownLatch opened) {
-
-    private Gate(int expected) {
-      this(new CountDownLatch(expected), new CountDownLatch(1));
-    }
-
-    private void pass() {
-      arrived.countDown();
-      try {
-        assertThat(opened.await(50, TimeUnit.SECONDS)).isTrue();
-      } catch (InterruptedException exception) {
-        throw new IllegalStateException(exception);
-      }
-    }
-  }
-
   private record Sender(String base, long inquiryId, Cookie cookie) {
 
     private String uploads() {
@@ -94,67 +71,13 @@ class PartUploadHeapIntegrationTest extends OpsConsoleTestBase {
     @Bean
     @Primary
     ObjectStorage diskStorage() throws IOException {
-      return new DiskStorage(Files.createTempDirectory("sairo-parts-"));
-    }
-  }
-
-  private record DiskStorage(Path root) implements ObjectStorage {
-
-    private Path path(String key) {
-      return root.resolve(key.replace('/', '_'));
-    }
-
-    @Override
-    public void put(String key, byte[] content, String contentType) {
-      Gate current = gate;
-      if (current != null) {
-        current.pass();
-      }
-      try {
-        Files.write(path(key), content);
-      } catch (IOException exception) {
-        throw new UncheckedIOException(exception);
-      }
-    }
-
-    @Override
-    public Optional<byte[]> find(String key) {
-      try {
-        return Files.exists(path(key))
-            ? Optional.of(Files.readAllBytes(path(key)))
-            : Optional.empty();
-      } catch (IOException exception) {
-        throw new UncheckedIOException(exception);
-      }
-    }
-
-    @Override
-    public URI issueDownloadUrl(String key, Duration timeToLive) {
-      throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public URI issueNoStoreDownloadUrl(String key, Duration timeToLive) {
-      throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public void delete(String key) {
-      try {
-        Files.deleteIfExists(path(key));
-      } catch (IOException exception) {
-        throw new UncheckedIOException(exception);
-      }
+      return new PartUploadGate.DiskStorage(Files.createTempDirectory("sairo-parts-"));
     }
   }
 
   @AfterEach
   void open() {
-    Gate current = gate;
-    gate = null;
-    if (current != null) {
-      current.opened().countDown();
-    }
+    PartUploadGate.open();
   }
 
   private static long liveHeap() {
@@ -246,8 +169,7 @@ class PartUploadHeapIntegrationTest extends OpsConsoleTestBase {
     long lateUpload = uploaded(late);
     byte[] body = new byte[PART];
     long before = liveHeap();
-    Gate holding = new Gate(ASSEMBLING + RECEIVING);
-    gate = holding;
+    PartUploadGate holding = PartUploadGate.close(ASSEMBLING + RECEIVING);
     long held;
     try (ExecutorService workers = Executors.newFixedThreadPool(ASSEMBLING + RECEIVING)) {
       List<Future<?>> results = new ArrayList<>();
