@@ -119,6 +119,27 @@ public class ImportSessionController {
   }
 
   @Operation(
+      summary = "도는 중인 실행에 파일 더하기",
+      description =
+          "그사이 준비를 마친 파일을 지금 실행의 아직 시작하지 않은 차례에 고객, 매물, 계약 순서로 넣는다."
+              + " 실행을 누른 사람만 할 수 있다. 실행이 끝났거나 파일이 바뀌었으면 아무것도 더하지 않고 409로 답한다.")
+  @PostMapping("/{sessionId}/run-files")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  public ImportSessionResponse addToRun(
+      @PathVariable Long sessionId,
+      @RequestBody(required = false) ImportSessionRequests.AddToRun request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, null);
+    return service.addToRun(
+        principal,
+        sessionId,
+        request == null ? null : request.runGeneration(),
+        request == null ? null : request.files(),
+        idempotencyKey);
+  }
+
+  @Operation(
       summary = "묶음에서 실패한 줄만 다시 처리",
       description = "files로 보낸 파일만 다시 처리한다. 성공했거나 중복으로 건너뛴 줄은 다시 처리하지 않는다.")
   @PostMapping("/{sessionId}/retry-failed")

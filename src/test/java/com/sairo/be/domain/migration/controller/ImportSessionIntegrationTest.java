@@ -366,6 +366,25 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 이어_처리하는_설정이_꺼져_있으면_새_주소와_새_필드를_내지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long file = add(cookie, id, customerCsv("C-1,가람,,,"), "CUSTOMER");
+    confirmMapping(cookie, file, CUSTOMER_MAPPING);
+
+    JsonNode view = view(cookie, id);
+    assertThat(view.has("canAddToRun")).isFalse();
+    assertThat(view.has("skippedFiles")).isFalse();
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                SESSIONS + "/" + id + "/run-files",
+                "{\"runGeneration\":0," + sessionFiles(file).substring(1),
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
   void 쓰기가_막히면_다음_파일을_시작하지_않고_이유를_남긴다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

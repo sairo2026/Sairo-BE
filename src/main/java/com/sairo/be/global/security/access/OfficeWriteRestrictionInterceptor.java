@@ -128,6 +128,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           rule("POST", "/api/import-batches/{id}/property-activation", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-sessions/{id}/execute", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-sessions/{id}/retry-failed", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-sessions/{id}/run-files", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-uploads", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-uploads/{id}/complete", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-support-requests", CUSTOMER_DATA_SAVE),

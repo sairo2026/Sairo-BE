@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -10,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -36,6 +38,7 @@ public class ImportSessionRepository {
       int runFiles,
       String stoppedReason,
       Long stoppedBatchId,
+      List<SkippedFile> skippedFiles,
       Instant createdAt,
       Instant updatedAt) {
 
@@ -43,6 +46,8 @@ public class ImportSessionRepository {
       return "RUNNING".equals(status);
     }
   }
+
+  public record SkippedFile(long batchId, String reason) {}
 
   public record Totals(
       int files,
@@ -70,7 +75,11 @@ public class ImportSessionRepository {
       "id, office_id, created_by_membership_id, name, status, run_mode, run_membership_id,"
           + " run_managing_membership_id, run_requested_at, run_generation, run_position,"
           + " COALESCE(cardinality(run_batch_ids), 0) AS run_files, stopped_reason,"
-          + " stopped_batch_id, created_at, updated_at";
+          + " stopped_batch_id, created_at, updated_at,"
+          + " CASE WHEN run_skip_generation = run_generation THEN run_skipped_batch_ids END"
+          + " AS skipped_ids,"
+          + " CASE WHEN run_skip_generation = run_generation THEN run_skip_reasons END"
+          + " AS skip_reasons";
   private static final String READY = "b.status IN ('MAPPING', 'PREVIEW')";
   private static final String RETRYABLE =
       "b.status IN ('COMPLETED', 'FAILED')"
@@ -348,6 +357,72 @@ public class ImportSessionRepository {
         .update();
   }
 
+  public void skip(Session run, Next file, String reason) {
+    jdbc.sql(
+            """
+            UPDATE import_session
+               SET run_position = run_position + 1,
+                   run_skipped_batch_ids = array_append(
+                       CASE WHEN run_skip_generation = run_generation
+                            THEN run_skipped_batch_ids END, CAST(:batch AS bigint)),
+                   run_skip_reasons = array_append(
+                       CASE WHEN run_skip_generation = run_generation
+                            THEN run_skip_reasons END, CAST(:reason AS text)),
+                   run_skip_generation = run_generation
+             WHERE id = :id AND status = 'RUNNING' AND run_generation = :generation
+               AND run_position = :position
+               AND run_batch_ids[run_position + 1] = :batch
+               AND run_batch_versions[run_position + 1] = :version
+            """)
+        .param("id", run.id())
+        .param("generation", run.runGeneration())
+        .param("position", run.runPosition())
+        .param("batch", file.batchId())
+        .param("version", file.version())
+        .param("reason", reason)
+        .update();
+  }
+
+  public List<Target> queued(long sessionId) {
+    return jdbc.sql(
+            """
+            SELECT f.batch_id, f.version
+              FROM import_session s
+             CROSS JOIN LATERAL unnest(s.run_batch_ids, s.run_batch_versions)
+                   WITH ORDINALITY AS f(batch_id, version, place)
+             WHERE s.id = :id AND f.place > s.run_position
+             ORDER BY f.place
+            """)
+        .param("id", sessionId)
+        .query((rs, n) -> new Target(rs.getLong(1), rs.getLong(2), true))
+        .list();
+  }
+
+  public void requeue(
+      Session run, List<Target> queue, List<SkippedFile> skippedFiles, Instant now) {
+    jdbc.sql(
+            """
+            UPDATE import_session
+               SET run_batch_ids = trim_array(run_batch_ids,
+                       cardinality(run_batch_ids) - run_position) || :batches,
+                   run_batch_versions = trim_array(run_batch_versions,
+                       cardinality(run_batch_versions) - run_position) || :versions,
+                   run_skipped_batch_ids = :skipped, run_skip_reasons = :reasons,
+                   run_skip_generation = run_generation, updated_at = :now
+             WHERE id = :id AND status = 'RUNNING' AND run_generation = :generation
+               AND run_position = :position
+            """)
+        .param("batches", queue.stream().map(Target::batchId).toArray(Long[]::new))
+        .param("versions", queue.stream().map(Target::version).toArray(Long[]::new))
+        .param("skipped", skippedFiles.stream().map(SkippedFile::batchId).toArray(Long[]::new))
+        .param("reasons", skippedFiles.stream().map(SkippedFile::reason).toArray(String[]::new))
+        .param("now", Timestamp.from(now))
+        .param("id", run.id())
+        .param("generation", run.runGeneration())
+        .param("position", run.runPosition())
+        .update();
+  }
+
   public List<Long> runningInOfficeOf(long batchId, int limit) {
     return jdbc.sql(
             """
@@ -405,8 +480,22 @@ public class ImportSessionRepository {
         rs.getInt("run_files"),
         rs.getString("stopped_reason"),
         rs.getObject("stopped_batch_id", Long.class),
+        skippedFiles(rs),
         instant(rs, "created_at"),
         instant(rs, "updated_at"));
+  }
+
+  private static List<SkippedFile> skippedFiles(ResultSet rs) throws SQLException {
+    Array ids = rs.getArray("skipped_ids");
+    Array reasons = rs.getArray("skip_reasons");
+    if (ids == null || reasons == null) {
+      return List.of();
+    }
+    Long[] batchIds = (Long[]) ids.getArray();
+    String[] texts = (String[]) reasons.getArray();
+    return IntStream.range(0, Math.min(batchIds.length, texts.length))
+        .mapToObj(index -> new SkippedFile(batchIds[index], texts[index]))
+        .toList();
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {

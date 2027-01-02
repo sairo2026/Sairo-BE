@@ -33,6 +33,7 @@ import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -289,6 +290,74 @@ public class ImportSessionService {
     return start(principal, sessionId, ImportSessionRepository.RETRY, null, files, key);
   }
 
+  public ImportSessionResponse addToRun(
+      StaffPrincipal principal,
+      long sessionId,
+      Long runGeneration,
+      List<ImportSessionRequests.File> files,
+      String key) {
+    policy.requireContinueEnabled();
+    if (runGeneration == null) {
+      throw ImportRequestParser.invalid("runGeneration", FieldErrorCode.REQUIRED, "필수 입력입니다.");
+    }
+    SortedMap<Long, Long> versions = requireFiles(files);
+    transaction.executeWithoutResult(
+        status -> {
+          guard.requirePermission(principal, null);
+          ObjectNode body =
+              JsonNodeFactory.instance
+                  .objectNode()
+                  .put("sessionId", sessionId)
+                  .put("runGeneration", runGeneration);
+          put(body, versions);
+          idempotentRequests.execute(
+              principal,
+              "import-session-add-to-run",
+              key,
+              body,
+              Receipt.class,
+              200,
+              () -> append(principal, sessionId, runGeneration, versions));
+        });
+    return get(principal, sessionId);
+  }
+
+  private Receipt append(
+      StaffPrincipal principal,
+      long sessionId,
+      long runGeneration,
+      SortedMap<Long, Long> versions) {
+    Session session = own(principal, sessionId, true);
+    if (!session.running()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (session.runGeneration() != runGeneration) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+    if (!Objects.equals(session.runMembershipId(), principal.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    requireRunnable(principal, sessionId, session.runMode(), versions);
+    Map<Long, Long> waiting = new LinkedHashMap<>();
+    sessions.queued(sessionId).forEach(file -> waiting.put(file.batchId(), file.version()));
+    waiting.putAll(versions);
+    List<Target> queue = new ArrayList<>();
+    sessions
+        .targets(sessionId, session.runMode(), List.copyOf(waiting.keySet()), false)
+        .forEach(
+            file -> queue.add(new Target(file.batchId(), waiting.remove(file.batchId()), true)));
+    waiting.forEach((batchId, version) -> queue.add(new Target(batchId, version, true)));
+    sessions.requeue(
+        session,
+        queue,
+        session.skippedFiles().stream()
+            .filter(file -> !versions.containsKey(file.batchId()))
+            .toList(),
+        clock.instant());
+    AfterCommit.run(() -> runner.dispatch(sessionId));
+    return new Receipt(sessionId);
+  }
+
   private ImportSessionResponse start(
       StaffPrincipal principal,
       long sessionId,
@@ -342,9 +411,7 @@ public class ImportSessionService {
             .objectNode()
             .put("sessionId", sessionId)
             .put("managingMembershipId", managingMembershipId);
-    ArrayNode files = body.putArray("files");
-    versions.forEach(
-        (batchId, version) -> files.addObject().put("batchId", batchId).put("version", version));
+    put(body, versions);
     idempotentRequests.execute(
         principal,
         "import-session-" + mode.toLowerCase(Locale.ROOT),
@@ -353,6 +420,12 @@ public class ImportSessionService {
         Receipt.class,
         200,
         () -> begin(principal, sessionId, mode, managingMembershipId, versions));
+  }
+
+  private static void put(ObjectNode body, SortedMap<Long, Long> versions) {
+    ArrayNode files = body.putArray("files");
+    versions.forEach(
+        (batchId, version) -> files.addObject().put("batchId", batchId).put("version", version));
   }
 
   record ChangedFile(long batchId, String reason) {}
@@ -366,13 +439,7 @@ public class ImportSessionService {
     if (own(principal, sessionId, true).running()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    List<Target> targets =
-        sessions.targets(
-            sessionId, mode, List.copyOf(versions.keySet()), principal.role() == StaffRole.DEPUTY);
-    if (targets.size() != versions.size()) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
-    }
-    requireUnchanged(targets, versions);
+    List<Target> targets = requireRunnable(principal, sessionId, mode, versions);
     if (managingMembershipId != null
         && !sessions.approvedMember(principal.officeId(), managingMembershipId)) {
       throw ImportRequestParser.invalid(
@@ -382,6 +449,18 @@ public class ImportSessionService {
         sessionId, mode, principal.membershipId(), managingMembershipId, targets, clock.instant());
     AfterCommit.run(() -> runner.dispatch(sessionId));
     return new Receipt(sessionId);
+  }
+
+  private List<Target> requireRunnable(
+      StaffPrincipal principal, long sessionId, String mode, SortedMap<Long, Long> versions) {
+    List<Target> targets =
+        sessions.targets(
+            sessionId, mode, List.copyOf(versions.keySet()), principal.role() == StaffRole.DEPUTY);
+    if (targets.size() != versions.size()) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    requireUnchanged(targets, versions);
+    return targets;
   }
 
   private static void requireUnchanged(List<Target> targets, Map<Long, Long> versions) {
@@ -496,7 +575,7 @@ public class ImportSessionService {
     return view(principal, session, hidden, totals, views, large);
   }
 
-  private static ImportSessionResponse view(
+  private ImportSessionResponse view(
       StaffPrincipal principal,
       Session session,
       boolean hidden,
@@ -527,6 +606,15 @@ public class ImportSessionService {
             totals.failedRows(),
             totals.skippedRows()),
         files,
-        uploads);
+        uploads,
+        policy.continueEnabled()
+            ? session.running()
+                && Objects.equals(session.runMembershipId(), principal.membershipId())
+            : null,
+        policy.continueEnabled() && !hidden
+            ? session.skippedFiles().stream()
+                .map(file -> new ImportSessionResponse.SkippedFile(file.batchId(), file.reason()))
+                .toList()
+            : null);
   }
 }

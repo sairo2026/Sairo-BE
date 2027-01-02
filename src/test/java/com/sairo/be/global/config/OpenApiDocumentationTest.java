@@ -871,6 +871,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/import-sessions/{sessionId}/mapping", Set.of("200")),
           Map.entry("POST /api/import-sessions/{sessionId}/execute", Set.of("200")),
           Map.entry("POST /api/import-sessions/{sessionId}/retry-failed", Set.of("200")),
+          Map.entry("POST /api/import-sessions/{sessionId}/run-files", Set.of("200")),
           Map.entry("POST /api/import-sessions/{sessionId}/stop", Set.of("200")),
           Map.entry("POST /api/exports/{exportId}/cancel", Set.of("200")),
           Map.entry("POST /api/exports/{exportId}/retry", Set.of("201")),

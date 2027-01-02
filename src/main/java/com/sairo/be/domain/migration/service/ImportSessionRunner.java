@@ -4,6 +4,7 @@ import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Next;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository.SkippedFile;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.StoppedFile;
 import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -14,6 +15,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.annotation.Profile;
@@ -34,6 +36,14 @@ public class ImportSessionRunner implements DisposableBean {
   static final String CANNOT_START = "CANNOT_START";
   static final String STOPPED = "STOPPED";
   static final String INTERRUPTED = "INTERRUPTED";
+  static final String MANAGED_BY_SUPPORT = "MANAGED_BY_SUPPORT";
+  private static final Set<ErrorCode> FILE_ONLY =
+      Set.of(
+          ErrorCode.VERSION_CONFLICT,
+          ErrorCode.INVALID_TRANSITION,
+          ErrorCode.INVALID_REQUEST,
+          ErrorCode.IMPORT_FILE_DELETED,
+          ErrorCode.IMPORT_MANAGED_BY_SUPPORT);
   private static final Map<String, String> FILE_REASONS =
       Map.of(
           ImportRunTransactions.PERMISSION_REVOKED,
@@ -49,15 +59,15 @@ public class ImportSessionRunner implements DisposableBean {
   private static final int OFFICE_LIMIT = 10;
 
   private static final class CannotStart extends RuntimeException {
-    private final long batchId;
+    private final Next file;
     private final ErrorCode code;
 
     private final Session session;
 
-    private CannotStart(Session session, long batchId, ErrorCode code) {
+    private CannotStart(Session session, Next file, ErrorCode code) {
       super(null, null, false, false);
       this.session = session;
-      this.batchId = batchId;
+      this.file = file;
       this.code = code;
     }
   }
@@ -66,6 +76,7 @@ public class ImportSessionRunner implements DisposableBean {
   private final ImportSupportJdbcRepository members;
   private final ImportExecutionService executionService;
   private final ImportWriteGate gate;
+  private final ImportSessionPolicy policy;
   private final StaffWorkRuntime runtime;
   private final TransactionTemplate transaction;
   private final Clock clock;
@@ -76,6 +87,7 @@ public class ImportSessionRunner implements DisposableBean {
       ImportSupportJdbcRepository members,
       ImportExecutionService executionService,
       ImportWriteGate gate,
+      ImportSessionPolicy policy,
       StaffWorkRuntime runtime,
       PlatformTransactionManager transactionManager,
       Clock clock,
@@ -85,6 +97,7 @@ public class ImportSessionRunner implements DisposableBean {
     this.members = members;
     this.executionService = executionService;
     this.gate = gate;
+    this.policy = policy;
     this.runtime = runtime;
     this.transaction = new TransactionTemplate(transactionManager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -128,15 +141,32 @@ public class ImportSessionRunner implements DisposableBean {
   }
 
   public void advance(long sessionId) {
+    while (skipped(sessionId)) {
+      if (Thread.currentThread().isInterrupted()) {
+        return;
+      }
+    }
+  }
+
+  private boolean skipped(long sessionId) {
     try {
       transaction.executeWithoutResult(status -> startNext(sessionId));
+      return false;
     } catch (CannotStart blocked) {
-      if (blocked.code != ErrorCode.RATE_LIMITED) {
-        transaction.executeWithoutResult(
-            status ->
-                sessions.stop(
-                    blocked.session, reason(blocked.code), blocked.batchId, clock.instant()));
+      if (blocked.code == ErrorCode.RATE_LIMITED) {
+        return false;
       }
+      boolean skip = policy.continueEnabled() && FILE_ONLY.contains(blocked.code);
+      transaction.executeWithoutResult(
+          status -> {
+            if (skip) {
+              sessions.skip(blocked.session, blocked.file, skipReason(blocked.code));
+            } else {
+              sessions.stop(
+                  blocked.session, reason(blocked.code), blocked.file.batchId(), clock.instant());
+            }
+          });
+      return skip;
     }
   }
 
@@ -172,7 +202,7 @@ public class ImportSessionRunner implements DisposableBean {
         executionService.execute(principal.get(), batchId, version, managing);
       }
     } catch (BusinessException exception) {
-      throw new CannotStart(session, batchId, exception.getErrorCode());
+      throw new CannotStart(session, next.get(), exception.getErrorCode());
     }
   }
 
@@ -182,6 +212,11 @@ public class ImportSessionRunner implements DisposableBean {
       return;
     }
     Optional<StoppedFile> stopped = sessions.stoppedFile(session.id(), FILE_REASONS.keySet());
+    if (stopped.isEmpty() && !session.skippedFiles().isEmpty()) {
+      SkippedFile last = session.skippedFiles().getLast();
+      sessions.stop(session, last.reason(), last.batchId(), clock.instant());
+      return;
+    }
     sessions.stop(
         session,
         stopped
@@ -189,6 +224,10 @@ public class ImportSessionRunner implements DisposableBean {
             .orElse(null),
         stopped.map(StoppedFile::batchId).orElse(null),
         clock.instant());
+  }
+
+  private static String skipReason(ErrorCode code) {
+    return code == ErrorCode.IMPORT_MANAGED_BY_SUPPORT ? MANAGED_BY_SUPPORT : reason(code);
   }
 
   private static String reason(ErrorCode code) {

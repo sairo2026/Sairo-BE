@@ -24,6 +24,7 @@ public record ImportSessionResponse(
               "CANNOT_START",
               "STOPPED",
               "INTERRUPTED",
+              "MANAGED_BY_SUPPORT",
               "OFFICE_WRITE_RESTRICTED",
               "SUBPROCESSING_CONSENT_REQUIRED"
             })
@@ -36,7 +37,27 @@ public record ImportSessionResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) List<File> files,
     @JsonInclude(JsonInclude.Include.NON_NULL)
         @Schema(nullable = true, description = "큰 파일 올리기. 최근 20건")
-        List<ImportUploadResponse> uploads) {
+        List<ImportUploadResponse> uploads,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            nullable = true,
+            description = "지금 조회한 사람이 도는 중인 실행에 파일을 더 붙일 수 있으면 true. 지원하지 않는 서버는 보내지 않는다")
+        Boolean canAddToRun,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "이번 실행에서 시작하지 못해 건너뛴 파일. 지원하지 않는 서버는 보내지 않는다")
+        List<SkippedFile> skippedFiles) {
+
+  @Schema(name = "ImportSessionSkippedFile")
+  public record SkippedFile(
+      long batchId,
+      @Schema(
+              allowableValues = {
+                "FILE_CHANGED",
+                "FILE_DELETED",
+                "MANAGED_BY_SUPPORT",
+                "CANNOT_START"
+              })
+          String reason) {}
 
   @Schema(description = "줄 수는 끝난 파일 기준이다.")
   public record Summary(

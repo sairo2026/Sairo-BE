@@ -18,6 +18,12 @@ public final class ImportSessionRequests {
   public record Execute(
       Long managingMembershipId, @Schema(description = "실행할 파일. 1개 이상") List<File> files) {}
 
+  @Schema(name = "ImportSessionAddToRun")
+  public record AddToRun(
+      @Schema(description = "화면에서 본 묶음의 runGeneration. 그 뒤에 새로 시작한 실행에는 붙이지 않고 409로 답한다.")
+          Long runGeneration,
+      @Schema(description = "지금 실행의 뒤에 붙일 파일. 1개 이상") List<File> files) {}
+
   @Schema(name = "ImportSessionStop")
   public record Stop(
       @Schema(
