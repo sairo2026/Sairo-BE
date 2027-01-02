@@ -12,8 +12,9 @@ public interface BillingCustomerRepository extends JpaRepository<BillingCustomer
 
   @Query(
       "select c.cardLast4 from BillingCustomer c where c.officeId = :officeId"
-          + " and c.billingKeyEncrypted is not null")
-  Optional<String> findRegisteredCardLast4(Long officeId);
+          + " and c.billingKeyEncrypted is not null"
+          + " and c.billingKeyRegisteredAt >= :trustedSince")
+  Optional<String> findRegisteredCardLast4(Long officeId, Instant trustedSince);
 
   boolean existsByOfficeIdAndTossCustomerKeyAndCustomerKeyExpiresAtAfter(
       Long officeId, String customerKey, Instant now);

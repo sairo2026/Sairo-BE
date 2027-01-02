@@ -158,17 +158,53 @@ class ContactChangeIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 이미_가입된_주소로는_변경할_수_없다() throws Exception {
+  void 다른_계정이_쓰는_주소도_인증_링크_발송은_같은_응답이고_변경할_때_409다() throws Exception {
     saveEmailUser(NEW_EMAIL, null);
+    grantStepUp(session);
+
+    String unknown = sendResponse("next@example.com");
+    String registered = sendResponse(NEW_EMAIL);
+
+    assertThat(registered).isEqualTo(unknown).contains("\"maskedEmail\":\"ne***@example.com\"");
+    var verified =
+        mockMvc
+            .perform(
+                jsonPost(
+                    "/api/me/contact/email/verify",
+                    "{\"token\":\"" + flow.lastMailToken(NEW_EMAIL) + "\"}",
+                    session))
+            .andExpect(status().isOk())
+            .andReturn();
+    String ticket = AuthFlowSupport.json(verified).get("verifiedEmailTicket").asString();
+    assertError(
+        mockMvc.perform(jsonPatch("/api/me/contact", changeEmailBody(NEW_EMAIL, ticket), session)),
+        ErrorCode.EMAIL_ALREADY_REGISTERED);
+  }
+
+  private String sendResponse(String email) throws Exception {
+    return mockMvc
+        .perform(
+            jsonPost(
+                "/api/me/contact/email/verification", "{\"email\":\"" + email + "\"}", session))
+        .andExpect(status().isAccepted())
+        .andReturn()
+        .getResponse()
+        .getContentAsString()
+        .replaceFirst("\"statusTicket\":\"[^\"]+\"", "\"statusTicket\":\"\"");
+  }
+
+  @Test
+  void 지금_쓰는_내_주소로는_인증_링크를_보내지_않고_바로_409다() throws Exception {
     grantStepUp(session);
 
     assertError(
         mockMvc.perform(
             jsonPost(
                 "/api/me/contact/email/verification",
-                "{\"email\":\"" + NEW_EMAIL + "\"}",
+                "{\"email\":\"Agent@Example.com\"}",
                 session)),
         ErrorCode.EMAIL_ALREADY_REGISTERED);
+    assertThat(mailSender.sent()).isEmpty();
   }
 
   @Test

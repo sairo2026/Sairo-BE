@@ -41,9 +41,15 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/customers/search",
               "/api/customers/slice",
               "/api/customers/count",
+              "/api/customers/filter",
+              "/api/tasks/slice",
               "/api/properties/count-jobs",
               "/api/customers/count-jobs",
-              "/api/contracts/search")
+              "/api/contracts/search",
+              "/api/bulk-jobs/preview",
+              "/api/bulk-jobs/*/cancel",
+              "/api/import-batches/*/stop",
+              "/api/import-sessions/*/stop")
           .stream()
           .map(PARSER::parse)
           .toList();
@@ -68,16 +74,23 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/payment-schedules/**",
               "/api/tasks/**",
               "/api/work/**",
+              "/api/bulk-jobs/**",
+              "/api/view-preferences/**",
+              "/api/home/recent",
               "/api/offices/current/memberships/*/work-handover",
               "/api/settlements/**",
               "/api/entity-lifecycle-events/**",
               "/api/import-batches/**",
+              "/api/import-relations/**",
+              "/api/import-sessions/**",
+              "/api/import-uploads/**",
               "/api/import-permissions/**",
               "/api/visit-coordinations/**",
               "/api/visit-requests/**",
               "/api/visit-reviews/**",
               "/api/visit-schedule-items/**",
-              "/api/offices/current/expiry-notice-policy")
+              "/api/offices/current/expiry-notice-policy",
+              "/api/offices/current/contract-notice-timings/**")
           .stream()
           .map(PARSER::parse)
           .toList();
@@ -107,9 +120,16 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           rule("POST", "/api/contracts/{id}/documents", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/contracts/{id}/documents/{documentId}/revision", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-batches", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-relations/preview", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-relations/confirm", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-batches/google-sheets", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-batches/{id}/execute", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-batches/{id}/retry-failed", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-batches/{id}/property-activation", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-sessions/{id}/execute", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-sessions/{id}/retry-failed", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-uploads", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-uploads/{id}/complete", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-support-requests", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/visit-coordinations", NEW_VISIT_LINK),
           rule("POST", "/api/visit-coordinations/{id}/clone", NEW_VISIT_LINK),

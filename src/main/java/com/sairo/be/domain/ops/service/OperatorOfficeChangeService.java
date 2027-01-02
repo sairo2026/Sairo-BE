@@ -14,9 +14,11 @@ import com.sairo.be.domain.ops.mapper.OpsReviewMapper;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -36,6 +38,7 @@ public class OperatorOfficeChangeService {
   private final OfficeRepository officeRepository;
   private final ChangeValuesCodec codec;
   private final OpsAuditLogRepository auditLogRepository;
+  private final OperatorDecisionGuard decisions;
   private final Clock clock;
 
   public OperatorOfficeChangeService(
@@ -43,11 +46,13 @@ public class OperatorOfficeChangeService {
       OfficeRepository officeRepository,
       ChangeValuesCodec codec,
       OpsAuditLogRepository auditLogRepository,
+      OperatorDecisionGuard decisions,
       Clock clock) {
     this.changeRequestRepository = changeRequestRepository;
     this.officeRepository = officeRepository;
     this.codec = codec;
     this.auditLogRepository = auditLogRepository;
+    this.decisions = decisions;
     this.clock = clock;
   }
 
@@ -63,7 +68,9 @@ public class OperatorOfficeChangeService {
   }
 
   @Transactional
-  public OpsOfficeChangeResultResponse approve(long operatorId, Long requestId) {
+  public OpsOfficeChangeResultResponse approve(
+      long operatorId, Long requestId, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.REVIEW);
     OfficeChangeRequest request = lock(requestId);
     Instant now = clock.instant();
     Office office =

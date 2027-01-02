@@ -1,19 +1,36 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.repository.ApprovalsAfterCancellation;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
+import com.sairo.be.domain.billing.repository.IncidentCondition;
+import com.sairo.be.domain.billing.repository.LateFirstPayments;
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements;
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements.RevokedOffice;
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements.State;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TimeRules;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -31,9 +48,35 @@ import org.springframework.stereotype.Service;
 public class ReconciliationAlertService {
 
   static final String JOB_NAME = "billing-reconciliation-alert";
+  static final String RECOVERY_JOB_NAME = "billing-reconciliation-recovery";
   static final String MAIL_OUTCOME_UNKNOWN = "ALERT_MAIL_OUTCOME_UNKNOWN";
+  static final int RECOVERY_MAIL_ATTEMPTS = 8;
+  private static final Duration RECOVERY_MAIL_RETRY_STEP = Duration.ofMinutes(5);
+  private static final Duration RECOVERY_MAIL_STUCK_AFTER = Duration.ofMinutes(15);
+  private static final Duration RECOVERY_MAIL_WITHIN = Duration.ofDays(7);
+  private static final Duration MAIL_KEY_VALID_FOR = Duration.ofHours(23);
+  private static final String MAIL_UNCONFIRMED = "ALERT_MAIL_UNCONFIRMED";
+  private static final String MAIL_STALE = "STALE_RUNNING";
+  private static final String RECOVERY_KEY = "recon-recovery:";
+  private static final String WITH_CAUSE = ":with-cause";
+  private static final String DELIVERED_KEY = "recon-alert-delivered:";
+  private static final Set<String> KEY_ALREADY_USED = Set.of("RESEND_409");
   static final String TITLE_PREFIX = "[대사경보] ";
   static final String LOG_TOKEN = "RECON_ALERT";
+  public static final String AFFECTED_SERVICES = "결제·환불 거래 대사";
+  public static final String AUTO_RECOVERED = " | 자동 해제: 조건이 사라짐";
+
+  public static final String REVOKED_OFFICE_TITLE =
+      TITLE_PREFIX + Type.OFFICE_REVOKED_HANDLING_REQUIRED.name() + ":office:";
+
+  public static final String APPROVED_AFTER_CANCELLATION_TITLE =
+      TITLE_PREFIX + Type.PAYMENT_APPROVED_AFTER_CANCELLATION.name() + ":invoice:";
+
+  private static final String STILL_SENDING = "보내는 작업이 아직 끝나지 않음";
+  private static final String NOT_HELD_YET = "보류로 넘기지 못함";
+
+  private static final Set<String> KNOWN_TYPES =
+      Arrays.stream(Type.values()).map(Type::name).collect(Collectors.toUnmodifiableSet());
 
   /** 확인 중(결과 불명확) 상태가 이 시간을 넘으면 주의, 아래 시간을 넘으면 높음·긴급으로 올린다. */
   static final Duration UNDETERMINED_WARNING_AFTER = Duration.ofHours(2);
@@ -75,10 +118,16 @@ public class ReconciliationAlertService {
     DUPLICATE_SUCCESS,
     REFUND_OVER_LIMIT,
     LEGAL_WITHDRAWAL_PENDING,
-    UNDETERMINED_CHARGE,
+    CHARGE_ORDER_ON_HOLD,
+    CHARGE_PROCESSING_STALE,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
     LAUNCH_PAID_BENEFIT_UNRECORDED,
+    LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
+    OFFICE_NOT_APPROVED_CHARGE_STOPPED,
+    OFFICE_REVOKED_HANDLING_REQUIRED,
+    PAYMENT_APPROVED_AFTER_CANCELLATION,
+    OFFICE_REVOKED_DECISION_NEEDED,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -86,7 +135,12 @@ public class ReconciliationAlertService {
   }
 
   /** 경보 한 건이다. subject는 같은 문제를 가리키는 안정된 식별자라 중복 경보와 해결 판정의 기준이 된다. */
-  public record Alert(Type type, Severity severity, String subject, String detail) {
+  public record Alert(
+      Type type, Severity severity, String subject, String detail, IncidentCondition condition) {
+
+    public Alert(Type type, Severity severity, String subject, String detail) {
+      this(type, severity, subject, detail, IncidentCondition.ALWAYS);
+    }
 
     String key() {
       return type.name() + ":" + subject;
@@ -98,16 +152,35 @@ public class ReconciliationAlertService {
 
   private final JdbcClient jdbcClient;
   private final SystemJobRunService jobRunService;
+  private final PaymentGatewayRouter paymentGatewayRouter;
+  private final HeldChargeOrders heldOrders;
   private final MailSender mailSender;
   private final String alertEmail;
+  private final boolean revokedOfficeSettlementEnabled;
 
   public ReconciliationAlertService(
       JdbcClient jdbcClient,
       SystemJobRunService jobRunService,
+      PaymentGatewayRouter paymentGatewayRouter,
       MailSender mailSender,
-      @Value("${sairo.ops.alert-email:}") String alertEmail) {
+      String alertEmail) {
+    this(jdbcClient, jobRunService, paymentGatewayRouter, mailSender, alertEmail, false);
+  }
+
+  @Autowired
+  public ReconciliationAlertService(
+      JdbcClient jdbcClient,
+      SystemJobRunService jobRunService,
+      PaymentGatewayRouter paymentGatewayRouter,
+      MailSender mailSender,
+      @Value("${sairo.ops.alert-email:}") String alertEmail,
+      @Value("${sairo.billing.revoked-office-settlement-enabled:false}")
+          boolean revokedOfficeSettlementEnabled) {
+    this.revokedOfficeSettlementEnabled = revokedOfficeSettlementEnabled;
     this.jdbcClient = jdbcClient;
     this.jobRunService = jobRunService;
+    this.paymentGatewayRouter = paymentGatewayRouter;
+    this.heldOrders = new HeldChargeOrders(jdbcClient);
     this.mailSender = mailSender;
     this.alertEmail = alertEmail == null ? "" : alertEmail.strip();
   }
@@ -128,29 +201,31 @@ public class ReconciliationAlertService {
             alert.detail());
         continue;
       }
-      OpenedIncident incident = openIncident(alert, now);
-      if (incident.created()) {
+      Optional<OpenedIncident> incident = openIncident(alert, now);
+      if (incident.isEmpty()) {
+        continue;
+      }
+      if (incident.get().created()) {
         opened++;
       }
-      long bucket = now.getEpochSecond() / alert.severity().resendEvery.toSeconds();
-      String key =
-          "recon-alert:"
-              + alert.key()
-              + ":"
-              + alert.severity()
-              + ":"
-              + incident.id()
-              + ":"
-              + bucket;
-      if (jobRunService.runOnce(JOB_NAME, null, key, now, () -> deliver(alert))) {
+      if (sendOnce(alert, incident.get(), now)) {
         sent++;
       }
     }
     int recovered = recoverCleared(alerts, now);
+    sendRecoveryMails(now);
     return new ScanResult(alerts.size(), sent, opened, recovered);
   }
 
-  private void deliver(Alert alert) {
+  private boolean sendOnce(Alert alert, OpenedIncident incident, Instant now) {
+    long bucket = now.getEpochSecond() / alert.severity().resendEvery.toSeconds();
+    String key =
+        "recon-alert:" + alert.key() + ":" + alert.severity() + ":" + incident.id() + ":" + bucket;
+    return jobRunService.runOnce(
+        JOB_NAME, null, key, now, () -> deliver(alert, incident.id(), key));
+  }
+
+  private void deliver(Alert alert, long incidentId, String key) {
     log.error(
         "{} severity={} type={} subject={} detail={}",
         LOG_TOKEN,
@@ -163,29 +238,58 @@ public class ReconciliationAlertService {
         .alertType(alert.type())
         .log();
     if (alertEmail.isEmpty()) {
-      return;
+      throw new SystemJobSkipped(SystemJobSkipped.NOT_CONFIGURED);
     }
+    send(
+        "[사이로 대사경보] " + alert.severity() + " " + alert.type(),
+        "대상: " + alert.subject() + "\n내용: " + alert.detail() + "\n운영 콘솔 장애 목록에서 확인하세요.",
+        key,
+        "BILLING_RECONCILIATION_ALERT");
+    if (alert.type() == Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED) {
+      recordDelivered(incidentId);
+    }
+  }
+
+  private void send(String subject, String body, String key, String eventCode) {
     try {
       mailSender.send(
-          new MailMessage(
-                  alertEmail,
-                  "[사이로 대사경보] " + alert.severity() + " " + alert.type(),
-                  "대상: " + alert.subject() + "\n내용: " + alert.detail() + "\n운영 콘솔 장애 목록에서 확인하세요.")
-              .withEventCode("BILLING_RECONCILIATION_ALERT"));
+          new MailMessage(alertEmail, subject, body, mailKey(key)).withEventCode(eventCode));
     } catch (MailDeliveryException e) {
       throw new SystemJobFailure(
-          e.outcomeUnknown() && !mailSender.supportsIdempotency()
+          KEY_ALREADY_USED.contains(e.code())
+                  || (e.outcomeUnknown() && !mailSender.supportsIdempotency())
               ? MAIL_OUTCOME_UNKNOWN
-              : "ALERT_MAIL_FAILED");
+              : e.outcomeUnknown() ? MAIL_UNCONFIRMED : "ALERT_MAIL_FAILED");
     } catch (RuntimeException e) {
       throw new SystemJobFailure("ALERT_MAIL_FAILED");
     }
   }
 
+  private static String mailKey(String key) {
+    return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
+  }
+
+  private void recordDelivered(long incidentId) {
+    try {
+      jdbcClient
+          .sql(
+              """
+              INSERT INTO system_job_run (job_name, idempotency_key, status, finished_at)
+              VALUES (:job, :key, 'SUCCESS', now()) ON CONFLICT (idempotency_key) DO NOTHING
+              """)
+          .param("job", JOB_NAME)
+          .param("key", DELIVERED_KEY + incidentId)
+          .update();
+    } catch (RuntimeException e) {
+      log.warn("{}_DELIVERY_UNRECORDED reason={}", LOG_TOKEN, e.getClass().getSimpleName());
+    }
+  }
+
   /** 같은 경보의 열린 장애 건이 없을 때만 새로 연다. 열린 건이 있으면 그 건을 돌려준다. */
-  private OpenedIncident openIncident(Alert alert, Instant now) {
+  private Optional<OpenedIncident> openIncident(Alert alert, Instant now) {
     String title = title(alert);
-    java.util.Optional<Long> open =
+    IncidentCondition condition = alert.condition();
+    Optional<Long> open =
         jdbcClient
             .sql(
                 "SELECT id FROM incident_log WHERE title = :title AND status IN"
@@ -194,20 +298,64 @@ public class ReconciliationAlertService {
             .query(Long.class)
             .optional();
     if (open.isPresent()) {
-      return new OpenedIncident(open.get(), false);
+      if (!holds(condition, title)) {
+        return Optional.empty();
+      }
+      if (alert.type() == Type.CHARGE_PROCESSING_STALE) {
+        boolean sending = alert.detail().contains(STILL_SENDING);
+        replaceCause(
+            open.get(),
+            sending ? NOT_HELD_YET : STILL_SENDING,
+            sending ? STILL_SENDING : NOT_HELD_YET);
+      }
+      if (alert.type() == Type.OFFICE_REVOKED_HANDLING_REQUIRED
+          && !alert.detail().contains(UnapprovedOfficeCharges.PAYMENT_IN_FLIGHT)) {
+        replaceCause(open.get(), UnapprovedOfficeCharges.PAYMENT_IN_FLIGHT, "");
+      }
+      return Optional.of(new OpenedIncident(open.get(), false));
     }
-    Long created =
-        jdbcClient
-            .sql(
-                "INSERT INTO incident_log (title, affected_services, status, detected_at, summary)"
-                    + " VALUES (:title, :services, 'DETECTED', :now, :summary) RETURNING id")
+    return jdbcClient
+        .sql(
+            """
+            INSERT INTO incident_log (title, affected_services, status, detected_at, summary)
+            SELECT CAST(:title AS text), CAST(:services AS text), 'DETECTED',
+                   CAST(:now AS timestamptz), CAST(:summary AS text)
+             WHERE\s\
+            """
+                + condition.sql()
+                + " RETURNING id")
+        .params(condition.params())
+        .param("title", title)
+        .param("services", AFFECTED_SERVICES)
+        .param("now", Timestamp.from(now))
+        .param("summary", alert.severity() + " " + alert.detail())
+        .query(Long.class)
+        .optional()
+        .map(id -> new OpenedIncident(id, true));
+  }
+
+  private boolean holds(IncidentCondition condition, String title) {
+    return condition == IncidentCondition.ALWAYS
+        || jdbcClient
+            .sql("SELECT " + condition.sql())
+            .params(condition.params())
             .param("title", title)
-            .param("services", "결제·환불 거래 대사")
-            .param("now", Timestamp.from(now))
-            .param("summary", alert.severity() + " " + alert.detail())
-            .query(Long.class)
+            .query(Boolean.class)
             .single();
-    return new OpenedIncident(created, true);
+  }
+
+  private void replaceCause(long incidentId, String before, String after) {
+    jdbcClient
+        .sql(
+            """
+            UPDATE incident_log
+               SET summary = replace(summary, CAST(:before AS text), CAST(:after AS text))
+             WHERE id = :id AND strpos(summary, CAST(:before AS text)) > 0
+            """)
+        .param("before", before)
+        .param("after", after)
+        .param("id", incidentId)
+        .update();
   }
 
   private record OpenedIncident(long id, boolean created) {}
@@ -218,54 +366,165 @@ public class ReconciliationAlertService {
     List<IncidentRow> open =
         jdbcClient
             .sql(
-                "SELECT id, title FROM incident_log WHERE title LIKE :prefix AND status IN"
+                "SELECT id, title, summary FROM incident_log WHERE title LIKE :prefix AND status IN"
                     + " ('DETECTED','CONFIRMED','RESPONDING')")
             .param("prefix", TITLE_PREFIX + "%")
-            .query((rs, n) -> new IncidentRow(rs.getLong("id"), rs.getString("title")))
+            .query(
+                (rs, n) ->
+                    new IncidentRow(
+                        rs.getLong("id"), rs.getString("title"), rs.getString("summary")))
             .list();
+    Set<String> heldNow =
+        heldOrders.all().stream()
+            .map(order -> holdTitle(order.invoiceId()))
+            .collect(Collectors.toSet());
+    Set<String> stoppedNow =
+        new LateFirstPayments(jdbcClient)
+            .all().stream()
+                .map(late -> stoppedRenewalTitle(late.subscriptionId()))
+                .collect(Collectors.toSet());
+    UnapprovedOfficeCharges unapproved = new UnapprovedOfficeCharges(jdbcClient);
     int recovered = 0;
     for (IncidentRow row : open) {
-      if (activeTitles.contains(row.title())) {
+      if (!KNOWN_TYPES.contains(typeOf(row.title()))
+          || activeTitles.contains(row.title())
+          || heldNow.contains(row.title())
+          || stoppedNow.contains(row.title())) {
         continue;
       }
-      int closed =
-          jdbcClient
-              .sql(
-                  "UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now,"
-                      + " summary = coalesce(summary, '') || ' | 자동 해제: 조건이 사라짐'"
-                      + " WHERE id = :id AND status IN ('DETECTED','CONFIRMED','RESPONDING')")
-              .param("now", Timestamp.from(now))
-              .param("id", row.id())
-              .update();
-      recovered += closed;
-      log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
-      if (closed > 0) {
-        sendRecoveryMail(row.title());
+      int closed;
+      try {
+        boolean includeCause = stoppedRenewalNeverAnnounced(row);
+        String key =
+            RECOVERY_KEY + row.id() + ":" + now.toEpochMilli() + (includeCause ? WITH_CAUSE : "");
+        closed = unapproved.recover(row.id(), now, RECOVERY_JOB_NAME, key);
+      } catch (RuntimeException e) {
+        log.warn(
+            "{}_RECOVERY_DEFERRED title={} reason={}",
+            LOG_TOKEN,
+            row.title(),
+            e.getClass().getSimpleName());
+        continue;
+      }
+      if (closed == 1) {
+        recovered++;
+        log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
       }
     }
     return recovered;
   }
 
-  /** 장애 건을 복구로 닫은 직후 한 번만 보낸다. 장애 건은 이미 닫혔으므로 메일이 실패해도 점검을 실패로 만들지 않고 로그만 남긴다. */
-  private void sendRecoveryMail(String title) {
+  private void sendRecoveryMails(Instant now) {
     if (alertEmail.isEmpty()) {
       return;
     }
-    String subject =
-        title.startsWith(TITLE_PREFIX) ? title.substring(TITLE_PREFIX.length()) : title;
     try {
-      mailSender.send(
-          new MailMessage(
-                  alertEmail,
-                  "[사이로 대사경보] 복구",
-                  "대상: " + subject + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요.")
-              .withEventCode("BILLING_RECONCILIATION_RECOVERY"));
+      releaseStuckRecoveryMails(now);
+      for (RecoveryMail mail : dueRecoveryMails(now)) {
+        jobRunService.runOnce(
+            RECOVERY_JOB_NAME, null, mail.key(), now, () -> sendRecoveryMail(mail));
+      }
     } catch (RuntimeException e) {
       log.warn("{}_RECOVERY_MAIL_FAILED reason={}", LOG_TOKEN, e.getClass().getSimpleName());
     }
   }
 
-  private record IncidentRow(long id, String title) {}
+  private void releaseStuckRecoveryMails(Instant now) {
+    jdbcClient
+        .sql(
+            """
+            UPDATE system_job_run SET status = 'FAILED', finished_at = now(), error_code = :error
+             WHERE job_name = :job AND status = 'RUNNING' AND started_at < :before
+            """)
+        .param("error", mailSender.supportsIdempotency() ? MAIL_STALE : MAIL_OUTCOME_UNKNOWN)
+        .param("job", RECOVERY_JOB_NAME)
+        .param("before", Timestamp.from(now.minus(RECOVERY_MAIL_STUCK_AFTER)))
+        .update();
+  }
+
+  private List<RecoveryMail> dueRecoveryMails(Instant now) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT j.idempotency_key, i.id, i.title, i.summary
+              FROM system_job_run j
+              JOIN incident_log i
+                ON i.id = CAST(split_part(j.idempotency_key, ':', 2) AS bigint)
+             WHERE j.job_name = :job AND j.status = 'FAILED'
+               AND j.error_code IS DISTINCT FROM :unknown
+               AND (j.error_code NOT IN (:unconfirmed) OR j.started_at > :keyValidSince)
+               AND j.attempt_count <= :attempts
+               AND j.scheduled_at > :since
+               AND j.started_at + (j.attempt_count - 1) * make_interval(secs => :step) <= :now
+             ORDER BY j.id
+            """)
+        .param("job", RECOVERY_JOB_NAME)
+        .param("unknown", MAIL_OUTCOME_UNKNOWN)
+        .param("unconfirmed", List.of(MAIL_UNCONFIRMED, MAIL_STALE))
+        .param("keyValidSince", Timestamp.from(now.minus(MAIL_KEY_VALID_FOR)))
+        .param("attempts", RECOVERY_MAIL_ATTEMPTS)
+        .param("since", Timestamp.from(now.minus(RECOVERY_MAIL_WITHIN)))
+        .param("now", Timestamp.from(now))
+        .param("step", RECOVERY_MAIL_RETRY_STEP.toSeconds())
+        .query(
+            (rs, n) ->
+                new RecoveryMail(
+                    rs.getString("idempotency_key"),
+                    new IncidentRow(
+                        rs.getLong("id"), rs.getString("title"), rs.getString("summary"))))
+        .list();
+  }
+
+  private record RecoveryMail(String key, IncidentRow incident) {}
+
+  private void sendRecoveryMail(RecoveryMail mail) {
+    IncidentRow row = mail.incident();
+    boolean unannounced = mail.key().endsWith(WITH_CAUSE);
+    send(
+        "[사이로 대사경보] " + (unannounced ? "발생 후 복구" : "복구"),
+        "대상: "
+            + row.title().substring(TITLE_PREFIX.length())
+            + (unannounced ? unannouncedStoppedRenewal(row) : "")
+            + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요.",
+        mail.key(),
+        "BILLING_RECONCILIATION_RECOVERY");
+  }
+
+  private static String unannouncedStoppedRenewal(IncidentRow row) {
+    return "\n첫 결제 승인이 늦게 확인돼 자동 갱신을 멈췄던 건입니다. 발생 안내를 보낸 기록이 없어 까닭을 함께 알립니다."
+        + (row.summary() == null ? "" : "\n장애 기록: " + row.summary());
+  }
+
+  private boolean stoppedRenewalNeverAnnounced(IncidentRow row) {
+    String key = row.title().substring(TITLE_PREFIX.length());
+    return key.startsWith(Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED.name() + ":")
+        && jdbcClient
+            .sql(
+                """
+                SELECT NOT EXISTS (SELECT 1 FROM system_job_run WHERE idempotency_key = :delivered)
+                """)
+            .param("delivered", DELIVERED_KEY + row.id())
+            .query(Boolean.class)
+            .single();
+  }
+
+  private record IncidentRow(long id, String title, String summary) {}
+
+  public static String holdTitle(long invoiceId) {
+    return TITLE_PREFIX + Type.CHARGE_ORDER_ON_HOLD.name() + ":invoice:" + invoiceId;
+  }
+
+  public static String stoppedRenewalTitle(long subscriptionId) {
+    return TITLE_PREFIX
+        + Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED.name()
+        + ":subscription:"
+        + subscriptionId;
+  }
+
+  private static String typeOf(String title) {
+    int end = title.indexOf(':', TITLE_PREFIX.length());
+    return end < 0 ? "" : title.substring(TITLE_PREFIX.length(), end);
+  }
 
   static String title(Alert alert) {
     return TITLE_PREFIX + alert.key();
@@ -278,10 +537,17 @@ public class ReconciliationAlertService {
     duplicateSuccess(alerts);
     refundOverLimit(alerts);
     legalWithdrawalPending(now, alerts);
-    undeterminedCharges(now, alerts);
+    List<HeldChargeOrders.Order> held = heldOrders.all();
+    chargeOrdersOnHold(held, alerts);
+    staleProcessingCharges(now, alerts);
     undeterminedRefunds(now, alerts);
-    undeterminedEntries(now, alerts);
+    undeterminedEntries(now, held, alerts);
     launchPaidBenefitUnrecorded(alerts);
+    renewalsStoppedByLateFirstPayment(alerts);
+    chargesStoppedByUnapprovedOffice(now, alerts);
+    revokedOffices(alerts);
+    approvalsAfterCancellation(now, alerts);
+    revokedOfficeDecisions(now, alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -321,14 +587,18 @@ public class ReconciliationAlertService {
     List<EntryRow> rows =
         jdbcClient
             .sql(
-                "SELECT e.id, e.status, e.pg_order_id, e.refund_request_id, e.business_date,"
-                    + " e.internal_amount, e.pg_amount, e.created_at"
-                    + " FROM billing_reconciliation_entry e"
-                    + " WHERE e.status IN ('AMOUNT_MISMATCH','PG_ONLY','INTERNAL_ONLY')"
-                    + " AND e.resolved_at IS NULL AND e.id = (SELECT max(l.id) FROM"
+                "SELECT e.* FROM (SELECT id, status, pg_order_id, refund_request_id, invoice_id,"
+                    + " business_date, internal_amount, pg_amount, min(created_at) OVER"
+                    + " (PARTITION BY pg_order_id, refund_request_id, CASE WHEN pg_order_id IS NULL"
+                    + " AND refund_request_id IS NULL THEN invoice_id END) AS unresolved_since"
+                    + " FROM billing_reconciliation_entry"
+                    + " WHERE status IN ('AMOUNT_MISMATCH','PG_ONLY','INTERNAL_ONLY')"
+                    + " AND resolved_at IS NULL) e WHERE e.id = (SELECT max(l.id) FROM"
                     + " billing_reconciliation_entry l WHERE l.pg_order_id IS NOT DISTINCT FROM"
                     + " e.pg_order_id AND l.refund_request_id IS NOT DISTINCT FROM"
-                    + " e.refund_request_id) ORDER BY e.id")
+                    + " e.refund_request_id AND (e.pg_order_id IS NOT NULL OR e.refund_request_id"
+                    + " IS NOT NULL OR l.invoice_id IS NOT DISTINCT FROM e.invoice_id))"
+                    + " ORDER BY e.id")
             .query(
                 (rs, n) ->
                     new EntryRow(
@@ -336,13 +606,14 @@ public class ReconciliationAlertService {
                         rs.getString("status"),
                         rs.getString("pg_order_id"),
                         (Long) rs.getObject("refund_request_id"),
+                        (Long) rs.getObject("invoice_id"),
                         rs.getDate("business_date").toLocalDate(),
                         (Long) rs.getObject("internal_amount"),
                         (Long) rs.getObject("pg_amount"),
-                        rs.getTimestamp("created_at").toInstant()))
+                        rs.getTimestamp("unresolved_since").toInstant()))
             .list();
     for (EntryRow row : rows) {
-      String subject = subject(row.orderId(), row.refundId());
+      String subject = subject(row.orderId(), row.refundId(), row.invoiceId());
       String detail =
           "영업일 "
               + row.businessDate()
@@ -361,7 +632,7 @@ public class ReconciliationAlertService {
                 new Alert(Type.INTERNAL_ONLY_TRANSACTION, Severity.HIGH, subject, detail);
             default -> new Alert(Type.AMOUNT_MISMATCH, Severity.HIGH, subject, detail);
           });
-      if (Duration.between(row.createdAt(), now).compareTo(LONG_UNRESOLVED_AFTER) >= 0) {
+      if (Duration.between(row.unresolvedSince(), now).compareTo(LONG_UNRESOLVED_AFTER) >= 0) {
         alerts.add(
             new Alert(
                 Type.LONG_UNRESOLVED,
@@ -369,6 +640,75 @@ public class ReconciliationAlertService {
                 subject,
                 "해결되지 않은 대사 불일치가 " + LONG_UNRESOLVED_AFTER.toHours() + "시간을 넘음. " + detail));
       }
+    }
+  }
+
+  private void renewalsStoppedByLateFirstPayment(List<Alert> alerts) {
+    for (LateFirstPayments.LatePayment late : new LateFirstPayments(jdbcClient).all()) {
+      alerts.add(
+          new Alert(
+              Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
+              Severity.HIGH,
+              "subscription:" + late.subscriptionId(),
+              late.detail()));
+    }
+  }
+
+  private void chargesStoppedByUnapprovedOffice(Instant now, List<Alert> alerts) {
+    for (UnapprovedOfficeCharges.StoppedCharge stopped :
+        new UnapprovedOfficeCharges(jdbcClient).due(now)) {
+      alerts.add(
+          new Alert(
+              Type.OFFICE_NOT_APPROVED_CHARGE_STOPPED,
+              Severity.HIGH,
+              "subscription:" + stopped.subscriptionId(),
+              stopped.detail()));
+    }
+  }
+
+  private void revokedOffices(List<Alert> alerts) {
+    for (UnapprovedOfficeCharges.RevokedOffice revoked :
+        new UnapprovedOfficeCharges(jdbcClient).revokedOffices()) {
+      alerts.add(
+          new Alert(
+              Type.OFFICE_REVOKED_HANDLING_REQUIRED,
+              Severity.HIGH,
+              "office:" + revoked.officeId(),
+              revoked.detail(),
+              IncidentCondition.notClosedByOperatorSince(revoked.revokedAt())));
+    }
+  }
+
+  private void approvalsAfterCancellation(Instant now, List<Alert> alerts) {
+    for (ApprovalsAfterCancellation.Approval approval :
+        new ApprovalsAfterCancellation(jdbcClient).unsettled(now)) {
+      alerts.add(
+          new Alert(
+              Type.PAYMENT_APPROVED_AFTER_CANCELLATION,
+              Severity.HIGH,
+              "invoice:" + approval.invoiceId(),
+              approval.detail(),
+              approval.refundStatus() == null
+                  ? IncidentCondition.notClosedByOperatorSince(approval.confirmedAt())
+                  : IncidentCondition.ALWAYS));
+    }
+  }
+
+  private void revokedOfficeDecisions(Instant now, List<Alert> alerts) {
+    for (RevokedOffice revoked : new RevokedOfficeSettlements(jdbcClient).all()) {
+      if (!revokedOfficeSettlementEnabled && revoked.state() != State.SUSPENDED) {
+        continue;
+      }
+      revoked
+          .decisionNeeded(now, AuthSuspensionService.REAUTH_WINDOW)
+          .ifPresent(
+              detail ->
+                  alerts.add(
+                      new Alert(
+                          Type.OFFICE_REVOKED_DECISION_NEEDED,
+                          Severity.HIGH,
+                          "office:" + revoked.officeId(),
+                          detail + ". 사무소 " + revoked.officeId())));
     }
   }
 
@@ -410,23 +750,41 @@ public class ReconciliationAlertService {
     }
   }
 
-  private void undeterminedCharges(Instant now, List<Alert> alerts) {
-    List<Map<String, Object>> rows =
-        jdbcClient
-            .sql(
-                "SELECT i.id, (SELECT max(a.attempted_at) FROM billing_charge_attempt a WHERE"
-                    + " a.invoice_id = i.id) AS since FROM billing_invoice i WHERE i.status ="
-                    + " 'VERIFYING' ORDER BY i.id")
-            .query()
-            .listOfRows();
-    for (Map<String, Object> row : rows) {
-      Timestamp since = (Timestamp) row.get("since");
-      if (since == null) {
-        continue;
-      }
-      undetermined(Type.UNDETERMINED_CHARGE, "invoice:" + row.get("id"), since.toInstant(), now)
-          .ifPresent(alerts::add);
-    }
+  private void chargeOrdersOnHold(List<HeldChargeOrders.Order> held, List<Alert> alerts) {
+    Map<Long, List<HeldChargeOrders.Order>> byInvoice =
+        held.stream()
+            .collect(
+                Collectors.groupingBy(
+                    HeldChargeOrders.Order::invoiceId, LinkedHashMap::new, Collectors.toList()));
+    byInvoice.forEach(
+        (invoiceId, orders) ->
+            alerts.add(
+                new Alert(
+                    Type.CHARGE_ORDER_ON_HOLD,
+                    Severity.CRITICAL,
+                    "invoice:" + invoiceId,
+                    "승인 여부가 확정되지 않아 새 결제를 보류함. 주문 조회로 승인이 없거나 전액 취소됐다고 확인되거나 대사 항목을 해소해야 다시 결제할 수 있음. "
+                        + orders.stream().map(this::describe).collect(Collectors.joining(", ")))));
+  }
+
+  private String describe(HeldChargeOrders.Order order) {
+    String entry =
+        order.entryId() == null
+            ? "대사 항목 없음"
+            : "영업일 "
+                + order.entryDate()
+                + " 대사 항목 "
+                + order.entryId()
+                + " 이동 /ops/billing/reconciliation?businessDate="
+                + order.entryDate();
+    return entry
+        + " 결제액 "
+        + order.amount()
+        + "원"
+        + (order.anotherSucceeded() ? " " + HeldChargeOrders.REFUND_NOT_RECEIVED : "")
+        + (BillingChargeService.isFromCurrentSource(paymentGatewayRouter, order.provenance())
+            ? ""
+            : " (보낸 상점·자격 증명이 지금과 달라 보낸 상점에서 확인해야 하며 해소할 수 없음)");
   }
 
   private void legalWithdrawalPending(Instant now, List<Alert> alerts) {
@@ -486,6 +844,54 @@ public class ReconciliationAlertService {
   private record PendingLegalWithdrawal(
       long id, boolean pgStarted, boolean assigned, LocalDate dueDate, String decision) {}
 
+  private void staleProcessingCharges(Instant now, List<Alert> alerts) {
+    List<StaleCharge> stale =
+        jdbcClient
+            .sql(
+                """
+                SELECT i.id, a.id AS attempt_id, a.attempted_at,
+                       hashtextextended(CAST(:lock AS text) || i.id, 0) IN (\
+                """
+                    + PaymentSendLock.SHARED_LOCKS
+                    + """
+                           ) AS sending
+                      FROM billing_invoice i
+                      JOIN LATERAL (SELECT id, attempted_at FROM billing_charge_attempt
+                                     WHERE invoice_id = i.id
+                                     ORDER BY attempt_no DESC LIMIT 1) a ON TRUE
+                     WHERE i.status = 'PROCESSING' AND a.attempted_at <= :threshold
+                     ORDER BY i.id
+                    """)
+            .param("lock", PaymentSendLock.BILLING_INVOICE)
+            .param(
+                "threshold", Timestamp.from(now.minus(BillingChargeService.STALE_PROCESSING_AFTER)))
+            .query(
+                (rs, n) ->
+                    new StaleCharge(
+                        rs.getLong("id"),
+                        rs.getLong("attempt_id"),
+                        rs.getTimestamp("attempted_at").toInstant(),
+                        rs.getBoolean("sending")))
+            .list();
+    for (StaleCharge charge : stale) {
+      alerts.add(
+          new Alert(
+              Type.CHARGE_PROCESSING_STALE,
+              Severity.HIGH,
+              "invoice:" + charge.invoiceId(),
+              "결제가 처리 중으로 "
+                  + Duration.between(charge.attemptedAt(), now).toMinutes()
+                  + "분 지남. "
+                  + (charge.sending() ? STILL_SENDING : NOT_HELD_YET)
+                  + ". 결제대행사에서 확인하기 전에 다시 결제하거나 닫지 말아야 함",
+              IncidentCondition.stillProcessing(
+                  charge.invoiceId(), charge.attemptId(), charge.sending())));
+    }
+  }
+
+  private record StaleCharge(
+      long invoiceId, long attemptId, Instant attemptedAt, boolean sending) {}
+
   private void undeterminedRefunds(Instant now, List<Alert> alerts) {
     List<Map<String, Object>> rows =
         jdbcClient
@@ -505,40 +911,48 @@ public class ReconciliationAlertService {
   }
 
   /** 가장 최근 대사 항목이 확인 중으로 남은 채 오래된 경우다. 재조회로도 확정하지 못한 항목이다. */
-  private void undeterminedEntries(Instant now, List<Alert> alerts) {
+  private void undeterminedEntries(
+      Instant now, List<HeldChargeOrders.Order> held, List<Alert> alerts) {
+    Set<String> heldOrderIds =
+        held.stream().map(HeldChargeOrders.Order::orderId).collect(Collectors.toSet());
     List<Map<String, Object>> rows =
         jdbcClient
             .sql(
-                "SELECT e.id, e.pg_order_id, e.refund_request_id, e.created_at FROM"
+                "SELECT e.id, e.pg_order_id, e.refund_request_id, e.invoice_id, e.created_at FROM"
                     + " billing_reconciliation_entry e WHERE e.status = 'VERIFYING' AND"
                     + " e.resolved_at IS NULL AND e.id = (SELECT max(l.id) FROM"
                     + " billing_reconciliation_entry l WHERE l.pg_order_id IS NOT DISTINCT FROM"
                     + " e.pg_order_id AND l.refund_request_id IS NOT DISTINCT FROM"
-                    + " e.refund_request_id) ORDER BY e.id")
+                    + " e.refund_request_id AND (e.pg_order_id IS NOT NULL OR e.refund_request_id"
+                    + " IS NOT NULL OR l.invoice_id IS NOT DISTINCT FROM e.invoice_id))"
+                    + " ORDER BY e.id")
             .query()
             .listOfRows();
     for (Map<String, Object> row : rows) {
       Long refundId = (Long) row.get("refund_request_id");
+      if (refundId == null && heldOrderIds.contains((String) row.get("pg_order_id"))) {
+        continue;
+      }
       undetermined(
               Type.UNDETERMINED_ENTRY,
-              subject((String) row.get("pg_order_id"), refundId),
+              subject((String) row.get("pg_order_id"), refundId, (Long) row.get("invoice_id")),
               ((Timestamp) row.get("created_at")).toInstant(),
               now)
           .ifPresent(alerts::add);
     }
   }
 
-  private static java.util.Optional<Alert> undetermined(
+  private static Optional<Alert> undetermined(
       Type type, String subject, Instant since, Instant now) {
     Duration age = Duration.between(since, now);
     if (age.compareTo(UNDETERMINED_WARNING_AFTER) < 0) {
-      return java.util.Optional.empty();
+      return Optional.empty();
     }
     Severity severity =
         age.compareTo(UNDETERMINED_CRITICAL_AFTER) >= 0
             ? Severity.CRITICAL
             : age.compareTo(UNDETERMINED_HIGH_AFTER) >= 0 ? Severity.HIGH : Severity.WARNING;
-    return java.util.Optional.of(
+    return Optional.of(
         new Alert(type, severity, subject, "PG 결과를 확정하지 못한 채 " + age.toHours() + "시간 지남"));
   }
 
@@ -616,8 +1030,11 @@ public class ReconciliationAlertService {
     }
   }
 
-  private static String subject(String orderId, Long refundId) {
-    String base = refundId == null ? "order:" + orderId : "refund:" + refundId;
+  private static String subject(String orderId, Long refundId, Long invoiceId) {
+    String base =
+        refundId != null
+            ? "refund:" + refundId
+            : orderId == null && invoiceId != null ? "invoice:" + invoiceId : "order:" + orderId;
     return base.length() > SUBJECT_MAX ? base.substring(0, SUBJECT_MAX) : base;
   }
 
@@ -626,8 +1043,9 @@ public class ReconciliationAlertService {
       String status,
       String orderId,
       Long refundId,
+      Long invoiceId,
       LocalDate businessDate,
       Long internalAmount,
       Long pgAmount,
-      Instant createdAt) {}
+      Instant unresolvedSince) {}
 }

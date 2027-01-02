@@ -27,6 +27,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
@@ -60,6 +61,7 @@ class WorkLockOrderTest {
     MembershipRecordRepository repository = mock(MembershipRecordRepository.class);
     Row row = mock(Row.class);
     when(row.officeId()).thenReturn(OFFICE);
+    when(row.userId()).thenReturn(owner.userId());
     when(row.status()).thenReturn(OfficeMembershipStatus.APPROVED);
     when(row.role()).thenReturn(OfficeMembershipRole.OWNER);
     when(repository.find(CALLER)).thenReturn(Optional.of(row));
@@ -94,6 +96,7 @@ class WorkLockOrderTest {
     MembershipRecordRepository repository = mock(MembershipRecordRepository.class);
     Row row = mock(Row.class);
     when(row.officeId()).thenReturn(OFFICE);
+    when(row.userId()).thenReturn(owner.userId());
     when(row.status()).thenReturn(OfficeMembershipStatus.APPROVED);
     when(row.role()).thenReturn(OfficeMembershipRole.AGENT);
     when(repository.find(CALLER)).thenReturn(Optional.of(row));
@@ -125,10 +128,16 @@ class WorkLockOrderTest {
   @Test
   void 재배정_회수_맡기는_공유_락을_잡고_호출자_재확인을_한_뒤에_멱등_실행으로_들어간다() {
     when(work.member(anyLong(), eq(CALLER)))
-        .thenReturn(Optional.of(new Member(CALLER, "OWNER", "APPROVED")));
+        .thenReturn(Optional.of(new Member(CALLER, 1L, "OWNER", "APPROVED")));
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
     String item = "{\"targetType\":\"TASK\",\"targetId\":3,\"version\":0}";
 
     catchThrowable(
@@ -156,12 +165,42 @@ class WorkLockOrderTest {
   }
 
   @Test
-  void 재배정은_락_뒤에_호출자가_정지되었거나_보조원이면_행을_건드리지_않는다() {
-    when(work.member(anyLong(), eq(CALLER)))
-        .thenReturn(Optional.of(new Member(CALLER, "AGENT", "SUSPENDED")));
+  void 선점은_로그인한_사용자나_역할이_현재_소속과_다르면_멱등_결과도_돌려주지_않는다() {
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
+    when(work.member(OFFICE, CALLER))
+        .thenReturn(Optional.of(new Member(CALLER, 2L, "OWNER", "APPROVED")))
+        .thenReturn(Optional.of(new Member(CALLER, 1L, "AGENT", "APPROVED")));
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+      Throwable thrown = catchThrowable(() -> service.claim(owner, 3L, 1L, "same"));
+      assertThat(thrown).isInstanceOf(BusinessException.class);
+      assertThat(((BusinessException) thrown).getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN);
+    }
+    verify(work, never()).lock(anyLong(), any(), anyLong());
+    org.mockito.Mockito.verifyNoInteractions(idempotent);
+  }
+
+  @Test
+  void 재배정은_락_뒤에_호출자가_정지되었거나_보조원이면_행을_건드리지_않는다() {
+    when(work.member(anyLong(), eq(CALLER)))
+        .thenReturn(Optional.of(new Member(CALLER, 1L, "AGENT", "SUSPENDED")));
+    WorkAssignmentService service =
+        new WorkAssignmentService(
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
 
     Throwable thrown =
         catchThrowable(
@@ -179,9 +218,9 @@ class WorkLockOrderTest {
   @Test
   void 일괄_재배정은_업무_행을_고객_행보다_먼저_잠가_기존_업무_수정과_순서가_같다() {
     when(work.member(anyLong(), eq(CALLER)))
-        .thenReturn(Optional.of(new Member(CALLER, "OWNER", "APPROVED")));
+        .thenReturn(Optional.of(new Member(CALLER, 1L, "OWNER", "APPROVED")));
     when(work.member(anyLong(), eq(22L)))
-        .thenReturn(Optional.of(new Member(22L, "AGENT", "APPROVED")));
+        .thenReturn(Optional.of(new Member(22L, 2L, "AGENT", "APPROVED")));
     when(work.lock(anyLong(), any(), anyLong()))
         .thenReturn(Optional.of(new WorkRepository.Target(CALLER, 1L, true, false)));
     when(idempotent.execute(
@@ -195,7 +234,13 @@ class WorkLockOrderTest {
         .thenAnswer(call -> ((Supplier<?>) call.getArgument(6)).get());
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
 
     service.reassign(
         owner,

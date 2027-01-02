@@ -77,4 +77,21 @@ public class EmailVerificationToken {
   public boolean isUsable() {
     return consumedAt == null && supersededAt == null;
   }
+
+  public State stateAt(Instant now) {
+    if (consumedAt != null) {
+      return State.VERIFIED;
+    }
+    if (supersededAt != null) {
+      return State.REPLACED;
+    }
+    return isExpiredAt(now) ? State.EXPIRED : State.PENDING;
+  }
+
+  public enum State {
+    PENDING,
+    VERIFIED,
+    REPLACED,
+    EXPIRED
+  }
 }

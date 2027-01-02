@@ -192,6 +192,23 @@ def header_checks(label, observations):
     return findings
 
 
+PII_PLUGIN = "10062"
+REQUEST_ID = re.compile(
+    r'"traceId"\s*:\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"'
+)
+
+
+def only_in_request_id(body, evidence):
+    return bool(evidence) and evidence in body and evidence not in REQUEST_ID.sub("", body)
+
+
+def inside_request_id(zap, alert):
+    if alert["pluginId"] != PII_PLUGIN:
+        return False
+    message = zap_api(zap, f"/JSON/core/view/message/?id={int(alert['messageId'])}")["message"]
+    return only_in_request_id(message["responseBody"], alert.get("evidence", ""))
+
+
 def command_scan(args):
     base = args.target
     operations = json.loads(Path(args.operations).read_text(encoding="utf-8"))
@@ -219,7 +236,11 @@ def command_scan(args):
         json.dumps(alerts, ensure_ascii=False, indent=1), encoding="utf-8"
     )
     grouped = defaultdict(list)
+    random_ids = 0
     for alert in alerts:
+        if inside_request_id(zap, alert):
+            random_ids += 1
+            continue
         grouped[(alert["risk"], alert["alert"], alert["pluginId"])].append(alert["url"])
     findings = header_checks(args.label, observations)
     print(f"### {args.label}")
@@ -235,6 +256,8 @@ def command_scan(args):
         medium += 1 if risk == "Medium" else 0
     if not grouped:
         print("- ZAP 경고 없음")
+    if random_ids:
+        print(f"- 무작위 추적 번호(traceId) 안의 숫자를 카드 번호로 본 경고 {random_ids}건은 세지 않음")
     for finding in findings:
         print(f"- 점검 {finding}")
     (out / f"{args.label}.findings.json").write_text(

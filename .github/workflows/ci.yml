@@ -11,13 +11,16 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  preflight:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-
+    outputs:
+      tree: ${{ steps.source.outputs.tree }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run security watch unit tests
         run: python3 deploy/scripts/tests/test_security_watch.py -v
@@ -29,7 +32,16 @@ jobs:
         run: python3 -B deploy/scripts/tests/test_run_ci_gradle.py -v
 
       - name: Verify rollback image checks
-        run: python3 -B deploy/scripts/tests/test_verify_rollback.py -v
+        run: |
+          python3 -B deploy/scripts/tests/test_verify_rollback.py -v
+          python3 -B deploy/scripts/tests/test_verify_candidate.py -v
+
+      - name: Check the grant files of every later migration
+        run: |
+          python3 -B deploy/scripts/check_grant_bundle.py
+          python3 -B deploy/scripts/tests/test_grant_bundle.py -v
+          python3 -B deploy/scripts/tests/test_image_files.py -v
+          bash deploy/db-runtime/test-split-status.sh
 
       - name: Test the production change window
         run: python3 -B deploy/scripts/tests/test_change_window.py -v
@@ -43,6 +55,9 @@ jobs:
       - name: Test performance CPU sampler
         run: python3 -B .github/scripts/tests/test_cpu_sampler.py -v
 
+      - name: Test failed test error summary
+        run: python3 -B .github/scripts/tests/test_failed_test_errors.py -v
+
       - name: Test V128 list index recovery on synthetic PostgreSQL
         run: |
           python3 -B .github/scripts/tests/test_trial_server_address.py
@@ -53,6 +68,25 @@ jobs:
 
       - name: Run Redis compose authentication tests
         run: python3 deploy/scripts/tests/test_redis_compose.py -v
+
+      - name: Verify unchanged checkout
+        id: source
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+  application:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      tree: ${{ steps.source.outputs.tree }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
         id: java
@@ -82,6 +116,7 @@ jobs:
       - name: Summarize Gradle test results
         if: always()
         run: |
+          set -o pipefail
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           from pathlib import Path
           import xml.etree.ElementTree as et
@@ -89,11 +124,13 @@ jobs:
           reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
           if not reports:
               print("Gradle test reports were not produced.")
-              raise SystemExit(0)
+              raise SystemExit(1)
 
           suites = [et.parse(report).getroot() for report in reports]
           counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
                     for key in ("tests", "failures", "errors", "skipped")}
+          if counts["tests"] <= counts["skipped"]:
+              raise SystemExit("No Gradle tests executed.")
           print(f"Gradle test reports: {len(suites)} suites, " +
                 ", ".join(f"{key}={count}" for key, count in counts.items()))
           for suite in suites:
@@ -112,7 +149,19 @@ jobs:
                           if case.find(tag) is not None:
                               result = tag
                       writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
+          if counts["tests"] != sum(len(suite.findall("testcase")) for suite in suites):
+              raise SystemExit("Incomplete per-method results.")
+          if counts["failures"] or counts["errors"] or any(
+              case.find("failure") is not None or case.find("error") is not None
+              for suite in suites for case in suite.findall("testcase")
+          ):
+              raise SystemExit("Failed Gradle tests.")
           PY
+
+      - name: Show error types of failed test classes
+        if: failure()
+        continue-on-error: true
+        run: python3 -B .github/scripts/failed_test_errors.py
 
       - name: Upload per-method test results
         if: always()
@@ -120,7 +169,7 @@ jobs:
         with:
           name: test-cases
           path: build/test-cases/test-cases.csv
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 30
 
       - name: Build runtime image
@@ -132,11 +181,40 @@ jobs:
       - name: Verify separated DB runtimes
         run: bash deploy/db-runtime/smoke.sh
 
+      - name: Verify unchanged checkout
+        id: source
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: [preflight, application]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Record the tested source tree
         id: tested-tree
+        env:
+          PRECHECK: ${{ needs.preflight.result }}
+          SUITE: ${{ needs.application.result }}
+          SCRIPT_TREE: ${{ needs.preflight.outputs.tree }}
+          APP_TREE: ${{ needs.application.outputs.tree }}
         run: |
+          set -euo pipefail
+          [[ "$PRECHECK" == success && "$SUITE" == success ]]
           git diff --quiet HEAD
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           tree="$(git rev-parse 'HEAD^{tree}')"
+          [[ "$tree" =~ ^[0-9a-f]{40}$ && "$tree" == "$SCRIPT_TREE" && "$tree" == "$APP_TREE" ]]
+          mkdir -p build
           printf '%s\n' "$tree" > build/tested-tree.txt
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
 

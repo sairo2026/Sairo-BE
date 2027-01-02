@@ -49,6 +49,11 @@ public class DemoObjectStorage implements ObjectStorage {
   }
 
   @Override
+  public URI issueNoStoreDownloadUrl(String key, Duration timeToLive) {
+    return issueDownloadUrl(key, timeToLive);
+  }
+
+  @Override
   public void delete(String key) {
     objects.remove(key);
   }

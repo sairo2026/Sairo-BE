@@ -89,6 +89,7 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
     Map<String, Function<Cookie, MockHttpServletRequestBuilder>> map = new LinkedHashMap<>();
     map.put("GET /api/home", c -> authedGet("/api/home", c));
     map.put("GET /api/tasks", c -> authedGet("/api/tasks", c));
+    map.put("GET /api/tasks/{id}", c -> authedGet("/api/tasks/" + taskId, c));
     map.put("POST /api/tasks", c -> jsonPostAs("/api/tasks", taskBody(1, "업무", today()), c));
     map.put(
         "PATCH /api/tasks/{id}",
@@ -329,6 +330,52 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
     mockMvc
         .perform(authedGet("/api/tasks", ownerCookie))
         .andExpect(jsonPath("$.totalElements").value(1));
+  }
+
+  @Test
+  void 업무_한_건은_목록의_항목과_같고_볼_수_없으면_똑같이_404다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    Cookie cookie = cookieOf(owner);
+    long taskId =
+        createTask(cookie, agent.membership().getId(), "한 건 업무", today()).get("taskId").longValue();
+    long deputyTask =
+        createTask(cookie, deputy.membership().getId(), "보조 업무", today()).get("taskId").longValue();
+
+    for (Cookie viewer : List.of(cookie, cookieOf(agent))) {
+      JsonNode listed =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      authedGet(
+                          "/api/tasks?assigneeMembershipId=" + agent.membership().getId(), viewer))
+                  .andExpect(status().isOk())
+                  .andReturn());
+      JsonNode single =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet("/api/tasks/" + taskId, viewer))
+                  .andExpect(status().isOk())
+                  .andReturn());
+      assertThat(single).isEqualTo(listed.get("items").get(0));
+    }
+    mockMvc
+        .perform(authedGet("/api/tasks/" + deputyTask, cookieOf(deputy)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.title").value("보조 업무"));
+
+    var hidden = mockMvc.perform(authedGet("/api/tasks/" + taskId, cookieOf(deputy)));
+    var foreign =
+        mockMvc.perform(
+            authedGet("/api/tasks/" + taskId, cookieOf(newStaff(OfficeMembershipRole.OWNER))));
+    var missing = mockMvc.perform(authedGet("/api/tasks/999999999", cookie));
+    List<String> messages = new ArrayList<>();
+    for (var result : List.of(hidden, foreign, missing)) {
+      assertError(result, ErrorCode.RESOURCE_NOT_FOUND);
+      messages.add(AuthFlowSupport.json(result.andReturn()).get("message").asString());
+    }
+    assertThat(messages).hasSize(3).containsOnly(messages.getFirst());
   }
 
   @Test

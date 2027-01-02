@@ -143,7 +143,7 @@ public class OpsHomeService {
   }
 
   @Transactional(readOnly = true)
-  public OperatorOfficeDetailResponse office(long officeId) {
+  public OperatorOfficeDetailResponse office(long officeId, String retryBlockedReason) {
     OfficeRow office =
         queries
             .office(officeId)
@@ -163,7 +163,8 @@ public class OpsHomeService {
                             row.currentPeriodEnd() != null
                                 ? row.currentPeriodEnd()
                                 : row.trialEndsAt()),
-                        toDisplayOffset(row.pastDueSince())))
+                        toDisplayOffset(row.pastDueSince()),
+                        retryBlockedReason))
             .orElse(null);
     ReturnGrantSummary returnGrant =
         queries

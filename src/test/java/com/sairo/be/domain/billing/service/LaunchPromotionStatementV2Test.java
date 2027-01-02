@@ -292,6 +292,31 @@ class LaunchPromotionStatementV2Test {
   }
 
   @Test
+  void 끝_네_자리를_모르면_동의_문구에_끝자리를_쓰지_않는다() {
+    for (String last4 : new String[] {null, "159*", "1**4"}) {
+      assertThat(
+              LaunchPaidPromotionService.consentStatementV2(
+                  contract(3), "1.1", "국민카드", last4, FIRST_NORMAL))
+          .isEqualTo(consentV2(3).replace("국민카드 카드 끝 4자리 1234로", "국민카드 카드로"));
+      assertThat(
+              LaunchPaidPromotionService.consentStatementV2(
+                  contract(3), "1.1", null, last4, FIRST_NORMAL))
+          .isEqualTo(consentV2(3).replace("국민카드 카드 끝 4자리 1234로", "등록된 카드로"));
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatementV2(
+                  contract(3), "1.1", "국민카드", last4))
+          .isEqualTo(renewalV2().replace("(국민카드, 끝 4자리 1234)", "(국민카드)"));
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatementV2(contract(3), "1.1", null, last4))
+          .isEqualTo(renewalV2().replace("(국민카드, 끝 4자리 1234)", ""));
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatement(contract(3), "1.1", "국민카드", last4))
+          .contains("결제 수단은 등록한 카드(국민카드)입니다.")
+          .doesNotContain("끝 4자리");
+    }
+  }
+
+  @Test
   void 카드사_치환은_템플릿_상수와_해시를_바꾸지_않는다() {
     String before =
         LaunchPromotionStatementV2.templateBodySha256(
@@ -311,18 +336,20 @@ class LaunchPromotionStatementV2Test {
   }
 
   @Test
-  void 최초_구매_동의_V2는_무료_개월이_3이_아니면_문구를_만들지_않는다() {
-    for (int freeMonths : new int[] {0, 1, 2, 4, 12}) {
+  void 최초_구매_동의_V2는_확정한_무료_기간_1개월과_3개월만_지원한다() {
+    for (int freeMonths : new int[] {-1, 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}) {
       assertThatThrownBy(() -> consentV2(freeMonths)).isInstanceOf(IllegalStateException.class);
     }
+    assertThat(consentV2(1)).contains("이어지는 1개월은").doesNotContain("3개월", "{무료 개월}");
     assertThat(consentV2(3)).contains("이어지는 3개월은");
+    assertThat(contractV2(1)).contains("이어지는 1개월은").doesNotContain("3개월", "{무료 개월}");
   }
 
   @Test
   void 계약_V2의_무료_0개월_분기는_그대로_두고_0개월_문장은_최초_구매_동의에_나오지_않는다() {
     assertThat(contractV2(0)).contains("첫 유료 1개월이 끝나면 이어서").doesNotContain("0개월");
     assertThat(contractV2(3)).contains("이어지는 3개월은");
-    assertThat(LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS).isEqualTo(3);
+    assertThat(LaunchPromotionStatementV2.supportsFirstPurchase(0)).isFalse();
   }
 
   @Test

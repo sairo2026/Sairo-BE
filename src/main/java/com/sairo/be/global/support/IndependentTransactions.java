@@ -4,6 +4,8 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -68,6 +70,14 @@ public class IndependentTransactions implements DisposableBean {
     return transactions.execute(status -> work.apply(jdbcClient));
   }
 
+  public <T> T call(Duration lockWait, Function<JdbcClient, T> work) {
+    return call(
+        client -> {
+          AdvisoryLock.limitWait(client, lockWait);
+          return work.apply(client);
+        });
+  }
+
   /** 반환값이 없는 {@link #call}이다. */
   public void run(Consumer<JdbcClient> work) {
     call(
@@ -75,6 +85,18 @@ public class IndependentTransactions implements DisposableBean {
           work.accept(client);
           return null;
         });
+  }
+
+  public boolean connect() {
+    try (Connection connection = dataSource.getConnection()) {
+      return true;
+    } catch (SQLException | RuntimeException e) {
+      return false;
+    }
+  }
+
+  public boolean closed() {
+    return dataSource.isClosed();
   }
 
   @Override

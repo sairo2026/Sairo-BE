@@ -26,9 +26,11 @@ final class PhotoUploadBuffer {
   private static final Duration TTL = Duration.ofMinutes(3);
   private final Map<String, Upload> uploads = new HashMap<>();
   private final Clock clock;
+  private final PhotoCompletionSlots completions;
 
-  PhotoUploadBuffer(Clock clock) {
+  PhotoUploadBuffer(Clock clock, PhotoCompletionSlots completions) {
     this.clock = clock;
+    this.completions = completions;
   }
 
   record Owner(long officeId, long userId, long membershipId, long propertyId, String session) {}
@@ -118,14 +120,22 @@ final class PhotoUploadBuffer {
     if (slot == null) {
       return complete.apply(null); // 응답을 놓쳤거나 서버가 교체된 경우 DB의 완료 기록만 대조한다.
     }
+    boolean waiting = false;
     try {
       if (slot.size != size || slot.next != (size - 1) / PART + 1) {
         throw invalid();
       }
       requireFresh(slot);
-      return complete.apply(slot.data);
+      waiting = true;
+      completions.acquire();
+      waiting = false;
+      try {
+        return complete.apply(slot.data);
+      } finally {
+        completions.release();
+      }
     } finally {
-      release(key, slot, false);
+      release(key, slot, waiting);
     }
   }
 
@@ -184,6 +194,7 @@ final class PhotoUploadBuffer {
       return;
     }
     slot.busy = false;
+    slot.finishing = false;
     if (!retain || !clock.instant().isBefore(slot.expires)) {
       Arrays.fill(slot.data, (byte) 0);
       uploads.remove(key);

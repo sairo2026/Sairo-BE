@@ -52,7 +52,7 @@ class LoginMethodServiceKakaoUnlinkTest {
     Instant now = Instant.parse("2026-12-01T00:00:00Z");
     AppUser user =
         AppUser.registerWithEmail("a@example.com", "hash", "홍길동", "010-1234-5678", now, now);
-    user.linkKakao("6001001");
+    user.linkKakao("6001001", now);
     ReflectionTestUtils.setField(user, "id", 5L);
     return user;
   }

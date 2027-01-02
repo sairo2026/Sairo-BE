@@ -34,6 +34,12 @@ public class InMemoryObjectStorage implements ObjectStorage {
   }
 
   @Override
+  public URI issueNoStoreDownloadUrl(String key, Duration timeToLive) {
+    return URI.create(
+        issueDownloadUrl(key, timeToLive) + "&response-cache-control=private,%20no-store");
+  }
+
+  @Override
   public void delete(String key) {
     objects.remove(key);
   }

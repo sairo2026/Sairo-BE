@@ -181,6 +181,7 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
             String.class,
             invoiceId);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    ageInFlight(Duration.ofMinutes(5));
     doAnswer(
             invocation -> {
               PaymentResult result = (PaymentResult) invocation.callRealMethod();
@@ -219,6 +220,7 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
         jdbcTemplate.queryForObject(
             "SELECT amount FROM billing_invoice WHERE id = ?", Long.class, invoiceId);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    ageInFlight(Duration.ofMinutes(5));
 
     chargeService.reconcile(invoiceId);
 
@@ -318,10 +320,11 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
             String.class,
             invoiceId);
     gateway.resolve(orderId, PaymentStatus.FAILED);
+    ageInFlight(Duration.ofMinutes(5));
     return invoiceId;
   }
 
-  private int failureNotices(Due due) {
+  private int paymentNotices(Due due) {
     return jdbcTemplate
         .queryForList(
             "SELECT message FROM notification WHERE recipient_user_id = ? AND notification_type ="
@@ -332,15 +335,10 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 동시_결과_확인이_실패로_확정돼도_결제_실패_안내는_순차_확인과_같은_수만_나간다() throws Exception {
-    Due sequential = activeDue();
-    long first = verifyingFailure(sequential);
-    chargeService.reconcile(first);
-    int expected = failureNotices(sequential);
-    assertThat(expected).isPositive();
-
-    Due concurrent = activeDue();
-    long second = verifyingFailure(concurrent);
+  void 동시_결과_확인이_거절로_확정돼도_결제_실패_안내는_한_번만_나간다() throws Exception {
+    Due due = activeDue();
+    long invoiceId = verifyingFailure(due);
+    int before = paymentNotices(due);
     CyclicBarrier inquired = new CyclicBarrier(2);
     doAnswer(
             invocation -> {
@@ -351,13 +349,13 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
         .when(gateway)
         .inquire(any());
 
-    runConcurrently(2, () -> chargeService.reconcile(second));
+    runConcurrently(2, () -> chargeService.reconcile(invoiceId));
 
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT status FROM billing_invoice WHERE id = ?", String.class, second))
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
         .isEqualTo("FAILED");
-    assertThat(failureNotices(concurrent)).isEqualTo(expected);
+    assertThat(paymentNotices(due)).isEqualTo(before + 1);
   }
 
   @Test

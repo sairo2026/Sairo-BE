@@ -438,6 +438,7 @@ public class ContractFeeService {
   }
 
   private FeeRow lockFee(StaffPrincipal principal, Long feeId) {
+    support.lockOffice(principal.officeId());
     return fees.lock(principal.officeId(), feeId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }

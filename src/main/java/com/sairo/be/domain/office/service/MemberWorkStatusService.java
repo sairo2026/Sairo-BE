@@ -65,8 +65,15 @@ public class MemberWorkStatusService {
                     + " s.target_type = 'TASK' AND s.office_id = m.office_id AND s.membership_id ="
                     + " m.id AND t.office_id = m.office_id AND t.status = 'TODO') AS shared_tasks"
                     + " FROM office_membership m JOIN app_user u ON u.id = m.user_id WHERE"
-                    + " m.office_id = :office AND m.status = 'APPROVED' ORDER BY m.id")
+                    + " m.office_id = :office AND m.status = 'APPROVED' AND EXISTS ("
+                    + " SELECT 1 FROM office_membership r JOIN office o ON o.id = r.office_id"
+                    + " WHERE r.office_id = :office AND r.id = :caller AND r.user_id = :user"
+                    + " AND r.role = 'OWNER' AND r.status = 'APPROVED'"
+                    + " AND o.internal_test_id IS NULL AND NOT billing_internal_test_office(o.id))"
+                    + " ORDER BY m.id")
             .param("office", owner.officeId())
+            .param("caller", owner.membershipId())
+            .param("user", owner.userId())
             .param("today", today)
             .query(
                 (rs, rowNum) ->

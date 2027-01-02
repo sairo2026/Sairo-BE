@@ -35,17 +35,16 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Service
 public class ImportPreviewService {
 
-  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
-  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
   private static final int LOOKUP_CHUNK = 500;
   private static final int MAX_OFFICE_PREVIEW_ROWS = 10_000;
   private static final int CUSTOMER_RELATION_LOOKUP_CHUNK = 2_000;
@@ -56,28 +55,33 @@ public class ImportPreviewService {
   private static final long BUSY_RETRY_SECONDS = 10;
 
   private final Semaphore computeSlots;
+  private final CustomerPreviewReads customerReads = new CustomerPreviewReads();
   private final int snapshotLimit;
 
   private final LinkedHashMap<SnapshotKey, SnapshotEntry> snapshots = new LinkedHashMap<>();
   private final Map<SnapshotKey, SnapshotEntry> inFlight = new HashMap<>();
 
   private final ImportGuard guard;
+  private final TransactionTemplate transaction;
   private final ImportFileReader fileReader;
   private final ImportRowNormalizer normalizer;
   private final ImportDuplicateClassifier classifier;
   private final ImportBatchJdbcRepository jdbcRepository;
   private final CustomerImportService customerImportService;
   private final PropertyImportService propertyImportService;
+  private final ContractImportLinker contractLinker;
 
   public ImportPreviewService(
       ImportGuard guard,
+      PlatformTransactionManager transactionManager,
       ImportFileReader fileReader,
       ImportRowNormalizer normalizer,
       ImportDuplicateClassifier classifier,
       ImportBatchJdbcRepository jdbcRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
-      @Value("${sairo.migration.preview-slots:1}") int previewSlots,
+      ContractImportLinker contractLinker,
+      @Value("${sairo.migration.preview-slots:2}") int previewSlots,
       @Value("${sairo.migration.preview-snapshots:4}") int previewSnapshots) {
     if (previewSlots < 1 || previewSnapshots < previewSlots) {
       throw new IllegalArgumentException("preview-slots >= 1, preview-snapshots >= preview-slots");
@@ -85,12 +89,14 @@ public class ImportPreviewService {
     this.computeSlots = new Semaphore(previewSlots, true);
     this.snapshotLimit = previewSnapshots;
     this.guard = guard;
+    this.transaction = new TransactionTemplate(transactionManager);
     this.fileReader = fileReader;
     this.normalizer = normalizer;
     this.classifier = classifier;
     this.jdbcRepository = jdbcRepository;
     this.customerImportService = customerImportService;
     this.propertyImportService = propertyImportService;
+    this.contractLinker = contractLinker;
   }
 
   private record SnapshotKey(
@@ -184,14 +190,20 @@ public class ImportPreviewService {
                 item.judgement().matchedArchived()));
       }
     }
-    if (!jdbcRepository.markPreviewed(
-        principal.officeId(),
-        batchId,
-        batch.getVersion(),
-        data.mapping().getId(),
-        batch.getStatus() == ImportBatchStatus.MAPPING)) {
-      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
-    }
+    // 공유 계산이 끝난 뒤 요청자마다 다시 확인한다. 파일 읽기와 계산 대기 중에는 잠그지 않는다.
+    transaction.executeWithoutResult(
+        status -> {
+          guard.lock(principal.officeId(), batchId);
+          guard.requirePermission(principal, batchId);
+          if (!jdbcRepository.markPreviewed(
+              principal.officeId(),
+              batchId,
+              batch.getVersion(),
+              data.mapping().getId(),
+              batch.getStatus() == ImportBatchStatus.MAPPING)) {
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+          }
+        });
     return new ImportPreviewResponse(
         rows, duplicates, summary, pageQuery.page(), pageQuery.size(), resolved.size());
   }
@@ -269,7 +281,7 @@ public class ImportPreviewService {
     try {
       ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
       data.requireNoSensitiveMapping();
-      List<Computed> resolved = resolveAll(officeId, batch, data);
+      List<Computed> resolved = resolveAll(officeId, batch, data, true);
       return new Snapshot(data, resolved, summaryOf(resolved));
     } finally {
       computeSlots.release();
@@ -286,19 +298,20 @@ public class ImportPreviewService {
     ImportMappingVersion mapping = fileReader.mappingOf(batch, mappingVersionId);
     ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
     data.requireNoSensitiveMapping();
-    return summaryOf(resolveAll(officeId, batch, data));
+    return summaryOf(resolveAll(officeId, batch, data, false));
   }
 
-  private List<Computed> resolveAll(Long officeId, ImportBatch batch, ImportLoadedData data) {
+  private List<Computed> resolveAll(
+      Long officeId, ImportBatch batch, ImportLoadedData data, boolean preview) {
     ImportTargetType type = batch.getTargetType();
     String sourceSystem = data.mapping().getSourceSystem();
     Map<String, String> columnByField = data.columnByFieldMarked();
     var fields = data.previewFields();
     var headers = new ImportSensitiveColumns.PreviewHeaders();
     boolean hasExtras = !data.extraColumns().isEmpty();
-    List<NormalizedRow> normalizedRows = new ArrayList<>(data.sheet().rows().size());
+    List<NormalizedRow> parsed = new ArrayList<>(data.sheet().rows().size());
     for (ParsedRow row : data.sheet().rows()) {
-      normalizedRows.add(
+      parsed.add(
           normalizer.normalize(
               type,
               fields.apply(row),
@@ -307,15 +320,30 @@ public class ImportPreviewService {
               hasExtras ? data.extras(row) : List.of(),
               headers));
     }
+    List<NormalizedRow> normalizedRows = contractLinker.link(officeId, data, parsed);
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
             && normalizedRows.size() >= LOOKUP_CHUNK
             && normalizedRows.size() <= MAX_OFFICE_PREVIEW_ROWS
             && customerImportService.isSmallPreviewOffice(officeId);
-    ImportDuplicateClassifier.Session session =
-        scanOffice
-            ? classifier.open(officeId, type, sourceSystem, normalizedRows, true)
-            : classifier.open(officeId, type, sourceSystem, normalizedRows);
+    List<String> names =
+        type == ImportTargetType.CUSTOMER
+            ? normalizedRows.stream()
+                .map(
+                    item ->
+                        ImportMatchKeys.compact(
+                            item.values().get(ImportTargetFields.CUSTOMER_NAME)))
+                .toList()
+            : List.of();
+    var lookups =
+        customerReads.read(
+            preview && !scanOffice && names.size() >= CUSTOMER_RELATION_LOOKUP_CHUNK,
+            () ->
+                scanOffice
+                    ? classifier.open(officeId, type, sourceSystem, normalizedRows, true)
+                    : classifier.open(officeId, type, sourceSystem, normalizedRows),
+            () -> customerCandidates(officeId, names, scanOffice));
+    ImportDuplicateClassifier.Session session = lookups.classification();
     String sourceIdField = ImportTargetFields.sourceIdField(type);
     Set<String> seenIds = new HashSet<>();
     List<Computed> resolved = new ArrayList<>(normalizedRows.size());
@@ -340,7 +368,13 @@ public class ImportPreviewService {
       resolved.add(
           new Computed(rows.get(index), normalized, warnings, judgement, new ArrayList<>()));
     }
-    attachRelations(officeId, type, columnByField, resolved, scanOffice);
+    if (type == ImportTargetType.CUSTOMER) {
+      attachCustomerRelations(columnByField, resolved, names, lookups.candidates());
+    } else if (type == ImportTargetType.PROPERTY) {
+      attachPropertyRelations(officeId, columnByField, resolved);
+    } else {
+      attachContractRelations(columnByField, resolved);
+    }
     return resolved;
   }
 
@@ -352,12 +386,15 @@ public class ImportPreviewService {
     int inFile = 0;
     int existing = 0;
     int relationRows = 0;
+    boolean recoveryManagerRequired = false;
     for (Computed item : resolved) {
       boolean error = false;
       boolean warning = false;
+      boolean needsManager = false;
       for (RowWarning issue : item.warnings()) {
         error |= issue.severity() == Severity.ERROR;
         warning |= issue.severity() == Severity.WARNING;
+        needsManager |= PropertyManagerLinker.RECOVERY_MANAGER_REQUIRED.equals(issue.code());
       }
       if (error) {
         errorRows++;
@@ -373,6 +410,7 @@ public class ImportPreviewService {
         }
       } else if (!error) {
         newRows++;
+        recoveryManagerRequired |= needsManager;
       }
       if (!item.matches().isEmpty()) {
         relationRows++;
@@ -387,7 +425,8 @@ public class ImportPreviewService {
         newRows,
         alreadyImported,
         inFile,
-        existing);
+        existing,
+        recoveryManagerRequired);
   }
 
   private PreviewRow toRow(ImportLoadedData data, Computed item) {
@@ -424,7 +463,15 @@ public class ImportPreviewService {
             .toList(),
         item.matches(),
         item.warnings().stream()
-            .map(w -> new Warning(w.code(), w.field(), w.message(), w.severity().name()))
+            .map(
+                w ->
+                    new Warning(
+                        w.code(),
+                        w.field(),
+                        w.message(),
+                        w.severity().name(),
+                        ImportRowResultService.suggestion(
+                            w.field(), w.field() == null ? null : values.get(w.field()))))
             .toList(),
         item.judgement().skipped() ? item.judgement().reason().name() : "NEW",
         item.judgement().matchedEntityId());
@@ -437,34 +484,47 @@ public class ImportPreviewService {
     return value.toString();
   }
 
-  private void attachRelations(
-      Long officeId,
-      ImportTargetType type,
-      Map<String, String> columnByField,
-      List<Computed> computed,
-      boolean scanOffice) {
-    if (type == ImportTargetType.CUSTOMER) {
-      attachCustomerRelations(officeId, columnByField, computed, scanOffice);
-    } else if (type == ImportTargetType.PROPERTY) {
-      attachPropertyRelations(officeId, columnByField, computed);
+  private static void attachContractRelations(
+      Map<String, String> columnByField, List<Computed> computed) {
+    for (Computed item : computed) {
+      ContractImportLink link = item.normalized().contract();
+      if (link == null) {
+        continue;
+      }
+      attachLink(
+          item,
+          columnByField.getOrDefault(
+              ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID,
+              columnByField.get(ImportTargetFields.CONTRACT_PROPERTY_ADDRESS)),
+          ImportTargetType.PROPERTY,
+          link.propertyId());
+      attachLink(
+          item,
+          columnByField.get(ImportTargetFields.CONTRACT_SELLER_NAME),
+          ImportTargetType.CUSTOMER,
+          link.sellerCustomerId());
+      attachLink(
+          item,
+          columnByField.get(ImportTargetFields.CONTRACT_BUYER_NAME),
+          ImportTargetType.CUSTOMER,
+          link.buyerCustomerId());
     }
   }
 
-  private void attachCustomerRelations(
-      Long officeId,
-      Map<String, String> columnByField,
-      List<Computed> computed,
-      boolean scanOffice) {
-    Set<String> names = new LinkedHashSet<>();
-    String[] keys = new String[computed.size()];
-    for (int i = 0; i < computed.size(); i++) {
-      Computed item = computed.get(i);
-      String name = compact(item.normalized().values().get(ImportTargetFields.CUSTOMER_NAME));
-      keys[i] = name;
-      if (!name.isEmpty()) {
-        names.add(name);
-      }
+  private static void attachLink(
+      Computed item, String column, ImportTargetType type, Long targetId) {
+    if (targetId != null) {
+      item.matches().add(new RelationMatch(column, type.name(), targetId, 1.0));
     }
+  }
+
+  private Map<String, List<CustomerImportService.MatchCandidate>> customerCandidates(
+      Long officeId, List<String> keys, boolean scanOffice) {
+    if (keys.isEmpty()) {
+      return Map.of();
+    }
+    Set<String> names = new LinkedHashSet<>(keys);
+    names.remove("");
     Map<String, List<CustomerImportService.MatchCandidate>> byName = new HashMap<>();
     List<String> nameList = new ArrayList<>(names);
     int chunkSize = scanOffice ? nameList.size() : CUSTOMER_RELATION_LOOKUP_CHUNK;
@@ -479,14 +539,23 @@ public class ImportPreviewService {
         byName.computeIfAbsent(candidate.normalizedName(), key -> new ArrayList<>()).add(candidate);
       }
     }
+    return byName;
+  }
+
+  private static void attachCustomerRelations(
+      Map<String, String> columnByField,
+      List<Computed> computed,
+      List<String> keys,
+      Map<String, List<CustomerImportService.MatchCandidate>> byName) {
     String column = columnByField.get(ImportTargetFields.CUSTOMER_NAME);
     for (int i = 0; i < computed.size(); i++) {
-      var candidates = byName.get(keys[i]);
+      var candidates = byName.get(keys.get(i));
       if (candidates == null) {
         continue;
       }
       Computed item = computed.get(i);
-      String phone = digits(item.normalized().values().get(ImportTargetFields.CUSTOMER_PHONE));
+      String phone =
+          ImportMatchKeys.digits(item.normalized().values().get(ImportTargetFields.CUSTOMER_PHONE));
       for (CustomerImportService.MatchCandidate candidate : candidates) {
         if (item.matches().size() >= MAX_MATCHES_PER_ROW
             || (item.existingTargetId() != null
@@ -517,7 +586,9 @@ public class ImportPreviewService {
     String[] keys = new String[computed.size()];
     for (int i = 0; i < computed.size(); i++) {
       Computed item = computed.get(i);
-      String address = compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS));
+      String address =
+          ImportMatchKeys.compact(
+              item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS));
       keys[i] = address;
       if (!address.isEmpty()) {
         addresses.add(address);
@@ -544,7 +615,8 @@ public class ImportPreviewService {
       }
       Computed item = computed.get(i);
       String detail =
-          compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
+          ImportMatchKeys.compact(
+              item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
       for (PropertyImportService.MatchCandidate candidate : candidates) {
         if (item.matches().size() >= MAX_MATCHES_PER_ROW
             || (item.existingTargetId() != null
@@ -563,13 +635,5 @@ public class ImportPreviewService {
                     column, ImportTargetType.PROPERTY.name(), candidate.propertyId(), confidence));
       }
     }
-  }
-
-  private static String compact(Object value) {
-    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
-  }
-
-  private static String digits(Object value) {
-    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
   }
 }

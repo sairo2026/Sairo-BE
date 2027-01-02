@@ -267,7 +267,8 @@ public class ApproverProfileRepository {
         .sql(
             "SELECT pa.approval_id, pa.status, a.property_id, p.name AS property_name,"
                 + " p.address, a.approver_type, a.approval_role, p.office_id, o.name AS"
-                + " office_name, o.representative_phone, a.valid_from, a.valid_until,"
+                + " office_name, COALESCE(o.business_contact_phone, o.representative_phone) AS"
+                + " contact_phone, a.valid_from, a.valid_until,"
                 + " a.revoked_at FROM approver_profile_approval pa JOIN property_access_approval a"
                 + " ON a.id = pa.approval_id JOIN property p ON p.id = a.property_id JOIN office o"
                 + " ON o.id = p.office_id WHERE pa.profile_id = :profile AND pa.status IN"
@@ -289,7 +290,7 @@ public class ApproverProfileRepository {
                     rs.getString("approval_role"),
                     rs.getLong("office_id"),
                     rs.getString("office_name"),
-                    rs.getString("representative_phone"),
+                    rs.getString("contact_phone"),
                     ApplyGrantRepository.instant(rs, "valid_from"),
                     ApplyGrantRepository.instant(rs, "valid_until"),
                     ApplyGrantRepository.instant(rs, "revoked_at")))

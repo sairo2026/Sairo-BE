@@ -1,0 +1,57 @@
+package com.sairo.be.domain.migration.dto.response;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+@Schema(description = "가져오기 묶음. files와 uploads는 하나를 조회할 때만 온다.")
+public record ImportSessionResponse(
+    long sessionId,
+    @Schema(nullable = true) String name,
+    @Schema(allowableValues = {"IDLE", "RUNNING"}) String status,
+    @Schema(
+            nullable = true,
+            allowableValues = {"EXECUTE", "RETRY"})
+        String runMode,
+    @Schema(
+            nullable = true,
+            allowableValues = {
+              "PERMISSION_REVOKED",
+              "FILE_DELETED",
+              "FILE_CHANGED",
+              "CANNOT_START",
+              "STOPPED",
+              "OFFICE_WRITE_RESTRICTED",
+              "SUBPROCESSING_CONSENT_REQUIRED"
+            })
+        String stoppedReason,
+    @Schema(nullable = true) Long stoppedBatchId,
+    @Schema(description = "지금 조회한 사람이 이 묶음에 파일을 더 올릴 수 있으면 true") boolean canAddFiles,
+    OffsetDateTime createdAt,
+    OffsetDateTime updatedAt,
+    Summary summary,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) List<File> files,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "큰 파일 올리기. 최근 20건")
+        List<ImportUploadResponse> uploads) {
+
+  @Schema(description = "줄 수는 끝난 파일 기준이다.")
+  public record Summary(
+      int files,
+      int waitingMapping,
+      int ready,
+      int executing,
+      int completed,
+      int failed,
+      int cancelled,
+      long rows,
+      long succeededRows,
+      long failedRows,
+      long skippedRows) {}
+
+  public record File(
+      @Schema(nullable = true, description = "열 연결 전이면 null") String sourceSystem,
+      @Schema(nullable = true) String selectedSheetName,
+      ImportBatchListResponse.Item batch) {}
+}

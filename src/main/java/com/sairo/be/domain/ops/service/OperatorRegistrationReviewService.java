@@ -1,8 +1,11 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.service.AuthSuspensionService;
 import com.sairo.be.domain.billing.service.BillingNoticeDispatcher;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
+import com.sairo.be.domain.legal.service.DeletionHoldService;
 import com.sairo.be.domain.office.entity.EvidenceType;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembership;
@@ -18,6 +21,7 @@ import com.sairo.be.domain.office.repository.OfficeRegistrationRecordRepository;
 import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.domain.office.service.MemberSessionRefreshService;
+import com.sairo.be.domain.office.service.OfficeRegistrationNotices;
 import com.sairo.be.domain.ops.dto.request.OfficeRegistrationReviewChecklistRequest;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
 import com.sairo.be.domain.ops.dto.request.OpsRegistrationRejectRequest;
@@ -39,6 +43,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -52,13 +57,16 @@ import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class OperatorRegistrationReviewService {
@@ -79,6 +87,11 @@ public class OperatorRegistrationReviewService {
   private final JdbcClient jdbcClient;
   private final OpsConsoleQueryRepository consoleQueries;
   private final BillingNoticeDispatcher noticeDispatcher;
+  private final DeletionHoldService holds;
+  private final BillingQueryRepository billingQueries;
+  private final AdvisoryLock advisoryLock;
+  private final AuthSuspensionService authSuspensions;
+  private final OfficeRegistrationNotices registrationNotices;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -95,6 +108,11 @@ public class OperatorRegistrationReviewService {
       JdbcClient jdbcClient,
       OpsConsoleQueryRepository consoleQueries,
       BillingNoticeDispatcher noticeDispatcher,
+      DeletionHoldService holds,
+      BillingQueryRepository billingQueries,
+      AdvisoryLock advisoryLock,
+      AuthSuspensionService authSuspensions,
+      OfficeRegistrationNotices registrationNotices,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -109,6 +127,11 @@ public class OperatorRegistrationReviewService {
     this.jdbcClient = jdbcClient;
     this.consoleQueries = consoleQueries;
     this.noticeDispatcher = noticeDispatcher;
+    this.holds = holds;
+    this.billingQueries = billingQueries;
+    this.advisoryLock = advisoryLock;
+    this.authSuspensions = authSuspensions;
+    this.registrationNotices = registrationNotices;
     this.clock = clock;
   }
 
@@ -260,6 +283,7 @@ public class OperatorRegistrationReviewService {
         new VerificationFacts(
             office.getId(), now, now, firstApplicationAt(registration.getApplicantUserId(), now)));
     sessionRefreshService.refreshAfterCommit(registration.getApplicantUserId());
+    registrationNotices.approved(registration.getApplicantUserId(), registrationId);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 
@@ -308,6 +332,8 @@ public class OperatorRegistrationReviewService {
         registrationId,
         null,
         now);
+    registrationNotices.supplementRequested(
+        registration.getApplicantUserId(), registrationId, dueAt);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 
@@ -334,6 +360,7 @@ public class OperatorRegistrationReviewService {
         registrationId,
         null,
         now);
+    registrationNotices.rejected(registration.getApplicantUserId(), registrationId);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 
@@ -353,7 +380,7 @@ public class OperatorRegistrationReviewService {
       throw new BusinessException(ErrorCode.EVIDENCE_NOT_FOUND);
     }
     Instant now = clock.instant();
-    URI url = objectStorage.issueDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE);
+    URI url = objectStorage.issueNoStoreDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE);
     auditLogRepository.insert(
         operatorId,
         "OFFICE_EVIDENCE_DOWNLOAD_URL_ISSUED",
@@ -368,23 +395,14 @@ public class OperatorRegistrationReviewService {
   @Transactional
   public OpsOfficeRevokeResponse revokeOffice(
       long operatorId, Long officeId, OpsOfficeRevokeRequest request) {
+    billingQueries
+        .subscriptionIdOfOffice(officeId)
+        .ifPresent(id -> advisoryLock.lockForTransaction("billing:subscription:" + id));
     OfficeRegistration registration =
         registrationRepository
             .findByResultingOfficeIdForUpdate(officeId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Boolean deletionInFlight =
-        jdbcClient
-            .sql(
-                "SELECT EXISTS (SELECT 1 FROM stored_file_retention WHERE target_type ="
-                    + " 'REGISTRATION_EVIDENCE' AND target_id = :id AND status = 'PENDING' AND"
-                    + " claimed_at IS NOT NULL AND claimed_at > clock_timestamp() - interval '30"
-                    + " minutes')")
-            .param("id", registration.getId())
-            .query(Boolean.class)
-            .single();
-    if (Boolean.TRUE.equals(deletionInFlight)) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
+    requireNoEvidenceDeletion(registration.getId());
     Instant now = clock.instant();
     RegistrationStatus from = registration.getStatus();
     registration.revoke(request.reason().strip(), now);
@@ -398,6 +416,7 @@ public class OperatorRegistrationReviewService {
         request.reason().strip(),
         now);
     auditLogRepository.insert(operatorId, "OFFICE_REVOKED", "OFFICE", officeId, null, now);
+    recordRevocationAlert(officeId);
     List<Long> memberUserIds =
         jdbcClient
             .sql(
@@ -407,9 +426,30 @@ public class OperatorRegistrationReviewService {
             .query(Long.class)
             .list();
     sessionRefreshService.terminateAfterCommit(memberUserIds);
-    noticeDispatcher.authSuspended(officeId, registration.getId(), null);
+    noticeDispatcher.authSuspended(
+        officeId, registration.getId(), authSuspensions.resumeDeadline(officeId).orElse(null));
     return new OpsOfficeRevokeResponse(
         officeId, registration.getId(), registration.getStatus().name());
+  }
+
+  void requireNoEvidenceDeletion(long registrationId) {
+    if (holds.registrationEvidenceDeletionInFlight(registrationId)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+  }
+
+  private void recordRevocationAlert(long officeId) {
+    jdbcClient.sql("SAVEPOINT office_revocation_alert").update();
+    try {
+      billingQueries.recordOfficeRevocation(officeId);
+      jdbcClient.sql("RELEASE SAVEPOINT office_revocation_alert").update();
+    } catch (DataAccessException e) {
+      jdbcClient.sql("ROLLBACK TO SAVEPOINT office_revocation_alert").update();
+      log.error(
+          "사무소 인증 취소 경보를 저장하지 못했습니다. 다음 경보 점검이 다시 만듭니다. officeId={} reason={}",
+          officeId,
+          e.getClass().getSimpleName());
+    }
   }
 
   private OfficeRegistration find(Long registrationId) {

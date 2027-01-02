@@ -19,6 +19,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ public class WorkShareService {
   private final NotificationPublisher notificationPublisher;
   private final MemberDisplayNames displayNames;
   private final TaskService taskService;
+  private final WorkEditPolicy editPolicy;
   private final Clock clock;
 
   public WorkShareService(
@@ -65,6 +67,7 @@ public class WorkShareService {
       NotificationPublisher notificationPublisher,
       MemberDisplayNames displayNames,
       TaskService taskService,
+      WorkEditPolicy editPolicy,
       Clock clock) {
     this.repository = repository;
     this.events = events;
@@ -73,6 +76,7 @@ public class WorkShareService {
     this.notificationPublisher = notificationPublisher;
     this.displayNames = displayNames;
     this.taskService = taskService;
+    this.editPolicy = editPolicy;
     this.clock = clock;
   }
 
@@ -84,7 +88,7 @@ public class WorkShareService {
     List<Long> desired = WorkInput.longs(body, "membershipIds", false);
     List<Long> expected = WorkInput.expectedShareMembers(body);
     officeLock.lockShared(principal.officeId());
-    requireCaller(principal);
+    Member caller = requireCaller(principal);
     Target target =
         repository
             .lock(principal.officeId(), type, targetId)
@@ -102,8 +106,41 @@ public class WorkShareService {
           });
     }
     List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
+    boolean delegated =
+        ("TASK".equals(type) || editPolicy.assignedOnly())
+            && !"OWNER".equals(caller.role())
+            && !principal.membershipId().equals(target.assignee());
+    if (delegated && !current.contains(caller.id())) {
+      if (!"TASK".equals(type)
+          || repository.sharedTaskDenied(principal.officeId(), targetId, caller.id())) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
+      if (current.isEmpty()
+          && events
+              .current(principal.officeId(), type, targetId, target.assignee())
+              .filter(a -> principal.membershipId().equals(a.actorMembershipId()))
+              .isEmpty()) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
+    }
     if (!Set.copyOf(current).equals(Set.copyOf(expected))) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+    // 선점과 같은 업무 행을 잠근 뒤 검사한다. 선점자의 반납 또는 재배정이 먼저여야 한다.
+    if ("TASK".equals(type)
+        && current.contains(target.assignee())
+        && !desired.contains(target.assignee())
+        && events
+            .current(principal.officeId(), type, targetId, target.assignee())
+            .filter(a -> "CLAIM".equals(a.action()))
+            .isPresent()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (!"TASK".equals(type)
+        && delegated
+        && current.stream()
+            .anyMatch(id -> !id.equals(principal.membershipId()) && !desired.contains(id))) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     requireShareable(principal, desired);
     Instant now = clock.instant();
@@ -175,7 +212,7 @@ public class WorkShareService {
         notifyShared(principal, member, "TASK", task.taskId());
       }
     }
-    return new SharedTaskResult(task, List.copyOf(all));
+    return new SharedTaskResult(task.withoutImportance(), List.copyOf(all));
   }
 
   private void requireShareable(StaffPrincipal principal, List<Long> members) {
@@ -209,10 +246,10 @@ public class WorkShareService {
             typed ? targetId : null));
   }
 
-  private void requireCaller(StaffPrincipal principal) {
-    repository
+  private Member requireCaller(StaffPrincipal principal) {
+    return repository
         .member(principal.officeId(), principal.membershipId())
-        .filter(Member::agentOrOwner)
+        .filter(member -> member.matchesCaller(principal))
         .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
   }
 }

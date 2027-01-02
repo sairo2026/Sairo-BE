@@ -56,7 +56,7 @@ public class OpsLaunchPromotionTargetService {
   public TargetView propose(long operatorId, TargetIdentity identity) {
     // 제안은 승인 전까지 효력이 없으므로 재인증 없이 받고, 승인 단계에서 재인증한다.
     requireActiveRole(operatorId, OperatorRole.OPS);
-    TargetView proposed =
+    JdbcClient.StatementSpec proposal =
         bindIdentity(
                 jdbc.sql(
                     """
@@ -69,7 +69,10 @@ public class OpsLaunchPromotionTargetService {
                     RETURNING id, policy_version, offer, proposed_at, approved_at
                     """),
                 identity)
-            .param("actor", operatorId)
+            .param("actor", operatorId);
+    LaunchPromotionEnrollmentService.lockIdentity(jdbc, authority(identity), license(identity));
+    TargetView proposed =
+        proposal
             .query(this::mapView)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
@@ -241,11 +244,8 @@ public class OpsLaunchPromotionTargetService {
 
   private JdbcClient.StatementSpec bindIdentity(
       JdbcClient.StatementSpec sql, TargetIdentity identity) {
-    String authority =
-        InputRules.requireText("registrationAuthority", identity.registrationAuthority(), 1, 100);
-    String license =
-        InputRules.requireText(
-            "realEstateLicenseNumber", identity.realEstateLicenseNumber(), 1, 30);
+    String authority = authority(identity);
+    String license = license(identity);
     String evidence =
         InputRules.requireText("evidenceReference", identity.evidenceReference(), 1, 200);
     if (authority.codePoints().anyMatch(Character::isISOControl)
@@ -259,6 +259,16 @@ public class OpsLaunchPromotionTargetService {
         .param("license", license)
         .param("offer", identity.offer().name())
         .param("evidence", evidence);
+  }
+
+  private static String authority(TargetIdentity identity) {
+    return InputRules.requireText(
+        "registrationAuthority", identity.registrationAuthority(), 1, 100);
+  }
+
+  private static String license(TargetIdentity identity) {
+    return InputRules.requireText(
+        "realEstateLicenseNumber", identity.realEstateLicenseNumber(), 1, 30);
   }
 
   private TargetView mapView(ResultSet rs, int row) throws SQLException {

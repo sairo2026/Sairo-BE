@@ -6,21 +6,26 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository.RowCounts;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository.ActiveRequest;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.support.PageQuery;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -29,80 +34,168 @@ public class ImportQueryService {
 
   public static final int LIST_LIMIT = 100;
 
+  private static final RowCounts NO_ROWS = new RowCounts(0, 0, 0);
+
   private final ImportGuard guard;
+  private final ImportMonthlyPolicy monthlyPolicy;
   private final ImportBatchRepository batchRepository;
   private final ImportBatchJdbcRepository jdbcRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportSupportLinkRepository supportLinkRepository;
-  private final ImportQuotaService quotaService;
+  private final ImportLargeUploadPolicy largeUploadPolicy;
+
+  private final ImportNewFields newFields;
+  private final ImportSessionPolicy sessionPolicy;
+  private final GoogleSheetsPolicy googleSheetsPolicy;
+  private final LaunchAccess launchAccess;
+  private final ImportWriteGate writeGate;
 
   public ImportQueryService(
       ImportGuard guard,
+      ImportMonthlyPolicy monthlyPolicy,
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportRowResultRepository rowResultRepository,
       ImportSupportLinkRepository supportLinkRepository,
-      ImportQuotaService quotaService) {
+      ImportLargeUploadPolicy largeUploadPolicy,
+      ImportNewFields newFields,
+      ImportSessionPolicy sessionPolicy,
+      GoogleSheetsPolicy googleSheetsPolicy,
+      LaunchAccess launchAccess,
+      ImportWriteGate writeGate) {
+    this.launchAccess = launchAccess;
+    this.writeGate = writeGate;
+    this.googleSheetsPolicy = googleSheetsPolicy;
+    this.sessionPolicy = sessionPolicy;
+    this.newFields = newFields;
+    this.largeUploadPolicy = largeUploadPolicy;
     this.guard = guard;
+    this.monthlyPolicy = monthlyPolicy;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
     this.rowResultRepository = rowResultRepository;
     this.supportLinkRepository = supportLinkRepository;
-    this.quotaService = quotaService;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportBatchListResponse list(StaffPrincipal principal) {
     return list(principal, null);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportBatchListResponse list(StaffPrincipal principal, PageQuery pageQuery) {
     if (pageQuery == null) {
       return recent(principal, PageRequest.of(0, LIST_LIMIT), null, 0);
     }
     long total =
-        principal.role() == StaffRole.OWNER
-            ? batchRepository.countByOfficeId(principal.officeId())
-            : batchRepository.countByOfficeIdAndUploadedByMembershipId(
-                principal.officeId(), principal.membershipId());
+        switch (principal.role()) {
+          case OWNER -> batchRepository.countByOfficeId(principal.officeId());
+          case AGENT ->
+              batchRepository.countByOfficeIdAndUploadedByMembershipId(
+                  principal.officeId(), principal.membershipId());
+          case DEPUTY ->
+              batchRepository.countByOfficeIdAndUploadedByMembershipIdAndTargetTypeNot(
+                  principal.officeId(), principal.membershipId(), ImportTargetType.CONTRACT);
+        };
     long offset = (long) pageQuery.page() * pageQuery.size();
     if (offset >= total) {
       return new ImportBatchListResponse(
           List.of(),
-          quotaService.remaining(principal.officeId()),
+          monthlyPolicy.remaining(principal.officeId()),
+          monthlyPolicy.unlimited(),
           pageQuery.page(),
           pageQuery.size(),
           total,
-          false);
+          false,
+          targetTypes(principal),
+          sessionPolicy.enabled(),
+          largeUploadPolicy.describe(),
+          googleSheets(principal));
     }
     return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
+  }
+
+  private ImportBatchListResponse.GoogleSheets googleSheets(StaffPrincipal principal) {
+    ImportBatchListResponse.GoogleSheets settings = googleSheetsPolicy.describe();
+    return settings != null
+            && launchAccess.availability().customerIntake()
+            && writeGate.officeWritable(principal.officeId())
+        ? settings
+        : null;
   }
 
   private ImportBatchListResponse recent(
       StaffPrincipal principal, PageRequest request, PageQuery pageQuery, long total) {
     List<ImportBatch> batches =
-        principal.role() == StaffRole.OWNER
-            ? batchRepository.findRecent(principal.officeId(), request)
-            : batchRepository.findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
-                principal.officeId(), principal.membershipId(), request);
-    Map<Long, ActiveRequest> support =
-        supportLinkRepository.findActiveByBatchIds(
-            batches.stream().map(ImportBatch::getId).toList());
-    List<ImportBatchListResponse.Item> items =
-        batches.stream()
-            .map(batch -> ImportBatchMapper.toListItem(batch, support.get(batch.getId())))
-            .toList();
-    int remaining = quotaService.remaining(principal.officeId());
+        switch (principal.role()) {
+          case OWNER -> batchRepository.findRecent(principal.officeId(), request);
+          case AGENT ->
+              batchRepository.findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
+                  principal.officeId(), principal.membershipId(), request);
+          case DEPUTY ->
+              batchRepository.findByOfficeIdAndUploadedByMembershipIdAndTargetTypeNotOrderByIdDesc(
+                  principal.officeId(),
+                  principal.membershipId(),
+                  ImportTargetType.CONTRACT,
+                  request);
+        };
+    List<ImportBatchListResponse.Item> items = toItems(batches);
     if (pageQuery == null) {
-      return new ImportBatchListResponse(items, remaining);
+      return new ImportBatchListResponse(
+          items,
+          monthlyPolicy.remaining(principal.officeId()),
+          monthlyPolicy.unlimited(),
+          targetTypes(principal),
+          sessionPolicy.enabled(),
+          largeUploadPolicy.describe(),
+          googleSheets(principal));
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
-        items, remaining, pageQuery.page(), pageQuery.size(), total, hasNext);
+        items,
+        monthlyPolicy.remaining(principal.officeId()),
+        monthlyPolicy.unlimited(),
+        pageQuery.page(),
+        pageQuery.size(),
+        total,
+        hasNext,
+        targetTypes(principal),
+        sessionPolicy.enabled(),
+        largeUploadPolicy.describe(),
+        googleSheets(principal));
   }
 
-  @Transactional(readOnly = true)
+  public List<ImportBatchListResponse.Item> toItems(List<ImportBatch> batches) {
+    Map<Long, ActiveRequest> support =
+        supportLinkRepository.findActiveByBatchIds(
+            batches.stream().map(ImportBatch::getId).toList());
+    Map<Long, RowCounts> running =
+        jdbcRepository.countRows(
+            batches.stream()
+                .filter(batch -> batch.getStatus() == ImportBatchStatus.EXECUTING)
+                .map(ImportBatch::getId)
+                .toList());
+    return batches.stream()
+        .map(
+            batch ->
+                ImportBatchMapper.toListItem(
+                    batch,
+                    support.get(batch.getId()),
+                    batch.getStatus() == ImportBatchStatus.EXECUTING
+                        ? running.getOrDefault(batch.getId(), NO_ROWS)
+                        : null))
+        .toList();
+  }
+
+  private List<String> targetTypes(StaffPrincipal principal) {
+    return Stream.of(ImportTargetType.values())
+        .filter(newFields::allows)
+        .filter(type -> type != ImportTargetType.CONTRACT || principal.role() != StaffRole.DEPUTY)
+        .map(Enum::name)
+        .toList();
+  }
+
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportBatchDetailResponse detail(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     ImportBatchDetailResponse.Counts counts = counts(batch);
@@ -114,7 +207,11 @@ public class ImportQueryService {
               ImportBatchMapper.toNotCancelled(jdbcRepository.findNotCancelled(batchId)));
     }
     return ImportBatchMapper.toDetail(
-        batch, jdbcRepository.findSheets(batchId), counts, cancelSummary);
+        batch,
+        jdbcRepository.findSheets(batchId),
+        counts,
+        cancelSummary,
+        supportLinkRepository.findActive(batchId).isPresent());
   }
 
   private ImportBatchDetailResponse.Counts counts(ImportBatch batch) {

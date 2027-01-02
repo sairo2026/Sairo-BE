@@ -2,18 +2,25 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.BillingInvoice.IssueCommand;
+import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
+import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenewalNotice;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSubscriptions;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -30,6 +37,8 @@ public class InvoiceIssuer {
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingQueryRepository queryRepository;
   private final PromotionRepository promotionRepository;
+  private final AdvisoryLock advisoryLock;
+  private final Clock clock;
 
   public InvoiceIssuer(
       PriceScheduleSelector priceSelector,
@@ -38,7 +47,9 @@ public class InvoiceIssuer {
       ConsentChecker consentChecker,
       BillingInvoiceRepository invoiceRepository,
       BillingQueryRepository queryRepository,
-      PromotionRepository promotionRepository) {
+      PromotionRepository promotionRepository,
+      AdvisoryLock advisoryLock,
+      Clock clock) {
     this.priceSelector = priceSelector;
     this.context = context;
     this.vatCalculator = vatCalculator;
@@ -46,6 +57,8 @@ public class InvoiceIssuer {
     this.invoiceRepository = invoiceRepository;
     this.queryRepository = queryRepository;
     this.promotionRepository = promotionRepository;
+    this.advisoryLock = advisoryLock;
+    this.clock = clock;
   }
 
   public boolean flatRateConsentMissing(Subscription subscription) {
@@ -62,6 +75,24 @@ public class InvoiceIssuer {
     return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
+  public boolean renewalStoppedByLateFirstPayment(Long subscriptionId) {
+    return queryRepository.renewalStoppedByLateFirstPayment(subscriptionId);
+  }
+
+  public StoppedSubscriptions stoppedByUnapprovedOffice(Instant now) {
+    return queryRepository.stoppedByUnapprovedOffice(now);
+  }
+
+  public boolean stoppedByUnapprovedOffice(Long subscriptionId) {
+    return queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId);
+  }
+
+  public void requireOfficeApprovedForCharge(Long subscriptionId) {
+    if (queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
   public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
     return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
   }
@@ -72,7 +103,123 @@ public class InvoiceIssuer {
 
   public boolean launchRenewalInvoiceProofMissing(BillingInvoice invoice) {
     return queryRepository.launchRenewalInvoiceProofMissing(
-        invoice.getOfficeId(), invoice.getBillingPeriodStart(), invoice.getPurchaseConsentId());
+        invoice.getOfficeId(),
+        invoice.getBillingPeriodStart(),
+        invoice.getPurchaseConsentId(),
+        invoice.getCreatedAt());
+  }
+
+  public boolean chargeRefused(Subscription subscription, BillingInvoice invoice) {
+    return consentChecker.chargeRefusal(subscription, invoice).isPresent();
+  }
+
+  public record RetryPeriod(Instant startsAt, Instant endsAt) {}
+
+  public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
+    return newestUnpaid(subscription)
+        .map(
+            invoice ->
+                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
+        .orElseGet(() -> new RetryPeriod(now, BillingPeriods.boundary(now, 1)));
+  }
+
+  private Optional<BillingInvoice> newestUnpaid(Subscription subscription) {
+    return invoiceRepository
+        .findBySubscriptionIdAndStatusIn(
+            subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
+        .stream()
+        .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
+  }
+
+  private static boolean restartsWhilePastDue(Subscription subscription, Instant periodStart) {
+    return subscription.getStatus() != SubscriptionStatus.ENDED
+        && ConsentChecker.startsNewCycle(subscription, periodStart);
+  }
+
+  public boolean retryRefused(Subscription subscription, Instant now) {
+    return newestUnpaid(subscription)
+        .map(
+            invoice ->
+                !BillingChargeService.isSupportedPgAmount(invoice.getAmount())
+                    || chargeRefused(subscription, invoice))
+        .orElseGet(() -> check(subscription, now).gate() != IssueGate.READY);
+  }
+
+  public enum RetryBlockedReason {
+    NEW_CONSENT_REQUIRED,
+    BILLING_DAY_CHANGED,
+    CONSENT_NOT_RENEWABLE,
+    SEAT_LIMIT_EXCEEDED
+  }
+
+  public Optional<RetryBlockedReason> retryBlockedReasonShownToOwner(
+      Subscription subscription, Instant now) {
+    boolean payable =
+        switch (subscription.getStatus()) {
+          case PAST_DUE_GRACE, PAST_DUE_RESTRICTED -> true;
+          case ENDED -> BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
+          default -> false;
+        };
+    if (!payable
+        || (!queryRepository.hasFlatRateContract(subscription.getOfficeId())
+            && context.legacyAccess(subscription)
+                == BillingContextService.LegacyAccess.REFUND_CLOSED)) {
+      return Optional.empty();
+    }
+    return retryBlockedReason(subscription, now);
+  }
+
+  private Optional<RetryBlockedReason> retryBlockedReason(Subscription subscription, Instant now) {
+    if (!retryRefused(subscription, now)) {
+      return Optional.empty();
+    }
+    Long officeId = subscription.getOfficeId();
+    Optional<BillingInvoice> invoice = newestUnpaid(subscription);
+    Instant periodStart = invoice.map(BillingInvoice::getBillingPeriodStart).orElse(now);
+    Long consentId =
+        invoice
+            .map(BillingInvoice::getPurchaseConsentId)
+            .or(
+                () ->
+                    consentChecker
+                        .latest(subscription.getId())
+                        .map(SubscriptionPurchaseConsent::getId))
+            .orElse(null);
+    boolean flatRate = queryRepository.hasFlatRateContract(officeId);
+    boolean ended = subscription.getStatus() == SubscriptionStatus.ENDED;
+    boolean unsettled = queryRepository.launchRenewalUnsettled(officeId, periodStart);
+    if (unsettled
+        && (queryRepository.launchRenewalInvoiceProofMissing(
+                officeId,
+                periodStart,
+                consentId,
+                invoice.map(BillingInvoice::getCreatedAt).orElse(null))
+            || !consentChecker.matchesCurrentTerms(consentId))) {
+      return Optional.of(RetryBlockedReason.CONSENT_NOT_RENEWABLE);
+    }
+    if (invoice
+            .map(unpaid -> consentChecker.needsAnotherInvoice(subscription, unpaid))
+            .orElseGet(() -> restartsWhilePastDue(subscription, now))
+        || consentChecker.changesAgreedBillingDay(subscription, consentId, periodStart)) {
+      return Optional.of(RetryBlockedReason.BILLING_DAY_CHANGED);
+    }
+    Optional<FlatRateTerms> terms = queryRepository.findFlatRateTerms(officeId);
+    long amount =
+        invoice
+            .map(BillingInvoice::getAmount)
+            .or(() -> terms.map(FlatRateTerms::monthlyAmountWon))
+            .orElse(0L);
+    if (consentChecker.findValid(subscription.getId(), amount).isEmpty()
+        || (flatRate && !queryRepository.latestConsentIsFlatRatePaid(subscription.getId()))) {
+      return Optional.of(
+          ended && flatRate
+              ? RetryBlockedReason.CONSENT_NOT_RENEWABLE
+              : RetryBlockedReason.NEW_CONSENT_REQUIRED);
+    }
+    return terms
+        .filter(found -> invoice.isEmpty())
+        .filter(found -> context.billableMembers(officeId) > found.memberLimit())
+        .map(found -> RetryBlockedReason.SEAT_LIMIT_EXCEEDED);
   }
 
   boolean subscriptionChargeRouteExists(Subscription subscription) {
@@ -112,6 +259,7 @@ public class InvoiceIssuer {
 
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
+    advisoryLock.lockForTransaction(BillingKeyService.lockKey(subscription.getOfficeId()));
     IssueCheck check = prepare(subscription, periodStart, periodEnd, dueAt);
     if (check.gate() != IssueGate.READY) {
       return Optional.empty();
@@ -121,6 +269,9 @@ public class InvoiceIssuer {
 
   private IssueCheck prepare(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
+    if (restartsWhilePastDue(subscription, periodStart)) {
+      return IssueCheck.blocked();
+    }
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       return prepareFlatRate(subscription, periodStart, periodEnd, dueAt);
     }
@@ -163,7 +314,8 @@ public class InvoiceIssuer {
             amount - vat,
             vat,
             vatCalculator.rateBp(),
-            queryRepository.findPublishedSupplierVersion().orElse(null)));
+            queryRepository.findPublishedSupplierVersion().orElse(null),
+            clock.instant()));
   }
 
   static String flatRatePriceVersion(
@@ -220,7 +372,8 @@ public class InvoiceIssuer {
     }
     if (!queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
         || queryRepository.launchRenewalInvoiceProofMissing(
-            officeId, periodStart, consent.get().getId())
+            officeId, periodStart, consent.get().getId(), null)
+        || consentChecker.changesAgreedBillingDay(subscription, consent.get().getId(), periodStart)
         || promotionRepository
             .conversionBoundary(subscription.getId())
             .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))
@@ -244,6 +397,7 @@ public class InvoiceIssuer {
             amount - vat,
             vat,
             terms.vatRateBp(),
-            queryRepository.findPublishedSupplierVersion().orElse(null)));
+            queryRepository.findPublishedSupplierVersion().orElse(null),
+            clock.instant()));
   }
 }

@@ -1,5 +1,7 @@
 package com.sairo.be.domain.task.repository;
 
+import com.sairo.be.domain.home.repository.SharedTaskScope;
+import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
 import java.sql.Timestamp;
@@ -18,7 +20,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class WorkRepository {
 
-  public record Member(long id, String role, String status) {
+  public record Member(long id, long userId, String role, String status) {
 
     public boolean approved() {
       return "APPROVED".equals(status);
@@ -26,6 +28,14 @@ public class WorkRepository {
 
     public boolean agentOrOwner() {
       return approved() && ("OWNER".equals(role) || "AGENT".equals(role));
+    }
+
+    public boolean matchesCaller(StaffPrincipal principal) {
+      return agentOrOwner()
+          && principal.userId() != null
+          && userId == principal.userId()
+          && principal.role() != null
+          && role.equals(principal.role().name());
     }
   }
 
@@ -43,12 +53,20 @@ public class WorkRepository {
   public Optional<Member> member(long officeId, long membershipId) {
     return jdbcClient
         .sql(
-            "SELECT id, role, status FROM office_membership WHERE id = :id AND office_id = :office")
+            """
+            SELECT m.id, m.user_id, m.role, m.status
+              FROM office_membership m JOIN app_user u ON u.id = m.user_id
+             WHERE m.id = :id AND m.office_id = :office AND u.account_status = 'ACTIVE'
+            """)
         .param("id", membershipId)
         .param("office", officeId)
         .query(
             (rs, rowNum) ->
-                new Member(rs.getLong("id"), rs.getString("role"), rs.getString("status")))
+                new Member(
+                    rs.getLong("id"),
+                    rs.getLong("user_id"),
+                    rs.getString("role"),
+                    rs.getString("status")))
         .optional();
   }
 
@@ -115,6 +133,44 @@ public class WorkRepository {
         .update();
   }
 
+  public record Edit(long version, long actor, Instant at, List<String> fields) {}
+
+  public long countEdits(long officeId, String type, long id) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM work_edit_event WHERE office_id = :office"
+                + " AND target_type = :type AND target_id = :id")
+        .param("office", officeId)
+        .param("type", type)
+        .param("id", id)
+        .query(Long.class)
+        .single();
+  }
+
+  public List<Edit> edits(long officeId, String type, long id, int size, long offset) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT version, actor_membership_id, created_at, array_to_string(changed_fields, ',') AS fields
+            FROM work_edit_event
+            WHERE office_id = :office AND target_type = :type AND target_id = :id
+            ORDER BY version DESC LIMIT :size OFFSET :offset
+            """)
+        .param("office", officeId)
+        .param("type", type)
+        .param("id", id)
+        .param("size", size)
+        .param("offset", offset)
+        .query(
+            (rs, rowNum) ->
+                new Edit(
+                    rs.getLong("version"),
+                    rs.getLong("actor_membership_id"),
+                    rs.getTimestamp("created_at").toInstant(),
+                    List.of(rs.getString("fields").split(","))))
+        .list();
+  }
+
   public List<Long> shareMembers(long officeId, String type, long id) {
     return jdbcClient
         .sql(
@@ -129,6 +185,10 @@ public class WorkRepository {
 
   public boolean isShared(long officeId, String type, long id) {
     return !shareMembers(officeId, type, id).isEmpty();
+  }
+
+  public boolean sharedTaskDenied(long office, long task, long viewer) {
+    return SharedTaskScope.denied(jdbcClient, office, task, viewer);
   }
 
   public boolean isParticipant(long officeId, String type, long id, long membershipId) {
@@ -153,8 +213,8 @@ public class WorkRepository {
                     + " shared_by_membership_id, created_at) SELECT :office, :type, :id, :member,"
                     + " :by, :now WHERE EXISTS (SELECT 1 FROM "
                     + WorkAssignmentEvents.targetTable(type)
-                    + " WHERE id = :id AND office_id = :office) ON CONFLICT (target_type, target_id,"
-                    + " membership_id) DO NOTHING")
+                    + " WHERE id = :id AND office_id = :office) ON CONFLICT (target_type,"
+                    + " target_id, membership_id) DO NOTHING")
             .param("office", officeId)
             .param("type", type)
             .param("id", id)
@@ -179,7 +239,8 @@ public class WorkRepository {
         .update();
   }
 
-  public Map<Long, Long> assignees(long officeId, String type, Collection<Long> ids) {
+  public Map<Long, Long> assignees(
+      long officeId, String type, Collection<Long> ids, Long sharedViewer) {
     String table;
     String column;
     switch (type) {
@@ -200,14 +261,20 @@ public class WorkRepository {
     if (ids.isEmpty()) {
       return found;
     }
+    boolean limited = "task".equals(table) && sharedViewer != null;
+    Map<String, Object> params = new HashMap<>(Map.of("office", officeId, "ids", ids));
+    if (limited) {
+      params.put("taskViewer", sharedViewer);
+    }
     jdbcClient
         .sql(
-            "SELECT id, "
+            "SELECT t.id, t."
                 + column
                 + " AS assignee FROM "
                 + table
-                + " WHERE office_id = :office AND id IN (:ids)")
-        .param("office", officeId)
+                + " t WHERE t.office_id = :office AND t.id IN (:ids)"
+                + (limited ? SharedTaskScope.condition(sharedViewer) : ""))
+        .params(params)
         .param("ids", ids)
         .query(
             (rs, rowNum) -> {
@@ -226,15 +293,16 @@ public class WorkRepository {
     }
     jdbcClient
         .sql(
-            "SELECT DISTINCT ON (target_id) target_id, action, from_membership_id,"
-                + " to_membership_id, origin_membership_id, actor_membership_id, created_at FROM"
-                + " work_assignment_event WHERE office_id = :office AND target_type = :type AND"
-                + " target_id IN (:ids) AND action IN "
+            "SELECT e.target_id, e.action, e.from_membership_id, e.to_membership_id,"
+                + " e.origin_membership_id, e.actor_membership_id, e.created_at FROM"
+                + " unnest(CAST(:ids AS bigint[])) AS wanted(id) CROSS JOIN LATERAL (SELECT w.*"
+                + " FROM work_assignment_event w WHERE w.office_id = :office AND w.target_type ="
+                + " :type AND w.target_id = wanted.id AND w.action IN "
                 + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
-                + " ORDER BY target_id, id DESC")
+                + " ORDER BY w.id DESC LIMIT 1) e")
         .param("office", officeId)
         .param("type", type)
-        .param("ids", ids)
+        .param("ids", ids.toArray(Long[]::new))
         .query(
             (rs, rowNum) -> {
               found.put(

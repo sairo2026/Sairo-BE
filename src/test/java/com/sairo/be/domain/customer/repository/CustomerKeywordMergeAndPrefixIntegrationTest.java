@@ -27,6 +27,82 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 미리보기는_중복_키를_한번만_찾고_병합과_보관을_거른_뒤_이름별_상한을_지킨다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long primary = insertCustomer(office, manager, "대표");
+    long child = insertCustomer(office, manager, "검색 대상");
+    mergeRow(primary, child, manager);
+    long archived = insertCustomer(office, manager, "검색대상");
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+    insertCustomer(other.office().getId(), other.membership().getId(), "검색대상");
+    long first = insertCustomer(office, manager, "검색 대상");
+    long second = insertCustomer(office, manager, "다른 대상");
+    long third = insertCustomer(office, manager, "검색대상");
+    insertCustomer(office, manager, "검색대상");
+    var repository = new CustomerImportRepository(jdbcClient);
+    var keys = List.of("다른대상", "검색대상", "검색대상", "없는대상");
+    var rows = repository.findMatchCandidates(office, keys, 2);
+    assertThat(rows)
+        .extracting(CustomerImportRepository.MatchRow::customerId)
+        .containsExactly(first, second, third);
+    assertThat(repository.findMatchCandidates(office, keys, 2, true)).isEqualTo(rows);
+    assertThat(repository.findMatchCandidates(office, keys, 0)).isEmpty();
+  }
+
+  @Test
+  void 검색_커서의_앞뒤와_끝에서_동일시각과_병합_결과를_버리지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long rootId = insertCustomer(office, manager, "연결 대표");
+    long first = insertCustomer(office, manager, "대상 12");
+    long mid = insertCustomer(office, manager, "대상 12");
+    long last = insertCustomer(office, manager, "대상 12");
+    for (int i = 0; i < 8; i++) insertCustomer(office, manager, "제외");
+    long child = insertCustomer(office, manager, "대상 12");
+    mergeRow(rootId, child, manager);
+    long archived = insertCustomer(office, manager, "대상 12");
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?,?)", archived, child);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone=NULL, secondary_phone=NULL, updated_at=now() WHERE office_id=?",
+        office);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    insertCustomer(other.office().getId(), other.membership().getId(), "대상 12");
+    LocalDate day = LocalDate.of(2026, 12, 27);
+    var filter = new CustomerReadRepository.ListFilter("대상 12", null, false, null);
+    for (long budget : List.of(0L, 2L, 2000L)) {
+      var repo = new CustomerReadRepository(jdbcClient, 50000, 20000, 20000, budget);
+      var front =
+          repo.findSeekRows(office, filter, day, 2, Seek.of(null, "c.updated_at", false, null));
+      assertThat(ids(front)).containsExactly(last, mid);
+      var timestamp = front.get(1).updatedAt();
+      var next = Seek.of(null, "c.updated_at", false, new Seek.Position(false, timestamp, mid));
+      var prev = Seek.of(null, "c.updated_at", true, new Seek.Position(true, timestamp, first));
+      assertThat(ids(repo.findSeekRows(office, filter, day, 2, next)))
+          .containsExactly(first, rootId);
+      assertThat(ids(repo.findSeekRows(office, filter, day, 2, prev))).containsExactly(mid, last);
+      assertThat(
+              ids(
+                  repo.findSeekRows(
+                      office, filter, day, 2, Seek.of(null, "c.updated_at", true, null))))
+          .containsExactly(rootId, first);
+      assertThat(
+              repo.findSeekRows(
+                  office,
+                  filter,
+                  day,
+                  2,
+                  Seek.of(
+                      null, "c.updated_at", false, new Seek.Position(false, timestamp, rootId))))
+          .isEmpty();
+    }
+  }
+
+  @Test
   void 대형_숫자_후보에서_이름의_특수문자와_대소문자를_검사하고_두_전화번호를_검색한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long office = owner.office().getId();
@@ -46,6 +122,8 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     var filter = new CustomerReadRepository.ListFilter("a%_\\ 00981", null, false, null);
     var expected = large.findKeywordPage(office, filter, 10, 0);
     assertThat(ids(expected.rows())).containsExactlyInAnyOrder(exact, primary, secondary, root);
+    assertThat(large.countListBounded(office, filter, 10)).isEqualTo(4);
+    assertThat(large.countListBounded(office, filter, 2)).isEqualTo(3);
     assertThat(ids(large.findKeywordSlice(office, filter, 10, 0))).isEqualTo(ids(expected.rows()));
     var page = large.findKeywordPageBounded(office, filter, 2, 1);
     assertThat(ids(page.rows())).isEqualTo(window(ids(expected.rows()), 1, 2));
@@ -79,6 +157,8 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
     List<Long> expected = oracle(office, keyword, false, true);
     assertThat(expected).containsExactlyInAnyOrder(root, both, direct);
+    assertThat(large.countListBounded(office, filter, 3)).isEqualTo(3);
+    assertThat(large.countListBounded(office, filter, 1)).isEqualTo(2);
     assertThat(ids(large.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
     var page = large.findKeywordPageBounded(office, filter, 1, 1);
     assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));

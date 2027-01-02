@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.migration.service.ImportQuotaService;
+import com.sairo.be.domain.migration.service.ImportMonthlyPolicy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -23,7 +23,7 @@ import tools.jackson.databind.JsonNode;
 class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
-  void 목록은_최신순으로_이력과_이번_달_잔여_횟수를_돌려준다() throws Exception {
+  void 목록은_최신순으로_이력과_월_제한_없음을_돌려준다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long first = readyCustomerBatch(cookie, "C-1,홍길동,,,", "C-2,김철수,,,");
@@ -33,7 +33,8 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1))
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING))
+        .andExpect(jsonPath("$.monthlyLimitUnlimited").value(true))
         .andExpect(jsonPath("$.items.length()").value(2))
         .andExpect(jsonPath("$.items[0].batchId").value(second))
         .andExpect(jsonPath("$.items[0].status").value("UPLOADED"))
@@ -87,7 +88,7 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 목록은_다른_사무소의_이력을_보여주지_않고_횟수를_다_쓰면_잔여가_0이다() throws Exception {
+  void 목록은_다른_사무소의_이력을_보여주지_않고_횟수가_많아도_잔여가_줄지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
     useUpMonthlyQuota(other, 2);
@@ -97,11 +98,18 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches", cookieOf(owner)))
         .andExpect(jsonPath("$.items.length()").value(22))
-        .andExpect(jsonPath("$.remainingThisMonth").value(0));
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING));
     mockMvc
         .perform(authedGet("/api/import-batches", cookieOf(other)))
         .andExpect(jsonPath("$.items.length()").value(3))
-        .andExpect(jsonPath("$.remainingThisMonth").value(18));
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING));
+    var full = newStaff(OfficeMembershipRole.OWNER);
+    useUpMonthlyQuota(full, ImportMonthlyPolicy.LEGACY_REMAINING + 2);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(full)).param("page", "0"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.monthlyLimitUnlimited").value(true))
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING));
   }
 
   @Test
@@ -164,10 +172,12 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     String url = "/api/import-batches/" + batchId;
 
     assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
-    assertError(
-        mockMvc.perform(authedGet("/api/import-batches", cookieOf(agent))), ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(agent)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
     assertError(mockMvc.perform(authedGet("/api/import-batches", null)), ErrorCode.UNAUTHENTICATED);
     assertError(
         mockMvc.perform(authedGet("/api/import-batches/99999", cookieOf(owner))),
@@ -175,10 +185,18 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 모든_이전_엔드포인트는_대표만_호출할_수_있다() throws Exception {
+  void 대표가_권한을_끈_직원과_중개보조원은_모든_이전_엔드포인트를_호출할_수_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":false}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
     long batchId = readyCustomerBatch(cookieOf(owner), "C-1,홍길동,,,");
     String base = "/api/import-batches/" + batchId;
     Map<String, Function<Cookie, RequestBuilder>> endpoints = new LinkedHashMap<>();
@@ -206,7 +224,7 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 목록은_page와_size가_없으면_기존_응답과_같고_쪽_필드가_없다() throws Exception {
+  void 목록은_page와_size가_없으면_기존_필드를_유지하고_쪽_필드가_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     useUpMonthlyQuota(owner, 27);
     JsonNode body =
@@ -220,7 +238,14 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
                 .andExpect(jsonPath("$.totalElements").doesNotExist())
                 .andExpect(jsonPath("$.hasNext").doesNotExist())
                 .andReturn());
-    assertThat(body.propertyNames()).containsExactlyInAnyOrder("items", "remainingThisMonth");
+    assertThat(body.propertyNames())
+        .containsExactlyInAnyOrder(
+            "items",
+            "remainingThisMonth",
+            "monthlyLimitUnlimited",
+            "targetTypes",
+            "sessions",
+            "largeUpload");
   }
 
   @Test
@@ -297,9 +322,10 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(authedGet("/api/import-batches", cookieOf(owner)).param("size", "10")),
         ErrorCode.INVALID_REQUEST);
-    assertError(
-        mockMvc.perform(authedGet("/api/import-batches", cookieOf(agent)).param("page", "0")),
-        ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(agent)).param("page", "0"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
     assertError(
         mockMvc.perform(authedGet("/api/import-batches", null).param("page", "0")),
         ErrorCode.UNAUTHENTICATED);

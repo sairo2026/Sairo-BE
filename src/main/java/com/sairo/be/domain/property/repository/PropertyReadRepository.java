@@ -1,12 +1,14 @@
 package com.sairo.be.domain.property.repository;
 
 import com.sairo.be.domain.property.entity.AreaType;
+import com.sairo.be.domain.property.entity.DealStatus;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.VersionedId;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -18,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -29,21 +32,46 @@ public class PropertyReadRepository {
 
   private static final String ACTIVE_OFFER_STATUSES = "('AVAILABLE','NEGOTIATING')";
 
-  private static final String LIST_COLUMNS =
-      "p.id, p.office_id, p.name, p.address, p.address_detail, p.category_id,"
-          + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
-          + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
-          + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
-          + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version";
+  private static final String NOT_SIGNED_OFFER =
+      """
+       AND NOT EXISTS (SELECT 1 FROM contract signed
+         WHERE signed.office_id = :officeId AND signed.property_id = o.property_id
+           AND signed.deal_type = o.deal_type AND signed.contract_status = 'SIGNED'
+           AND signed.duplicate_excluded_at IS NULL)
+      """;
 
-  private static final String LIST_JOINS =
-      " FROM property p JOIN property_category c ON c.id = p.category_id"
+  public static final String OPEN_OFFER = "o.status IN " + ACTIVE_OFFER_STATUSES + NOT_SIGNED_OFFER;
+
+  private static final String PROPERTY_COLUMNS =
+      "p.id, p.office_id, p.name, p.address, p.address_detail, p.building_name, p.category_id,"
+          + " p.registration_stage, p.managing_membership_id, p.occupancy_status,"
+          + " p.reference_lease_end_date, p.reference_lease_end_source, p.memo, p.created_at,"
+          + " p.updated_at, p.version, p.exclusive_area_sqm, p.common_area_sqm, p.supply_area_sqm,"
+          + " p.land_area_sqm, p.gross_floor_area_sqm";
+
+  private static final String LIST_COLUMNS =
+      PROPERTY_COLUMNS
+          + ", c.name AS category_name, u.name AS manager_name,"
+          + " (u.account_status = 'WITHDRAWN') AS manager_withdrawn, m.withdrawn_alias_no";
+
+  private static final String LABEL_JOINS =
+      " JOIN property_category c ON c.id = p.category_id"
           + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
+  private static final String LIST_JOINS = " FROM property p" + LABEL_JOINS;
+
+  // 세 글자 이상 붙어 있을 때만 이름 부분 문자열 색인으로 연락처 일치 가능성을 먼저 검사한다.
+  private static final Pattern NAME_TRIGRAM = Pattern.compile("[\\p{L}\\p{N}]{3}");
   private static final int UNIT_KEY_MIN_LENGTH = 3;
   private static final String ADDRESS_DETAIL_KEY =
       "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
+  private static final String UNIT_BOUNDARY =
+      " AND (lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\' OR "
+          + UnitSpelling.matches("p.address_detail")
+          + " OR "
+          + UnitSpelling.matches("p.name")
+          + ")";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
   private static final long KEYWORD_SLICE_PREFIX_LIMIT = 256;
@@ -76,7 +104,39 @@ public class PropertyReadRepository {
       RegistrationStage registrationStage,
       boolean archived,
       ListSort sort,
-      ManualSearch manualSearch) {
+      ManualSearch manualSearch,
+      DealStatus dealStatus) {
+
+    public ListFilter(
+        String keyword,
+        Long categoryId,
+        DealType dealType,
+        Long priceMin,
+        Long priceMax,
+        AreaType areaType,
+        BigDecimal areaMin,
+        BigDecimal areaMax,
+        Long managingMembershipId,
+        RegistrationStage registrationStage,
+        boolean archived,
+        ListSort sort,
+        ManualSearch manualSearch) {
+      this(
+          keyword,
+          categoryId,
+          dealType,
+          priceMin,
+          priceMax,
+          areaType,
+          areaMin,
+          areaMax,
+          managingMembershipId,
+          registrationStage,
+          archived,
+          sort,
+          manualSearch,
+          null);
+    }
 
     public boolean unfiltered() {
       return keyword == null && attributesUnfiltered();
@@ -91,7 +151,8 @@ public class PropertyReadRepository {
           && areaMax == null
           && managingMembershipId == null
           && registrationStage == null
-          && manualSearch == null;
+          && manualSearch == null
+          && dealStatus == null;
     }
 
     public ListFilter withoutSort() {
@@ -108,7 +169,8 @@ public class PropertyReadRepository {
           registrationStage,
           archived,
           null,
-          manualSearch);
+          manualSearch,
+          dealStatus);
     }
   }
 
@@ -127,6 +189,7 @@ public class PropertyReadRepository {
       String name,
       String address,
       String addressDetail,
+      String buildingName,
       long categoryId,
       String categoryName,
       String registrationStage,
@@ -140,7 +203,14 @@ public class PropertyReadRepository {
       String memo,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      BigDecimal exclusiveAreaSqm,
+      BigDecimal commonAreaSqm,
+      BigDecimal supplyAreaSqm,
+      BigDecimal landAreaSqm,
+      BigDecimal grossFloorAreaSqm) {}
+
+  public record CoverPhotoRow(long propertyId, long photoId) {}
 
   public record OfferRow(
       long propertyId,
@@ -159,7 +229,8 @@ public class PropertyReadRepository {
       String customerName,
       String role,
       LocalDate startDate,
-      LocalDate endDate) {}
+      LocalDate endDate,
+      String phone) {}
 
   public record VisitRow(
       long scheduleItemId,
@@ -211,6 +282,9 @@ public class PropertyReadRepository {
     params.put("limit", limit);
     params.put("offset", offset);
     String order = orderBy(filter);
+    if (offset == 0 && filter.unfiltered()) {
+      return orderedWindow(where, order, params);
+    }
     String sql =
         "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
             + where
@@ -253,7 +327,7 @@ public class PropertyReadRepository {
       long total = countListBounded(officeId, filter, BoundedCount.MAX_LIMIT);
       if (total > BoundedCount.MAX_LIMIT) {
         return new PropertyPage(
-            findLeadingKeywordRows(officeId, filter.keyword(), limit, offset), total);
+            findLeadingKeywordRows(officeId, filter.keyword(), null, limit, offset), total);
       }
     }
     return keywordPage(officeId, filter, limit, offset, probeLimit, false, null);
@@ -275,16 +349,24 @@ public class PropertyReadRepository {
     String where = whereClause(officeId, filter, params) + seekPredicate(seek);
     seek.bind(params);
     params.put("limit", limit);
-    String order = seek.orderBy("p.id");
+    return orderedWindow(where, seek.orderBy("p.id"), params);
+  }
+
+  // 첫 쪽과 커서는 건너뛰는 행이 없다. 정렬 색인으로 읽은 매물을 기본키로 다시 찾지 않고
+  // 요청한 수만큼만 잘라 분류와 담당자 이름을 붙인다.
+  private List<ListRow> orderedWindow(String where, String order, Map<String, Object> params) {
     String sql =
-        "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
+        "SELECT "
+            + LIST_COLUMNS
+            + " FROM (SELECT "
+            + PROPERTY_COLUMNS
+            + " FROM property p"
             + where
             + " ORDER BY "
             + order
-            + " LIMIT :limit) SELECT "
-            + LIST_COLUMNS
-            + LIST_JOINS
-            + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
+            + " LIMIT :limit) p"
+            + LABEL_JOINS
+            + " ORDER BY "
             + order;
     return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
   }
@@ -314,7 +396,7 @@ public class PropertyReadRepository {
         && limit > 0
         && offset >= 0
         && offset <= KEYWORD_SLICE_PREFIX_LIMIT - limit) {
-      return findLeadingKeywordRows(officeId, filter.keyword(), limit, offset);
+      return findLeadingKeywordRows(officeId, filter.keyword(), null, limit, offset);
     }
     return keywordPage(
             officeId,
@@ -327,18 +409,27 @@ public class PropertyReadRepository {
         .rows();
   }
 
+  public List<ListRow> findUnitKeywordSlice(
+      long officeId, String keyword, String unitPattern, int limit) {
+    return findLeadingKeywordRows(officeId, keyword, unitPattern, limit, 0);
+  }
+
   private List<ListRow> findLeadingKeywordRows(
-      long officeId, String keyword, int limit, long offset) {
+      long officeId, String keyword, String unitPattern, int limit, long offset) {
     String unitKey = unitKey(keyword);
+    boolean withoutDetail = unitKey == null && unitPattern == null;
     String directMatch =
         propertyFieldKeywordMatches(
             "lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null);
+    if (unitPattern != null) {
+      directMatch = "(" + directMatch + UNIT_BOUNDARY + ")";
+    }
     String recentColumns =
-        unitKey == null
-            ? "p.id, p.updated_at, p.name, p.address"
-            : "p.id, p.updated_at, p.name, p.address, p.address_detail";
+        withoutDetail
+            ? "p.id, p.updated_at, p.name, p.address, p.building_name"
+            : "p.id, p.updated_at, p.name, p.address, p.building_name, p.address_detail";
     // 정렬 앞부분에 일치가 모자랄 때만 검사한다. 호실은 상세 주소 원본이 필요하다.
-    String projectedPage = unitKey == null ? projectedKeywordPage() : "";
+    String projectedPage = withoutDetail ? projectedKeywordPage() : "";
     // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
     // 직접 일치는 조건에 맞는 행부터 읽어, 희소 검색이 사무소 정렬 색인 전체를 읽지 않게 한다.
     var statement =
@@ -353,7 +444,11 @@ public class PropertyReadRepository {
                 ), recent_page AS MATERIALIZED (
                     SELECT ARRAY(
                         SELECT p.id FROM recent p
-                        WHERE %s OR EXISTS (
+                        WHERE %s OR %s OR (
+                          (NOT :checkNames OR EXISTS (
+                             SELECT 1 FROM customer cu WHERE cu.office_id = :officeId
+                               AND lower(cu.name) LIKE :keyword ESCAPE '\\'))
+                          AND EXISTS (
                             SELECT 1 FROM property_owner_occupant oo
                             WHERE oo.property_id = p.id AND oo.office_id = :officeId
                               AND (
@@ -366,6 +461,7 @@ public class PropertyReadRepository {
                                              AND cu.office_id = :officeId
                                              AND lower(cu.name) LIKE :keyword ESCAPE '\\')
                               )
+                          )
                         )
                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
                     ) AS ids
@@ -398,7 +494,8 @@ public class PropertyReadRepository {
                         .formatted(
                             recentColumns,
                             directMatch,
-                            propertiesLinkedToMatchingCustomers(),
+                            buildingMatches("p", unitPattern != null),
+                            propertiesByCustomerOrBuilding(unitPattern != null),
                             projectedPage,
                             directMatch)
                     + LIST_COLUMNS
@@ -407,12 +504,16 @@ public class PropertyReadRepository {
                     + " ORDER BY p.updated_at DESC, p.id DESC")
             .param("officeId", officeId)
             .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
-            .param("prefix", KEYWORD_SLICE_PREFIX_LIMIT)
+            .param("checkNames", NAME_TRIGRAM.matcher(keyword).find())
+            .param("prefix", Math.min(KEYWORD_SLICE_PREFIX_LIMIT, offset + 2L * limit))
             .param("limit", limit)
             .param("offset", offset)
             .param("matchRows", offset + limit);
     if (unitKey != null) {
       statement = statement.param("unitKeyword", unitKeyword(unitKey));
+    }
+    if (unitPattern != null) {
+      statement = statement.param("unitPattern", unitPattern);
     }
     return statement.query(this::mapListRow).list();
   }
@@ -468,8 +569,8 @@ public class PropertyReadRepository {
                     + KeywordPageProbe.sortColumns("p", filter.sort())
                     + " FROM property p"
                     + where
+                    + seekAnd
                     + " LIMIT :probe), page AS (SELECT p.id FROM hits p"
-                    + (seek == null ? "" : " WHERE TRUE" + seekAnd)
                     + " ORDER BY "
                     + order
                     + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
@@ -564,7 +665,7 @@ public class PropertyReadRepository {
                   .formatted(
                       propertyFieldKeywordMatches(
                           "lower(p.name)", "lower(coalesce(p.address, ''))", true),
-                      propertiesLinkedToMatchingCustomers()))
+                      propertiesByCustomerOrBuilding(false)))
           .params(params)
           .query(Long.class)
           .single();
@@ -614,12 +715,12 @@ public class PropertyReadRepository {
             ) END
             """
                 .formatted(
-                    propertiesLinkedToMatchingCustomers(),
+                    propertiesByCustomerOrBuilding(false),
                     directMatch,
                     directMatch,
                     propertyFieldKeywordMatches(
                         "lower(p.name)", "lower(coalesce(p.address, ''))", false),
-                    propertiesLinkedToMatchingCustomers()))
+                    propertiesByCustomerOrBuilding(false)))
         .params(params)
         .query(Long.class)
         .single();
@@ -629,16 +730,53 @@ public class PropertyReadRepository {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("countProbe", limit + 1);
-    Long count =
-        jdbcClient
-            .sql(
-                "SELECT count(*) FROM (SELECT 1 FROM property p"
-                    + where
-                    + " LIMIT :countProbe) bounded_hits")
-            .params(params)
-            .query(Long.class)
-            .single();
+    String sql =
+        "SELECT count(*) FROM (SELECT 1 FROM property p"
+            + where
+            + " LIMIT :countProbe) bounded_hits";
+    if (filter.keyword() != null
+        && !filter.archived()
+        && filter.attributesUnfiltered()
+        && !params.containsKey("unitKeyword")) {
+      sql = boundedKeywordCount(sql);
+    }
+    Long count = jdbcClient.sql(sql).params(params).query(Long.class).single();
     return count == null ? 0 : count;
+  }
+
+  // 활성 매물 수는 경로 선택에만 쓴다. 이름·주소에서 상한보다 한 건 더 확인해야
+  // 원본 조회를 생략한다. 첫 불일치부터는 건물명과 고객 관계까지 포함해 원래 조건으로 센다.
+  private static String boundedKeywordCount(String fallback) {
+    return """
+    WITH probe AS MATERIALIZED (
+        SELECT %s AS hit
+        FROM property_exact_search_row p
+        WHERE p.office_id = :officeId
+          AND (SELECT active_count FROM property_active_count
+               WHERE office_id = :officeId) >= :countProbe
+        LIMIT :countProbe
+    )
+    SELECT coalesce(
+        CASE WHEN NOT EXISTS (SELECT 1 FROM probe WHERE NOT hit)
+             THEN (SELECT count(*) FROM probe HAVING count(*) = :countProbe) END,
+        (%s))
+    """
+        .formatted(
+            propertyFieldKeywordMatches("p.name_folded", "p.address_folded", false), fallback);
+  }
+
+  public List<VersionedId> findTargets(long officeId, ListFilter filter, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    return jdbcClient
+        .sql(
+            "WITH hits AS MATERIALIZED (SELECT p.id, p.version FROM property p"
+                + where
+                + " LIMIT :limit) SELECT id, version FROM hits ORDER BY id")
+        .params(params)
+        .query((rs, rowNum) -> new VersionedId(rs.getLong(1), rs.getLong(2)))
+        .list();
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {
@@ -687,8 +825,11 @@ public class PropertyReadRepository {
           .append(" AND p.registration_stage = 'ACTIVE' AND NOT ")
           .append(PropertyOfferRepository.CLOSED_LISTING);
     }
+    if (filter.dealStatus() != null) {
+      where.append(dealStatusClause(filter, params));
+    }
     if ((filter.manualSearch() != null && !filter.manualSearch().visit())
-        || filter.dealType() != null) {
+        || (filter.dealType() != null && filter.dealStatus() == null)) {
       where
           .append(" AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id")
           .append(offerConditions(filter, params))
@@ -700,8 +841,9 @@ public class PropertyReadRepository {
   private static String keywordMatches(String nameKey, String addressKey, boolean unit) {
     return "("
         + propertyFieldKeywordMatches(nameKey, addressKey, unit)
+        + " OR lower(p.building_name) LIKE :keyword ESCAPE '\\'"
         + " OR p.id = ANY(ARRAY("
-        + propertiesLinkedToMatchingCustomers()
+        + propertiesByCustomer()
         + ")))";
   }
 
@@ -758,7 +900,24 @@ public class PropertyReadRepository {
     return "%" + escapeLike(unitKey) + "%";
   }
 
-  private static String propertiesLinkedToMatchingCustomers() {
+  private static String buildingMatches(String property, boolean unit) {
+    String building = property + ".building_name";
+    String named = "lower(" + building + ") LIKE :keyword ESCAPE '\\'";
+    return unit ? "(" + named + " AND " + UnitSpelling.matches(building) + ")" : named;
+  }
+
+  private static String propertiesByCustomerOrBuilding(boolean unit) {
+    return propertiesByCustomer()
+        + """
+           UNION ALL
+           SELECT named.id FROM property named
+           WHERE named.office_id = :officeId AND named.building_name IS NOT NULL
+             AND %s
+        """
+            .formatted(buildingMatches("named", unit));
+  }
+
+  private static String propertiesByCustomer() {
     return """
        WITH matching_names AS MATERIALIZED (
          SELECT cu.id FROM customer cu
@@ -801,31 +960,79 @@ public class PropertyReadRepository {
     }
   }
 
-  private static String offerConditions(ListFilter filter, Map<String, Object> params) {
-    var offer = new StringBuilder(" AND o.status IN ").append(ACTIVE_OFFER_STATUSES);
-    if (filter.manualSearch() != null) {
-      offer.append(
-          """
-           AND NOT EXISTS (SELECT 1 FROM contract signed
-             WHERE signed.office_id = :officeId AND signed.property_id = o.property_id
-               AND signed.deal_type = o.deal_type AND signed.contract_status = 'SIGNED'
-               AND signed.duplicate_excluded_at IS NULL)
-          """);
+  private static String dealStatusClause(ListFilter filter, Map<String, Object> params) {
+    String offer = " EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id";
+    String priced = dealConditions("o", filter, params);
+    if (filter.dealStatus().open()) {
+      return " AND"
+          + offer
+          + " AND o.status = '"
+          + filter.dealStatus()
+          + "'"
+          + NOT_SIGNED_OFFER
+          + priced
+          + ")";
     }
+    String type = filter.dealType() == null ? "" : " AND o.deal_type = :dealType";
+    String signed =
+        " EXISTS (SELECT 1 FROM contract signed WHERE signed.office_id = :officeId"
+            + " AND signed.property_id = p.id AND signed.contract_status = 'SIGNED'"
+            + " AND signed.duplicate_excluded_at IS NULL";
+    String signedType = filter.dealType() == null ? "" : " AND signed.deal_type = :dealType";
+    String closed = " AND NOT" + offer + " AND " + OPEN_OFFER + type + ")";
+    if (filter.dealStatus() == DealStatus.WITHDRAWN) {
+      return closed
+          + " AND NOT"
+          + signed
+          + signedType
+          + ")"
+          + " AND NOT"
+          + offer
+          + " AND o.status = 'COMPLETED'"
+          + type
+          + ") AND"
+          + offer
+          + " AND o.status = 'WITHDRAWN'"
+          + priced
+          + ")";
+    }
+    return closed
+        + " AND ("
+        + signed
+        + dealConditions("signed", filter, params)
+        + ") OR"
+        + offer
+        + " AND o.status = 'COMPLETED'"
+        + priced
+        + ") AND NOT"
+        + signed
+        + signedType
+        + "))";
+  }
+
+  private static String offerConditions(ListFilter filter, Map<String, Object> params) {
+    return " AND o.status IN "
+        + ACTIVE_OFFER_STATUSES
+        + (filter.manualSearch() == null ? "" : NOT_SIGNED_OFFER)
+        + dealConditions("o", filter, params);
+  }
+
+  private static String dealConditions(String deal, ListFilter filter, Map<String, Object> params) {
+    var conditions = new StringBuilder();
     if (filter.dealType() != null) {
       params.put("dealType", filter.dealType().name());
-      offer.append(" AND o.deal_type = :dealType");
-      String priceColumn = priceColumn(filter.dealType());
+      conditions.append(" AND ").append(deal).append(".deal_type = :dealType");
+      String price = deal + "." + priceColumn(filter.dealType());
       if (filter.priceMin() != null) {
         params.put("priceMin", filter.priceMin());
-        offer.append(" AND o.").append(priceColumn).append(" >= :priceMin");
+        conditions.append(" AND ").append(price).append(" >= :priceMin");
       }
       if (filter.priceMax() != null) {
         params.put("priceMax", filter.priceMax());
-        offer.append(" AND o.").append(priceColumn).append(" <= :priceMax");
+        conditions.append(" AND ").append(price).append(" <= :priceMax");
       }
     }
-    return offer.toString();
+    return conditions.toString();
   }
 
   private static String areaColumn(AreaType areaType) {
@@ -857,6 +1064,7 @@ public class PropertyReadRepository {
         rs.getString("name"),
         rs.getString("address"),
         rs.getString("address_detail"),
+        rs.getString("building_name"),
         rs.getLong("category_id"),
         rs.getString("category_name"),
         rs.getString("registration_stage"),
@@ -870,7 +1078,28 @@ public class PropertyReadRepository {
         rs.getString("memo"),
         rs.getObject("created_at", java.time.OffsetDateTime.class).toInstant(),
         rs.getObject("updated_at", java.time.OffsetDateTime.class).toInstant(),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getBigDecimal("exclusive_area_sqm"),
+        rs.getBigDecimal("common_area_sqm"),
+        rs.getBigDecimal("supply_area_sqm"),
+        rs.getBigDecimal("land_area_sqm"),
+        rs.getBigDecimal("gross_floor_area_sqm"));
+  }
+
+  public Map<Long, CoverPhotoRow> findCoverPhotos(Collection<Long> propertyIds) {
+    if (propertyIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, CoverPhotoRow> covers = new HashMap<>();
+    jdbcClient
+        .sql(
+            "SELECT DISTINCT ON (property_id) property_id, id FROM property_photo"
+                + " WHERE property_id IN (:ids) ORDER BY property_id, sort_order, id")
+        .param("ids", propertyIds)
+        .query((rs, i) -> new CoverPhotoRow(rs.getLong("property_id"), rs.getLong("id")))
+        .list()
+        .forEach(row -> covers.put(row.propertyId(), row));
+    return covers;
   }
 
   public Map<Long, List<OfferRow>> findActiveOffers(Collection<Long> propertyIds) {
@@ -920,29 +1149,38 @@ public class PropertyReadRepository {
     return grouped;
   }
 
-  public Map<Long, List<String>> findCurrentPartyNames(
-      Collection<Long> propertyIds, String role, LocalDate today) {
-    Map<Long, List<String>> grouped = new HashMap<>();
+  public record PartyNames(List<String> owners, List<String> occupants) {
+    public static final PartyNames NONE = new PartyNames(List.of(), List.of());
+  }
+
+  public Map<Long, PartyNames> findCurrentPartyNames(
+      long officeId, Collection<Long> propertyIds, LocalDate today) {
+    Map<Long, PartyNames> grouped = new HashMap<>();
     if (propertyIds.isEmpty()) {
       return grouped;
     }
     jdbcClient
         .sql(
-            "SELECT oo.property_id, cu.name FROM property_owner_occupant oo"
-                + " JOIN customer cu ON cu.id = oo.customer_id"
-                + " WHERE oo.property_id IN (:ids) AND oo.role = :role AND oo.start_date <= :today"
+            "SELECT oo.property_id, oo.role, COALESCE(visible.name, (SELECT cu.name FROM customer cu"
+                + " WHERE cu.id = oo.customer_id AND cu.office_id = oo.office_id))"
+                + " FROM property_owner_occupant oo"
+                + " LEFT JOIN customer visible ON visible.office_id = :officeId"
+                + " AND visible.id = oo.customer_id AND visible.deleted_at IS NULL"
+                + " WHERE oo.office_id = :officeId AND oo.property_id IN (:ids)"
+                + " AND oo.role IN ('OWNER', 'OCCUPANT') AND oo.start_date <= :today"
                 + " AND (oo.end_date IS NULL OR oo.end_date >= :today)"
                 + " ORDER BY oo.start_date DESC, oo.id")
         .param("ids", propertyIds)
-        .param("role", role)
+        .param("officeId", officeId)
         .param("today", today)
-        .query((rs, rowNum) -> Map.entry(rs.getLong(1), rs.getString(2)))
-        .list()
-        .forEach(
-            entry ->
-                grouped
-                    .computeIfAbsent(entry.getKey(), key -> new ArrayList<>())
-                    .add(entry.getValue()));
+        .query(
+            rs -> {
+              PartyNames names =
+                  grouped.computeIfAbsent(
+                      rs.getLong(1), key -> new PartyNames(new ArrayList<>(), new ArrayList<>()));
+              ("OWNER".equals(rs.getString(2)) ? names.owners() : names.occupants())
+                  .add(rs.getString(3));
+            });
     return grouped;
   }
 
@@ -967,7 +1205,7 @@ public class PropertyReadRepository {
     return jdbcClient
         .sql(
             "SELECT oo.property_id, oo.id, oo.customer_id, cu.name, oo.role, oo.start_date,"
-                + " oo.end_date FROM property_owner_occupant oo"
+                + " oo.end_date, cu.phone FROM property_owner_occupant oo"
                 + " JOIN customer cu ON cu.id = oo.customer_id WHERE oo.property_id = :propertyId"
                 + " ORDER BY oo.start_date DESC, oo.id DESC")
         .param("propertyId", propertyId)
@@ -980,7 +1218,8 @@ public class PropertyReadRepository {
                     rs.getString(4),
                     rs.getString(5),
                     rs.getObject(6, LocalDate.class),
-                    rs.getObject(7, LocalDate.class)))
+                    rs.getObject(7, LocalDate.class),
+                    rs.getString(8)))
         .list();
   }
 

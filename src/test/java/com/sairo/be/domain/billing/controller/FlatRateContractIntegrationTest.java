@@ -221,10 +221,14 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 .andExpect(jsonPath("$.statementHash").value(offer.get("statementHash").asString()))
                 .andReturn());
     String contractId = first.get("contractId").asString();
-    mockMvc
-        .perform(jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.contractId").value(contractId));
+    assertThat(
+            json(
+                mockMvc
+                    .perform(
+                        jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
+                    .andExpect(status().isOk())
+                    .andReturn()))
+        .isEqualTo(first);
     post(CONTRACT, body, session)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.contractId").value(contractId));
@@ -693,6 +697,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     billingJob.runReconciliation();
     assertThat(
             count(

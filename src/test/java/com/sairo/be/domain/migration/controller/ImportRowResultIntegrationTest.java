@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportLoadedData;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -265,6 +267,54 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 실패행만_재업로드할_때_수식과_원본번호를_보존하고_민감한_열은_가린다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String columns = CUSTOMER_HEADER + ",=분류,계좌번호";
+    byte[] source = csvWith(columns, "0006,합성성공,,,,,", "0007,합성실패,,오류,\"=SUM(1,2)\",0,가림대상");
+    long batch = uploadBatch(cookie, "source.csv", source, "CUSTOMER");
+    confirmMapping(cookie, batch, CUSTOMER_MAPPING);
+    executeBatch(cookie, batch);
+
+    String url = "/api/import-batches/" + batch + "/failed-rows.csv?retry=true";
+    byte[] csv =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+    String text = new String(csv, StandardCharsets.UTF_8);
+    assertThat(text).contains(",'=분류,", "\"'=SUM(1,2)\"").doesNotContain("0006", "합성성공", "가림대상");
+    var sheet = SpreadsheetParser.parse(csv, "retry.csv", "Sheet1").find("Sheet1").orElseThrow();
+    assertThat(sheet.headers()).containsExactly(columns.split(","));
+    assertThat(sheet.rows()).hasSize(1);
+    assertThat(sheet.rows().getFirst().cells())
+        .containsExactly(
+            "0007", "합성실패", null, "오류", "=SUM(1,2)", "0", ImportLoadedData.HIDDEN_VALUE);
+
+    byte[] fixed = text.replace(",오류,", ",,").getBytes(StandardCharsets.UTF_8);
+    long second = uploadBatch(cookie, "fixed.csv", fixed, "CUSTOMER");
+    confirmMapping(cookie, second, CUSTOMER_MAPPING);
+    executeBatch(cookie, second);
+    assertThat(detail(cookie, second).get("counts").get("succeeded").asInt()).isOne();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT c.memo FROM customer c
+                JOIN import_record_link l ON l.office_id = c.office_id AND l.target_entity_id = c.id
+                JOIN import_batch b ON b.office_id = l.office_id
+                  AND b.source_system = l.source_system
+                WHERE b.id = ? AND l.batch_id = ? AND l.source_id = '0007'
+                  AND l.target_entity_type = 'CUSTOMER'
+                """,
+                String.class,
+                batch,
+                second))
+        .contains("=SUM(1,2)")
+        .doesNotContain("가림대상", ImportLoadedData.HIDDEN_VALUE);
+  }
+
+  @Test
   void 권한과_다른_사무소_경계를_지킨다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
@@ -273,7 +323,7 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
     String url = "/api/import-batches/" + batchId + "/rows";
 
     assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
   }
 
@@ -323,9 +373,8 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
     for (var other : java.util.List.of(ownerB, ownerC)) {
       assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
     }
-    for (var nonOwner : java.util.List.of(agent, deputy)) {
-      assertError(mockMvc.perform(authedGet(url, cookieOf(nonOwner))), ErrorCode.FORBIDDEN);
-    }
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(deputy))), ErrorCode.FORBIDDEN);
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
   }
 }

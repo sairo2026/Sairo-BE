@@ -89,6 +89,7 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
         approver.id(),
         queueId);
     Cookie requesterCookie = sessionOf(requester);
+    stepUp(requesterCookie);
     read(BASE + "/" + queueId, requesterCookie)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.holdApprovalStatus").value("LEGACY_UNVERIFIED"));
@@ -356,6 +357,7 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
     var approver = operator("승인담당", OperatorRole.PRIVACY);
     var outsider = operator("운영담당", OperatorRole.OPS);
     Cookie cookie = sessionOf(privacy);
+    stepUp(cookie);
     long excludedId = withdrawnMemberQueue(staff(OfficeMembershipRole.OWNER), null);
     long cancelledId = withdrawnMemberQueue(staff(OfficeMembershipRole.OWNER), null);
 

@@ -65,6 +65,7 @@ public class CancellationService {
   @Transactional
   public SubscriptionCancelResponse cancel(StaffPrincipal principal, HttpSession session) {
     stepUpState.require(session);
+    cancellationRepository.lockRequester(principal.membershipId());
     Subscription subscription = context.requireSubscription(principal.officeId());
     advisoryLock.lockForTransaction("billing:subscription:" + subscription.getId());
     Instant now = clock.instant();
@@ -110,7 +111,7 @@ public class CancellationService {
     }
     active.get().revoke(now);
     cancellationRepository.save(active.get());
-    noticeDispatcher.cancellationRevoked(principal.officeId());
+    noticeDispatcher.cancellationRevoked(principal.officeId(), subscription.getId());
     subscription.markEventRecorded(now);
     return new SubscriptionCancelWithdrawResponse(true, toDisplayOffset(now));
   }

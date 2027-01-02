@@ -90,7 +90,20 @@ public final class OpsConsoleResponses {
       String plan,
       OffsetDateTime trialEndsAt,
       OffsetDateTime currentPeriodEnd,
-      OffsetDateTime pastDueSince) {}
+      OffsetDateTime pastDueSince,
+      @Schema(
+              description =
+                  "미납이거나 반환 기간인 구독을 대표가 지금 다시 결제할 수 없는 까닭. 값은 구독 현황의 retryBlockedReason과 같고,"
+                      + " 까닭을 계산하지 못하면 UNKNOWN이다",
+              allowableValues = {
+                "NEW_CONSENT_REQUIRED",
+                "BILLING_DAY_CHANGED",
+                "CONSENT_NOT_RENEWABLE",
+                "SEAT_LIMIT_EXCEEDED",
+                "UNKNOWN"
+              },
+              nullable = true)
+          String retryBlockedReason) {}
 
   public record ReturnGrantSummary(
       Long grantId, OffsetDateTime grantedAt, OffsetDateTime expiresAt, OffsetDateTime revokedAt) {}

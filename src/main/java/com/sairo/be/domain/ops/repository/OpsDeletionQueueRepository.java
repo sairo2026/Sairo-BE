@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.repository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -116,6 +117,14 @@ public class OpsDeletionQueueRepository {
         .optional();
   }
 
+  public void limitLockWait(Duration limit) {
+    jdbcClient
+        .sql("SELECT set_config('lock_timeout', :limit, true)")
+        .param("limit", limit.toMillis() + "ms")
+        .query(String.class)
+        .single();
+  }
+
   public void updateCounts(long queueId, long targetCount, long excludedCount) {
     jdbcClient
         .sql(
@@ -185,6 +194,17 @@ public class OpsDeletionQueueRepository {
         .param("file", results.file())
         .param("export", results.temporaryExport())
         .param("retry", retryCount)
+        .param("id", queueId)
+        .update();
+  }
+
+  public void filesDeleted(long queueId, String fileResult, String temporaryExportResult) {
+    jdbcClient
+        .sql(
+            "UPDATE deletion_queue SET file_result = :file, temporary_export_result = :export"
+                + " WHERE id = :id")
+        .param("file", fileResult)
+        .param("export", temporaryExportResult)
         .param("id", queueId)
         .update();
   }

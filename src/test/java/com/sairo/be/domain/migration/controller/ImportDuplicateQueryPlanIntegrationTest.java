@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.sairo.be.domain.customer.repository.CustomerImportRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -151,6 +152,38 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
+  void 관계_후보의_전화번호는_중복_판정과_같은_값이다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long manager = owner.membership().getId();
+    for (String phone : List.of("010-1234-5678６", "+82 10.1234", "٠١٠-12", "①②3", "내선 7")) {
+      insertCustomer(officeId, manager, "번호확인", phone, null);
+    }
+    List<CustomerImportRepository.ContactKey> keys =
+        jdbcTemplate.query(
+            "SELECT DISTINCT regexp_replace(phone, '\\D', '', 'g') FROM customer"
+                + " WHERE office_id = ? AND name = '번호확인'",
+            (rs, index) -> new CustomerImportRepository.ContactKey("번호확인", rs.getString(1)),
+            officeId);
+
+    for (boolean scanOffice : new boolean[] {false, true}) {
+      assertThat(
+              customerImportRepository.findMatchCandidates(
+                  officeId, List.of("번호확인"), 10, scanOffice))
+          .extracting(
+              CustomerImportRepository.MatchRow::customerId,
+              CustomerImportRepository.MatchRow::phoneDigits)
+          .hasSize(5)
+          .containsExactlyInAnyOrderElementsOf(
+              customerImportRepository
+                  .findExistingMatches(officeId, List.of("번호확인"), keys, scanOffice)
+                  .stream()
+                  .map(row -> tuple(row.customerId(), row.phoneDigits()))
+                  .toList());
+    }
+  }
+
+  @Test
   void 이름_후보_조회는_이름별_정렬_방식으로_바꿔도_전체_정렬_방식과_같은_고객을_돌려준다() {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
@@ -170,6 +203,13 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
             + " data_purpose, retention_until) SELECT ?, '고객' || (g % 37), ?, '직접 입력', '상담',"
             + " now() + interval '1 year' FROM generate_series(1, 50) g",
         other.office().getId(), other.membership().getId());
+    List<String> similarNames =
+        List.of("가나", "가-나", "가.나", "(가)나", "ㄱㅏ나", "Éa", "éa", "ea", "ａ나", "a나", "①나", "1나");
+    for (int round = 0; round < 6; round++) {
+      for (String name : similarNames) {
+        insertCustomer(officeId, manager, name, "010-7000-000" + round, null);
+      }
+    }
     List<Long> ids =
         jdbcTemplate.queryForList(
             "SELECT id FROM customer WHERE office_id = ? ORDER BY id", Long.class, officeId);
@@ -192,6 +232,7 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
       names.add("kimlee" + i);
     }
     names.add("없는이름");
+    names.addAll(similarNames);
 
     for (int limit : new int[] {1, 2, 4, 50}) {
       List<CustomerImportRepository.MatchRow> expected =

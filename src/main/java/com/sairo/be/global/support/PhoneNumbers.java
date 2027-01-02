@@ -1,5 +1,6 @@
 package com.sairo.be.global.support;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -13,6 +14,18 @@ public final class PhoneNumbers {
   private static final Pattern LANDLINE_WITHOUT_ZERO =
       Pattern.compile("^(?:2\\d{7,8}|[3-6][1-5]\\d{7,8})$");
 
+  private static final Pattern RESTORABLE_MOBILE =
+      Pattern.compile("^\\(?(10)\\)?[- ]?(\\d{4})[- ]?(\\d{4})$");
+  private static final Pattern MARKED_EXTENSION =
+      Pattern.compile(
+          "^((?:\\(?0\\d{1,3}\\)?[- ]?\\d{3,4}|1[5-9]\\d{2})[- ]?\\d{4})[\\s,(/-]*"
+              + "(?:내선(?:번호)?|구내|교환|extension|ext|x|#)[\\s.:#-]*(\\d{1,5})\\s*\\)?$",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PLAIN_EXTENSION =
+      Pattern.compile(
+          "^((?:0\\d{1,3}-\\d{3,4}|1[5-9]\\d{2})-\\d{4})\\s*"
+              + "(?:\\(\\s*(\\d{1,5})\\s*\\)|-\\s*(\\d{1,5}))$");
+
   private static final Pattern CONTACT_CHARACTERS = Pattern.compile("^\\+?[0-9()\\- ]+$");
   private static final int CONTACT_MAX_LENGTH = 30;
   private static final int CONTACT_MIN_DIGITS = 7;
@@ -24,7 +37,11 @@ public final class PhoneNumbers {
     if (raw == null) {
       return Optional.empty();
     }
-    Matcher matcher = MOBILE.matcher(raw.strip());
+    String value = raw.strip();
+    if (!value.startsWith("01")) {
+      return Optional.empty();
+    }
+    Matcher matcher = MOBILE.matcher(value);
     if (!matcher.matches()) {
       return Optional.empty();
     }
@@ -36,8 +53,42 @@ public final class PhoneNumbers {
       return false;
     }
     String value = raw.strip();
-    return MOBILE_WITHOUT_ZERO_CHARACTERS.matcher(value).matches()
+    return firstDigit(value) == '1'
+        && MOBILE_WITHOUT_ZERO_CHARACTERS.matcher(value).matches()
         && MOBILE_WITHOUT_ZERO_DIGITS.matcher(value.replaceAll("\\D", "")).matches();
+  }
+
+  public static Optional<String> restoreMobileLeadingZero(String raw) {
+    if (raw == null) {
+      return Optional.empty();
+    }
+    Matcher matcher = RESTORABLE_MOBILE.matcher(raw.strip());
+    return matcher.matches()
+        ? Optional.of("0" + matcher.group(1) + "-" + matcher.group(2) + "-" + matcher.group(3))
+        : Optional.empty();
+  }
+
+  public static Optional<String> numberBeforeExtension(String raw) {
+    if (raw == null || raw.length() > CONTACT_MAX_LENGTH) {
+      return Optional.empty();
+    }
+    for (Pattern pattern : List.of(MARKED_EXTENSION, PLAIN_EXTENSION)) {
+      Matcher matcher = pattern.matcher(raw.strip());
+      if (matcher.matches()) {
+        return Optional.of(matcher.group(1));
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static char firstDigit(String value) {
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c >= '0' && c <= '9') {
+        return c;
+      }
+    }
+    return 0;
   }
 
   public static boolean suspectsLandlineLeadingZero(String raw) {

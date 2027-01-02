@@ -1,11 +1,13 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -30,20 +32,37 @@ public class ImportGuard {
     permissions.require(principal, batchId);
   }
 
+  public void requireOwner(StaffPrincipal principal) {
+    permissions.requireOwner(principal);
+  }
+
+  public void requireTypeAllowed(StaffPrincipal principal, ImportTargetType type) {
+    if (type == ImportTargetType.CONTRACT) {
+      permissions.requireAgentOrOwner(principal);
+    }
+  }
+
   public ImportBatch find(Long officeId, Long batchId) {
     return batchRepository
         .findByIdAndOfficeId(batchId, officeId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public Optional<ImportBatch> lockIfPresent(Long officeId, Long batchId) {
+    return batchRepository.findForUpdate(batchId, officeId);
+  }
+
   public ImportBatch lock(Long officeId, Long batchId) {
-    return batchRepository
-        .findForUpdate(batchId, officeId)
+    return lockIfPresent(officeId, batchId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public boolean managedBySupport(Long batchId) {
+    return supportLinkRepository.findActive(batchId).isPresent();
+  }
+
   public void requireNotManagedBySupport(Long batchId) {
-    if (supportLinkRepository.findActive(batchId).isPresent()) {
+    if (managedBySupport(batchId)) {
       throw new BusinessException(ErrorCode.IMPORT_MANAGED_BY_SUPPORT);
     }
   }
@@ -68,7 +87,7 @@ public class ImportGuard {
   }
 
   public void requireVersionIfPresent(ImportBatch batch, Long expectedVersion) {
-    if (expectedVersion != null) {
+    if (expectedVersion != null && !batch.onlyCorrectedSince(expectedVersion)) {
       requireVersion(batch, expectedVersion);
     }
   }

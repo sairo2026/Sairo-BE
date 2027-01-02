@@ -34,7 +34,9 @@ class ProductionPortConfig {
   @Bean
   @ConditionalOnProperty(name = "sairo.delivery.sms.provider", havingValue = "aws")
   PinpointSmsVoiceV2Client smsClient() {
-    return PinpointSmsVoiceV2Client.create();
+    return PinpointSmsVoiceV2Client.builder()
+        .overrideConfiguration(override -> override.apiCallTimeout(Duration.ofSeconds(10)))
+        .build();
   }
 
   @Bean

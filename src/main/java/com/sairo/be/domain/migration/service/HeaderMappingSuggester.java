@@ -17,5 +17,9 @@ public interface HeaderMappingSuggester {
     }
   }
 
-  List<Suggestion> suggest(ImportTargetType targetType, List<String> headers);
+  default List<Suggestion> suggest(ImportTargetType targetType, List<String> headers) {
+    return suggest(ImportTargetFields.forType(targetType), headers);
+  }
+
+  List<Suggestion> suggest(List<ImportTargetField> fields, List<String> headers);
 }

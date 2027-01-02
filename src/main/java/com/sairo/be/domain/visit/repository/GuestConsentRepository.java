@@ -77,6 +77,23 @@ public class GuestConsentRepository {
         .optional();
   }
 
+  public Optional<Event> latestWithdrawal(
+      Long officeId, List<String> subjectHmacs, String purposeCode) {
+    return jdbcClient
+        .sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM unnest(CAST(:subjects AS bpchar[])) AS person(subject) CROSS JOIN LATERAL"
+                + " (SELECT e.* FROM guest_privacy_consent_event e WHERE e.office_id = :officeId"
+                + " AND e.subject_hmac = person.subject AND e.purpose_code = :purpose ORDER BY e.id"
+                + " DESC LIMIT 1) latest WHERE event_type = 'WITHDRAWAL' ORDER BY id DESC LIMIT 1")
+        .param("officeId", officeId)
+        .param("subjects", subjectHmacs.toArray(String[]::new))
+        .param("purpose", purposeCode)
+        .query(GuestConsentRepository::map)
+        .optional();
+  }
+
   public List<Event> history(Long officeId, String subjectHmac, String purposeCode) {
     return jdbcClient
         .sql(

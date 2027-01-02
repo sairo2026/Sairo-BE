@@ -38,6 +38,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OfficeInfoService {
 
+  private static final String REPRESENTATIVE_PHONE = "representativePhone";
+  private static final String BUSINESS_PHONE = "businessContactPhone";
+  private static final Set<String> CONTACT_KEYS = Set.of(REPRESENTATIVE_PHONE, BUSINESS_PHONE);
+
   private final OfficeRepository officeRepository;
   private final OfficeChangeRequestRepository changeRequestRepository;
   private final ChangeValuesCodec codec;
@@ -65,19 +69,34 @@ public class OfficeInfoService {
   }
 
   @Transactional
-  public OfficeDetailResponse updatePhone(
+  public OfficeDetailResponse updateContact(
       StaffPrincipal principal, long expectedVersion, Map<String, Object> body) {
-    if (!body.keySet().equals(Set.of("representativePhone"))
-        || !(body.get("representativePhone") instanceof String rawPhone)) {
+    boolean changesRepresentative = body.containsKey(REPRESENTATIVE_PHONE);
+    boolean changesBusiness = body.containsKey(BUSINESS_PHONE);
+    if (body.isEmpty() || !CONTACT_KEYS.containsAll(body.keySet())) {
       throw OfficeInputRules.invalid(
-          "representativePhone", FieldErrorCode.NOT_ALLOWED, "representativePhone만 보낼 수 있습니다.");
+          REPRESENTATIVE_PHONE,
+          FieldErrorCode.NOT_ALLOWED,
+          "representativePhone, businessContactPhone만 보낼 수 있습니다.");
     }
-    String phone = OfficeInputRules.phone("representativePhone", rawPhone);
+    String representativePhone =
+        changesRepresentative
+            ? contact(REPRESENTATIVE_PHONE, body.get(REPRESENTATIVE_PHONE))
+            : null;
+    String businessPhone =
+        changesBusiness && body.get(BUSINESS_PHONE) != null
+            ? contact(BUSINESS_PHONE, body.get(BUSINESS_PHONE))
+            : null;
     Office office = requireCustomerOffice(principal.officeId());
     if (office.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(office.getVersion());
     }
-    office.changeRepresentativePhone(phone);
+    if (changesRepresentative) {
+      office.changeRepresentativePhone(representativePhone);
+    }
+    if (changesBusiness) {
+      office.changeBusinessContactPhone(businessPhone);
+    }
     try {
       officeRepository.saveAndFlush(office);
     } catch (OptimisticLockingFailureException e) {
@@ -120,6 +139,13 @@ public class OfficeInfoService {
             statuses,
             pageQuery.toPageable(Sort.by(Sort.Direction.DESC, "createdAt", "id"))),
         item -> OfficeMapper.toChangeItem(item, codec.read(item.getRequestedValues())));
+  }
+
+  private static String contact(String field, Object raw) {
+    if (!(raw instanceof String phone)) {
+      throw OfficeInputRules.invalid(field, FieldErrorCode.INVALID_FORMAT, "연락처 형식이 올바르지 않습니다.");
+    }
+    return OfficeInputRules.phone(field, phone);
   }
 
   private Office requireOffice(Long officeId) {

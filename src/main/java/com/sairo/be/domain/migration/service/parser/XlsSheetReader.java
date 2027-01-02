@@ -16,22 +16,22 @@ final class XlsSheetReader {
 
   private XlsSheetReader() {}
 
-  static void read(byte[] content, SheetCollector collector) throws IOException {
+  static void read(byte[] content, SheetRows rows) throws IOException {
     try (POIFSFileSystem fileSystem = new POIFSFileSystem(new ByteArrayInputStream(content));
         HSSFWorkbook workbook = new HSSFWorkbook(fileSystem)) {
       for (int index = 0; index < workbook.getNumberOfSheets(); index++) {
         Sheet sheet = workbook.getSheetAt(index);
         boolean use1904 = workbook.getInternalWorkbook().isUsing1904DateWindowing();
-        SheetAccumulator accumulator = collector.start(sheet.getSheetName());
+        rows.start(sheet.getSheetName());
         for (Row row : sheet) {
           List<String> cells = new ArrayList<>();
           int last = Math.max(row.getLastCellNum(), 0);
           for (int column = 0; column < last; column++) {
             cells.add(value(row.getCell(column), use1904));
           }
-          accumulator.addRow(row.getRowNum() + 1, cells);
+          rows.row(row.getRowNum() + 1, cells);
         }
-        collector.finish(accumulator);
+        rows.end();
       }
     }
   }

@@ -56,12 +56,25 @@ public class SeatPlanQuery {
     return jdbc.sql(
             """
             SELECT usage.occupied, term.plan_code, term.member_limit, term.monthly_amount_won,
-                   term.activated_at, term.expires_at,
+                   term.activated_at, term.expires_at, term.precedence,
                    CASE WHEN term.office_id IS NULL THEN 'LEGACY'
                         WHEN term.expires_at <= statement_timestamp() THEN 'EXPIRED' ELSE 'ACTIVE' END AS state
             FROM (SELECT billing_count_office_seats(:office) AS occupied) usage
             LEFT JOIN LATERAL (
-                SELECT * FROM billing_office_seat_term WHERE office_id = :office ORDER BY revision DESC LIMIT 1
+                (SELECT office_id, plan_code, member_limit, monthly_amount_won, activated_at,
+                        expires_at, 0 AS precedence
+                   FROM billing_office_seat_term
+                  WHERE office_id = :office ORDER BY revision DESC LIMIT 1)
+                UNION ALL
+                (SELECT c.office_id, c.plan_code, c.member_limit, c.monthly_amount_won,
+                        c.confirmed_at, CASE WHEN s.status = 'ENDED' THEN s.ended_at END, 1
+                   FROM billing_flat_rate_contract c
+                   JOIN subscription s ON s.office_id = c.office_id
+                  WHERE c.office_id = :office
+                    AND c.kind IN ('GENERAL_FIRST_PAID', 'LAUNCH_PAID_PROMOTION')
+                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                  ORDER BY c.member_limit, c.id LIMIT 1)
+                ORDER BY precedence LIMIT 1
             ) term ON true
             """)
         .param("office", officeId)
@@ -70,10 +83,8 @@ public class SeatPlanQuery {
               long occupied = row.getLong("occupied");
               Integer limit = row.getObject("member_limit", Integer.class);
               String state = row.getString("state");
-              Long remaining =
-                  limit == null
-                      ? null
-                      : "EXPIRED".equals(state) ? 0L : Math.max(0L, limit - occupied);
+              boolean closed = "EXPIRED".equals(state) && row.getInt("precedence") == 0;
+              Long remaining = limit == null ? null : closed ? 0L : Math.max(0L, limit - occupied);
               return new Capacity(
                   state,
                   row.getString("plan_code"),

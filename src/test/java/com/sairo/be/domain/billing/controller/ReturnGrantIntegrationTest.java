@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -172,7 +173,9 @@ class ReturnGrantIntegrationTest extends GrantTestBase {
         .perform(getRequest(exportUrl(session, exportId)).apply(session.cookie()))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("COMPLETED"))
-        .andExpect(jsonPath("$.downloadUrl").isString())
+        .andExpect(
+            jsonPath("$.downloadUrl")
+                .value(containsString("response-cache-control=private,%20no-store")))
         .andExpect(jsonPath("$.expiresAt").exists())
         .andExpect(jsonPath("$.fileExpiresAt").exists())
         .andExpect(jsonPath("$.failureReason").value(nullValue()));

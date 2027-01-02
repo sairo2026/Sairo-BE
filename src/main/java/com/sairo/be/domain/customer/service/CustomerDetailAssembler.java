@@ -4,9 +4,12 @@ import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
 import com.sairo.be.domain.customer.dto.response.DemandConditionResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,19 +25,26 @@ public class CustomerDetailAssembler {
 
   private final CustomerReadRepository readRepository;
   private final Clock clock;
+  private final DemandEndPolicy endPolicy;
 
-  public CustomerDetailAssembler(CustomerReadRepository readRepository, Clock clock) {
+  public CustomerDetailAssembler(
+      CustomerReadRepository readRepository, Clock clock, DemandEndPolicy endPolicy) {
     this.readRepository = readRepository;
     this.clock = clock;
+    this.endPolicy = endPolicy;
   }
 
-  public CustomerDetailResponse assemble(Customer customer) {
+  public CustomerDetailResponse assemble(StaffPrincipal principal, Customer customer) {
     long id = customer.getId();
-    boolean merged = readRepository.isMerged(id);
-    Long mergedInto = merged ? readRepository.finalCustomerId(customer.getOfficeId(), id) : null;
+    long finalId =
+        readRepository.isMerged(id)
+            ? readRepository.finalCustomerId(customer.getOfficeId(), id)
+            : id;
+    boolean merged = finalId != id;
+    Long mergedInto = merged ? finalId : null;
     List<Long> ids = merged ? List.of() : readRepository.mergedSet(customer.getOfficeId(), id);
     LocalDate today = TimeRules.displayDate(clock.instant());
-    List<String> roles = merged ? List.of() : roles(customer);
+    List<String> roles = merged ? List.of() : rolesOf(readRepository.findRoles(ids));
     boolean deletable = !merged && readRepository.isDeletable(ids);
     List<DemandConditionResponse> conditions = merged ? List.of() : conditions(customer, ids);
     List<CustomerReadRepository.RelatedProperty> related =
@@ -60,22 +70,22 @@ public class CustomerDetailAssembler {
         (open ? upcoming : past).add(item);
       }
     }
+    List<CustomerReadRepository.ConsultationRow> consultationRows =
+        merged ? List.of() : readRepository.findConsultations(ids);
     List<CustomerDetailResponse.ConsultationItem> consultations =
-        merged
-            ? List.of()
-            : readRepository.findConsultations(ids).stream()
-                .map(
-                    row ->
-                        new CustomerDetailResponse.ConsultationItem(
-                            row.consultationId(),
-                            row.consultationType(),
-                            TimeRules.toDisplayOffset(row.occurredAt()),
-                            row.content(),
-                            row.authorMembershipId(),
-                            WithdrawnMemberDisplay.name(
-                                row.authorWithdrawn(), row.authorName(), row.authorAliasNo()),
-                            row.revisionCount()))
-                .toList();
+        consultationRows.stream()
+            .map(
+                row ->
+                    new CustomerDetailResponse.ConsultationItem(
+                        row.consultationId(),
+                        row.consultationType(),
+                        TimeRules.toDisplayOffset(row.occurredAt()),
+                        row.content(),
+                        row.authorMembershipId(),
+                        WithdrawnMemberDisplay.name(
+                            row.authorWithdrawn(), row.authorName(), row.authorAliasNo()),
+                        row.revisionCount()))
+            .toList();
     List<CustomerDetailResponse.VisitItem> visits =
         merged
             ? List.of()
@@ -89,15 +99,24 @@ public class CustomerDetailAssembler {
                             row.periodEndDate(),
                             row.candidatePropertyCount()))
                 .toList();
+    Long sharedViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    List<CustomerReadRepository.TaskRow> taskRows =
+        merged ? List.of() : readRepository.findTasks(customer.getOfficeId(), ids, sharedViewer);
     List<CustomerDetailResponse.TaskItem> tasks =
-        merged
-            ? List.of()
-            : readRepository.findTasks(customer.getOfficeId(), ids).stream()
-                .map(
-                    row ->
-                        new CustomerDetailResponse.TaskItem(
-                            row.taskId(), row.title(), row.dueDate(), row.status()))
-                .toList();
+        taskRows.stream()
+            .map(
+                row ->
+                    new CustomerDetailResponse.TaskItem(
+                        row.taskId(), row.title(), row.dueDate(), row.status()))
+            .toList();
+    Instant lastContactAt =
+        consultationRows.isEmpty() ? null : consultationRows.getFirst().occurredAt();
+    LocalDate nextContactOn =
+        taskRows.stream()
+            .filter(row -> "RECONTACT".equals(row.taskKind()) && "TODO".equals(row.status()))
+            .map(CustomerReadRepository.TaskRow::dueDate)
+            .findFirst()
+            .orElse(null);
     String status = merged ? "MERGED" : customer.isArchived() ? "ARCHIVED" : "ACTIVE";
     return new CustomerDetailResponse(
         id,
@@ -128,15 +147,9 @@ public class CustomerDetailAssembler {
         visits,
         tasks,
         customer.getOfficeId(),
-        customer.getVersion());
-  }
-
-  public List<String> roles(Customer customer) {
-    CustomerReadRepository.RoleFlags flags =
-        readRepository
-            .findRoles(customer.getOfficeId(), List.of(customer.getId()))
-            .get(customer.getId());
-    return rolesOf(flags);
+        customer.getVersion(),
+        TimeRules.toDisplayOffset(lastContactAt),
+        nextContactOn);
   }
 
   public static List<String> rolesOf(CustomerReadRepository.RoleFlags flags) {
@@ -194,7 +207,10 @@ public class CustomerDetailAssembler {
         TimeRules.toDisplayOffset(row.createdAt()),
         customer.getOfficeId(),
         TimeRules.toDisplayOffset(customer.getUpdatedAt()),
-        customer.getVersion());
+        customer.getVersion(),
+        TimeRules.toDisplayOffset(row.endedAt()),
+        row.endReason(),
+        endPolicy.enabled());
   }
 
   private static CustomerDetailResponse.RelatedProperty relatedItem(

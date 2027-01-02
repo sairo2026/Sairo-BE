@@ -29,9 +29,9 @@ class ErrorCodeTest {
 
   @Test
   void 문서가_정한_오류_코드를_모두_정의한다() {
-    assertThat(ErrorCode.values()).hasSize(171);
+    assertThat(ErrorCode.values()).hasSize(179);
     assertThat(Arrays.stream(ErrorCode.values()).filter(c -> c != ErrorCode.INTERNAL_ERROR))
-        .hasSize(170);
+        .hasSize(178);
   }
 
   @Test
@@ -51,6 +51,8 @@ class ErrorCodeTest {
   @Test
   void 대표_오류_코드의_HTTP_상태가_문서와_같다() {
     assertThat(ErrorCode.INVALID_REQUEST.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+    assertThat(ErrorCode.UNSUPPORTED_PROMOTION_FREE_MONTHS.getStatus())
+        .isEqualTo(HttpStatus.BAD_REQUEST);
     assertThat(ErrorCode.UNAUTHENTICATED.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
     assertThat(ErrorCode.WEBHOOK_AUTH_FAILED.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
     assertThat(ErrorCode.PAYMENT_FAILED.getStatus()).isEqualTo(HttpStatus.PAYMENT_REQUIRED);
@@ -79,13 +81,17 @@ class ErrorCodeTest {
 
   @Test
   void 상태별_오류_코드_개수가_문서_표와_같다() {
-    assertThat(countOf(HttpStatus.BAD_REQUEST)).isEqualTo(10);
+    assertThat(countOf(HttpStatus.BAD_REQUEST)).isEqualTo(11);
     assertThat(countOf(HttpStatus.UNAUTHORIZED)).isEqualTo(6);
     assertThat(countOf(HttpStatus.PAYMENT_REQUIRED)).isEqualTo(3);
     assertThat(countOf(HttpStatus.TOO_MANY_REQUESTS)).isEqualTo(5);
-    assertThat(countOf(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo(1);
+    assertThat(countOf(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo(2);
     assertThat(countOf(HttpStatus.GONE)).isEqualTo(1);
-    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(5);
+    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(7);
+    assertThat(ErrorCode.SUBPROCESSING_STATUS_UNAVAILABLE.getStatus())
+        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    assertThat(ErrorCode.GOOGLE_SHEET_UNAVAILABLE.getStatus())
+        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
   }
 
   private long countOf(HttpStatus status) {

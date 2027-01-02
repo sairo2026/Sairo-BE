@@ -89,6 +89,7 @@ public class ApproverSelectionExecutor {
     }
   }
 
+  private static final String REVOKED_REASON = "출입승인이 철회된 방문이 남아 있다.";
   private static final Set<String> CONDITION_RULES =
       Set.of(
           ApproverConditionEvaluator.CONDITION_EXPIRED,
@@ -364,12 +365,7 @@ public class ApproverSelectionExecutor {
     if (change) {
       outcomeService.settle(coordination, StatusChangeSource.APPROVER, null, "변경 신청 확정");
     } else if (confirmed >= candidateRepository.countByCoordinationId(coordination.getId())) {
-      coordinationStatusService.move(
-          coordination,
-          CoordinationStatus.CONFIRMED,
-          StatusChangeSource.APPROVER,
-          null,
-          "모든 후보 매물이 확정되었다.");
+      conclude(coordination);
     } else {
       requestStatusService.reopenIfNoActive(
           coordination, RequestStatusSource.APPROVER, null, "확정되지 않은 매물에 새 신청을 받는다.");
@@ -382,6 +378,22 @@ public class ApproverSelectionExecutor {
             new ApproverSelectionResponse.Revalidation(
                 "PASSED", null, null, TimeRules.toDisplayOffset(now)),
             closed));
+  }
+
+  private void conclude(VisitCoordination coordination) {
+    Optional<Long> revoked =
+        itemRepository.findRevokedApprovalInUse(coordination.getId(), clock.instant());
+    if (revoked.isPresent()) {
+      coordinationStatusService.raiseAccessRevoked(
+          coordination, revoked.get(), StatusChangeSource.APPROVER, null, REVOKED_REASON);
+      return;
+    }
+    coordinationStatusService.move(
+        coordination,
+        CoordinationStatus.CONFIRMED,
+        StatusChangeSource.APPROVER,
+        null,
+        "모든 후보 매물이 확정되었다.");
   }
 
   private ItemHead replacedItem(VisitRequest request) {

@@ -14,7 +14,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -24,8 +23,6 @@ public class ImportDuplicateClassifier {
 
   private static final int LOOKUP_CHUNK = 500;
   private static final int CUSTOMER_CONTACT_LOOKUP_CHUNK = 2_000;
-  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
-  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
 
   public record Judgement(ImportSkipReason reason, Long matchedEntityId, boolean matchedArchived) {
 
@@ -71,28 +68,26 @@ public class ImportDuplicateClassifier {
     return name + "|" + phoneDigits;
   }
 
-  private static String compact(Object value) {
-    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
-  }
-
-  private static String digits(Object value) {
-    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
-  }
-
   private static Set<String> customerKeys(NormalizedRow row) {
-    String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
     Set<String> keys = new LinkedHashSet<>();
-    if (name.isEmpty()) {
-      return keys;
-    }
-    for (String field :
-        List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)) {
-      String phone = digits(row.values().get(field));
-      if (!phone.isEmpty()) {
-        keys.add(customerKey(name, phone));
-      }
+    for (CustomerImportRepository.ContactKey key : contactKeys(row)) {
+      keys.add(customerKey(key.normalizedName(), key.phoneDigits()));
     }
     return keys;
+  }
+
+  static List<CustomerImportRepository.ContactKey> contactKeys(NormalizedRow row) {
+    String name = ImportMatchKeys.compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
+    if (name.isEmpty()) {
+      return List.of();
+    }
+    return List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)
+        .stream()
+        .map(field -> ImportMatchKeys.digits(row.values().get(field)))
+        .filter(phone -> !phone.isEmpty())
+        .distinct()
+        .map(phone -> new CustomerImportRepository.ContactKey(name, phone))
+        .toList();
   }
 
   private Map<String, Long> loadLinked(
@@ -111,10 +106,20 @@ public class ImportDuplicateClassifier {
     List<String> idList = new ArrayList<>(ids);
     for (int start = 0; start < idList.size(); start += linkChunk) {
       List<String> chunk = idList.subList(start, Math.min(start + linkChunk, idList.size()));
-      for (ImportRecordLink link :
+      List<ImportRecordLink> links =
           linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
-              officeId, sourceSystem, type, chunk)) {
-        linked.put(link.getSourceId(), link.getTargetEntityId());
+              officeId, sourceSystem, type, chunk);
+      if (links.isEmpty()) {
+        continue;
+      }
+      Set<Long> withoutTarget =
+          Set.copyOf(
+              linkRepository.findIdsWithoutTarget(
+                  links.stream().map(ImportRecordLink::getId).toList()));
+      for (ImportRecordLink link : links) {
+        if (!withoutTarget.contains(link.getId())) {
+          linked.put(link.getSourceId(), link.getTargetEntityId());
+        }
       }
     }
     return linked;
@@ -127,10 +132,10 @@ public class ImportDuplicateClassifier {
       if (row.hasError()) {
         continue;
       }
-      String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
+      String name = ImportMatchKeys.compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
       for (String field :
           List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)) {
-        String phone = digits(row.values().get(field));
+        String phone = ImportMatchKeys.digits(row.values().get(field));
         if (!name.isEmpty() && !phone.isEmpty()) {
           keysByName
               .computeIfAbsent(name, key -> new ArrayList<>())
@@ -190,6 +195,15 @@ public class ImportDuplicateClassifier {
       if (id != null && createdIds.contains(id)) {
         return new Judgement(ImportSkipReason.DUPLICATE_IN_FILE, null, false);
       }
+      if (type == ImportTargetType.CONTRACT && row.contract() != null) {
+        Long matched = row.contract().existingContractId();
+        if (matched != null) {
+          return new Judgement(ImportSkipReason.DUPLICATE_EXISTING, matched, false);
+        }
+        if (createdKeys.contains(ContractImportLinker.duplicateKey(row))) {
+          return new Judgement(ImportSkipReason.DUPLICATE_IN_FILE, null, false);
+        }
+      }
       if (type == ImportTargetType.CUSTOMER) {
         Set<String> keys = customerKeys(row);
         for (String key : keys) {
@@ -208,12 +222,33 @@ public class ImportDuplicateClassifier {
       return Judgement.NEW;
     }
 
+    boolean allNewCustomers(List<NormalizedRow> rows) {
+      if (type != ImportTargetType.CUSTOMER) return false;
+      Set<String> ids = new HashSet<>();
+      Set<String> contacts = new HashSet<>();
+      for (NormalizedRow row : rows) {
+        if (row.hasError()
+            || row.sourceId() == null
+            || !ids.add(row.sourceId())
+            || judge(row).skipped()) {
+          return false;
+        }
+        for (String key : customerKeys(row)) {
+          if (!contacts.add(key)) return false;
+        }
+      }
+      return true;
+    }
+
     public void markCreated(NormalizedRow row) {
       if (row.sourceId() != null) {
         createdIds.add(row.sourceId());
       }
       if (type == ImportTargetType.CUSTOMER) {
         createdKeys.addAll(customerKeys(row));
+      }
+      if (type == ImportTargetType.CONTRACT && row.contract() != null) {
+        createdKeys.add(ContractImportLinker.duplicateKey(row));
       }
     }
   }

@@ -73,7 +73,10 @@ public class ContactChangeService {
 
   public VerificationSendResponse sendEmailVerification(
       Long userId, String email, HttpSession session) {
-    requireEmailChangeable(userId, session);
+    AppUser user = requireEmailChangeable(userId, session);
+    if (EmailVerificationService.normalizeEmail(email).equals(user.getEmail())) {
+      throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
+    }
     return emailVerificationService.send(userId, EmailVerificationPurpose.CHANGE, email);
   }
 

@@ -6,6 +6,7 @@ import com.sairo.be.domain.contract.entity.ContractValues;
 import com.sairo.be.domain.contract.entity.DealType;
 import com.sairo.be.domain.contract.entity.LeasePeriodStatus;
 import com.sairo.be.domain.contract.entity.SettlementStatus;
+import com.sairo.be.global.support.RecentRecords;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -190,7 +191,12 @@ public class ContractRepository {
   }
 
   public void delete(Long contractId) {
-    jdbcClient.sql("DELETE FROM contract WHERE id = :id").param("id", contractId).update();
+    jdbcClient
+        .sql("DELETE FROM contract WHERE id = :id RETURNING office_id")
+        .param("id", contractId)
+        .query(Long.class)
+        .optional()
+        .ifPresent(office -> RecentRecords.forget(jdbcClient, "CONTRACT", office, contractId));
   }
 
   public boolean exists(Long officeId, Long contractId) {

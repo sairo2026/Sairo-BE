@@ -123,6 +123,7 @@ jobs:
             SAIRO_DEMO_DB_USERNAME=postgres SAIRO_DEMO_SEED_ENABLED=true \
             REDIS_HOST=localhost REDIS_PORT=6379 \
             SPRINGDOC_API_DOCS_ENABLED=true \
+            SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=true \
             java -Xms64m -Xmx512m -jar "$jar" >"$RUNNER_TEMP/demo.log" 2>&1 &
           for port in "$PROD_PORT" "$DEMO_PORT"; do
             ok=0
@@ -146,6 +147,18 @@ jobs:
             tail -n 60 -- "$RUNNER_TEMP/demo.log" >&2 || true
             exit 1
           fi
+
+      - name: Publish synthetic outsourcing notices in the demo database
+        run: |
+          set -euo pipefail
+          psql -U postgres -h localhost -d sairo_demo_zap -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO policy_document (doc_type, version, status, body, change_summary, requires_consent,
+              effective_at, published_at, created_by_operator_id, reviewed_by_operator_id, published_by_operator_id)
+          SELECT kind, 'synthetic-1', 'PUBLISHED', kind || ' 합성 본문', '합성', true,
+              now() - interval '1 day', now() - interval '1 day', operator.id, operator.id, operator.id
+          FROM (VALUES ('PROCESSING_OUTSOURCING'), ('SUBPROCESSORS')) AS document(kind)
+          CROSS JOIN (SELECT min(id) AS id FROM operator_account) AS operator;
+          SQL
 
       - name: Start ZAP daemon
         run: |

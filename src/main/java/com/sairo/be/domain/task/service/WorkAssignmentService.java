@@ -17,6 +17,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,6 +45,7 @@ public class WorkAssignmentService {
   private final OfficeMembershipLock officeLock;
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
+  private final WorkEditPolicy editPolicy;
   private final Clock clock;
 
   public WorkAssignmentService(
@@ -52,12 +54,14 @@ public class WorkAssignmentService {
       OfficeMembershipLock officeLock,
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
+      WorkEditPolicy editPolicy,
       Clock clock) {
     this.repository = repository;
     this.events = events;
     this.officeLock = officeLock;
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
+    this.editPolicy = editPolicy;
     this.clock = clock;
   }
 
@@ -67,7 +71,7 @@ public class WorkAssignmentService {
     Long to = CustomerInput.requiredLong(body, "toMembershipId");
     List<Ref> items = WorkInput.items(body, true);
     officeLock.lockShared(principal.officeId());
-    requireCaller(principal);
+    Member caller = requireCaller(principal);
     return idempotentRequests.execute(
         principal,
         "POST /api/work/reassign",
@@ -75,7 +79,7 @@ public class WorkAssignmentService {
         body,
         ChangeResult.class,
         200,
-        () -> doReassign(principal, to, items));
+        () -> doReassign(principal, caller, to, items));
   }
 
   @Transactional
@@ -109,7 +113,54 @@ public class WorkAssignmentService {
         () -> doClaim(principal, taskId, expectedVersion));
   }
 
-  private ChangeResult doReassign(StaffPrincipal principal, Long to, List<Ref> items) {
+  @Transactional
+  public boolean assignInBulk(
+      StaffPrincipal principal,
+      String type,
+      long id,
+      long version,
+      long to,
+      boolean onlyUnassigned) {
+    officeLock.lockShared(principal.officeId());
+    Member caller = requireCaller(principal);
+    if (!eligible(principal.officeId(), to, type)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    Target target = lockUsable(principal, new Ref(type, id, version));
+    requireAssignmentAuthority(principal, caller, type, id, target);
+    if (target.assignee() != null && (onlyUnassigned || target.assignee() == to)) {
+      return false;
+    }
+    Instant now = clock.instant();
+    repository.setAssignee(principal.officeId(), type, id, to, now);
+    events.recordAssignment(
+        principal.officeId(),
+        type,
+        id,
+        "ASSIGN",
+        target.assignee(),
+        to,
+        principal.membershipId(),
+        now);
+    return true;
+  }
+
+  private void requireAssignmentAuthority(
+      StaffPrincipal principal, Member caller, String type, long id, Target target) {
+    if ("OWNER".equals(caller.role()) || principal.membershipId().equals(target.assignee())) {
+      return;
+    }
+    if (!"TASK".equals(type) && !editPolicy.assignedOnly()) {
+      return;
+    }
+    if (!"TASK".equals(type)
+        || repository.sharedTaskDenied(principal.officeId(), id, caller.id())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private ChangeResult doReassign(
+      StaffPrincipal principal, Member caller, Long to, List<Ref> items) {
     Member recipient =
         repository
             .member(principal.officeId(), to)
@@ -124,6 +175,7 @@ public class WorkAssignmentService {
     int changed = 0;
     for (Ref ref : items) {
       Target target = lockUsable(principal, ref);
+      requireAssignmentAuthority(principal, caller, ref.type(), ref.id(), target);
       if (to.equals(target.assignee())) {
         result.add(item(ref, target.assignee(), to, target.version(), false));
         continue;
@@ -210,12 +262,13 @@ public class WorkAssignmentService {
     if (!repository.isParticipant(principal.officeId(), "TASK", taskId, principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    boolean claimed =
+    // 최초 공유와 반납 뒤에만 자율 선점을 연다. 공유가 남아 있어도 명시 배정·인계를 덮지 않는다.
+    boolean reserved =
         events
             .current(principal.officeId(), "TASK", taskId, target.assignee())
-            .map(found -> "CLAIM".equals(found.action()))
+            .map(found -> !"RECALL".equals(found.action()))
             .orElse(false);
-    if (claimed) {
+    if (reserved) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant now = clock.instant();
@@ -265,7 +318,7 @@ public class WorkAssignmentService {
   private Member requireCaller(StaffPrincipal principal) {
     return repository
         .member(principal.officeId(), principal.membershipId())
-        .filter(Member::agentOrOwner)
+        .filter(member -> member.matchesCaller(principal))
         .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
   }
 

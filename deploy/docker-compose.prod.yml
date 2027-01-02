@@ -7,7 +7,7 @@ x-api-slot: &api-slot
   image: ${ECR_REPOSITORY_URI}:${IMAGE_TAG}
   restart: unless-stopped
   # Lets in-flight requests finish after SIGTERM (server.shutdown=graceful).
-  stop_grace_period: 40s
+  stop_grace_period: 150s
   # The app runs as a non-root user and binds an unprivileged port, so it needs
   # no Linux capabilities and must not gain privileges through setuid binaries.
   security_opt:

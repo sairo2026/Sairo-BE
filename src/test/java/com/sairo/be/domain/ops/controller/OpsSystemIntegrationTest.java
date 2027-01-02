@@ -8,6 +8,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.StubIntegrationProbe;
@@ -25,10 +27,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.web.servlet.ResultActions;
@@ -43,6 +48,8 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
 
   @Autowired private StubIntegrationProbe probe;
   @Autowired private StubPaymentGateway gateway;
+  @Autowired private BillingJobService billingJobs;
+  @Autowired private SystemJobRunService jobRuns;
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher cipher;
@@ -616,15 +623,154 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
     assertThat(renewedEnd.toInstant()).isAfter(Instant.now());
 
     long stale = insertFailedRun("billing-renewal", "renewal:" + subscriptionId + ":1");
-    rerun("billing-renewal", stale, billingSession)
-        .andExpect(status().isAccepted())
-        .andExpect(jsonPath("$.status").value("SUCCESS"));
+    assertError(rerun("billing-renewal", stale, billingSession), ErrorCode.INVALID_TRANSITION);
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
     long broken = insertFailedRun("billing-retry", "retry:999999:1");
     assertError(rerun("billing-retry", broken, billingSession), ErrorCode.INVALID_TRANSITION);
     assertFieldError(
         post(JOBS + "/billing-retry/rerun", "{}", billingSession), "runId", "REQUIRED");
-    assertThat(auditCount("SYSTEM_JOB_RERUN")).isEqualTo(2);
+    assertThat(auditCount("SYSTEM_JOB_RERUN")).isEqualTo(1);
+  }
+
+  private long pastDueInvoice(Instant retryAt) {
+    BillingFixtures fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.standardPrice("2026-12-STD", Instant.now().minus(400, ChronoUnit.DAYS));
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    TestData.Staff owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    Instant periodEnd = Instant.now().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS);
+    long subscriptionId =
+        fixtures
+            .subscription(officeId)
+            .status("PAST_DUE_GRACE")
+            .period(periodEnd.minus(20, ChronoUnit.DAYS), periodEnd)
+            .pastDueSince(periodEnd)
+            .insert();
+    long consentId =
+        fixtures.consent(subscriptionId, owner.user().getId(), officeId, 39_900, 3_627, 39_900);
+    fixtures.billingCustomerWithKey(
+        officeId, "customer-" + officeId, cipher.encrypt("billing-key"));
+    long invoiceId =
+        fixtures
+            .invoice(officeId, subscriptionId, consentId)
+            .status("FAILED")
+            .period(periodEnd, periodEnd.plus(30, ChronoUnit.DAYS))
+            .insert();
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET next_retry_at = ? WHERE id = ?",
+        Timestamp.from(retryAt),
+        invoiceId);
+    return invoiceId;
+  }
+
+  @ParameterizedTest
+  @CsvSource({"-60, '3 days'", "-60, '-1 second'", "-60, ", "3600, '1 hour'"})
+  void 실패한_재시도_작업은_원래_예정일이_그대로이고_지났을_때만_다시_실행한다(long scheduledIn, String currentIn)
+      throws Exception {
+    Instant scheduled = Instant.now().plusSeconds(scheduledIn).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    if (scheduledIn < 0) {
+      jdbcTemplate.update(
+          "UPDATE billing_invoice SET next_retry_at = now() + CAST(? AS interval) WHERE id = ?",
+          currentIn,
+          invoiceId);
+    }
+    long run =
+        insertFailedRun("billing-retry", "retry:" + invoiceId + ":" + scheduled.getEpochSecond());
+
+    assertError(rerun("billing-retry", run, billingSession), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
+    assertThat(count("SELECT count(*) FROM system_job_run WHERE id = ? AND status = 'FAILED'", run))
+        .isEqualTo(1);
+
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET next_retry_at = ? WHERE id = ?",
+        Timestamp.from(scheduled),
+        invoiceId);
+    if (scheduledIn < 0) {
+      rerun("billing-retry", run, billingSession)
+          .andExpect(status().isAccepted())
+          .andExpect(jsonPath("$.status").value("SUCCESS"));
+      assertThat(gateway.charges()).hasSize(1);
+    }
+  }
+
+  @Test
+  void 재시도_직전에_해소한_주문의_승인을_찾으면_작업을_실패로_남기고_다시_해소되면_같은_예정일로_한_번만_결제한다() {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, attempted_at, result,"
+            + " failure_reason, pg_order_id, idempotency_key, resolved_at, pg_environment,"
+            + " pg_merchant_id, pg_credential_ref) VALUES (?, 1, now() - interval '2 hours',"
+            + " 'FAILED', 'RELEASED_BY_OPERATOR', 'ORDER-LATE', ?, now(), 'TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential')",
+        invoiceId,
+        UUID.randomUUID().toString());
+    gateway.recordApproval("ORDER-LATE", "late-payment-key", 39_900);
+
+    billingJobs.runRetries(Instant.now());
+    billingJobs.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(retryJob()).isEqualTo("FAILED:PAYMENT_VERIFYING:1");
+
+    gateway.recordCanceledApproval("ORDER-LATE", 39_900);
+    assertThat(
+            jdbcTemplate.update(
+                "UPDATE billing_reconciliation_entry SET resolved_at = now(),"
+                    + " resolution_evidence = '취소 확인' WHERE pg_order_id = 'ORDER-LATE'"))
+        .isEqualTo(1);
+    billingJobs.runRetries(Instant.now());
+    billingJobs.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(gateway.charges().getFirst().orderId()).isNotEqualTo("ORDER-LATE");
+    assertThat(retryJob()).isEqualTo("SUCCESS::2");
+  }
+
+  @Test
+  void 재시도를_고른_뒤_청구서가_확인_중이_되면_보내지_않고_작업을_실패로_남긴다() {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    String key = "retry:" + invoiceId + ":" + scheduled.getEpochSecond();
+    insertFailedRun("billing-retry", key);
+    Runnable work = billingJobs.rerunWork("billing-retry", key, Instant.now()).orElseThrow();
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING' WHERE id = ?", invoiceId);
+
+    assertThat(jobRuns.rerunFailed(key, work)).isEqualTo(SystemJobRunService.RerunOutcome.FAILED);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(retryJob()).isEqualTo("FAILED:PAYMENT_VERIFYING:2");
+  }
+
+  private String retryJob() {
+    return jdbcTemplate.queryForObject(
+        "SELECT status || ':' || COALESCE(error_code, '') || ':' || attempt_count"
+            + " FROM system_job_run WHERE job_name = 'billing-retry'",
+        String.class);
+  }
+
+  @Test
+  void 결과가_불확실한_주문이_남은_청구서의_재시도_작업은_다시_실행하지_않고_작업_키를_남긴다() throws Exception {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, attempted_at, result,"
+            + " failure_reason, pg_order_id, idempotency_key, resolved_at) VALUES (?, 1,"
+            + " now() - interval '2 hours', 'FAILED', 'CANCELED', 'ORDER-UNSURE', ?, now())",
+        invoiceId,
+        UUID.randomUUID().toString());
+    long run =
+        insertFailedRun("billing-retry", "retry:" + invoiceId + ":" + scheduled.getEpochSecond());
+
+    assertError(rerun("billing-retry", run, billingSession), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM system_job_run WHERE id = ? AND status = 'FAILED'", run))
+        .isEqualTo(1);
   }
 
   @Test

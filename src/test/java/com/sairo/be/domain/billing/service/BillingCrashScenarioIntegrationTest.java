@@ -13,6 +13,7 @@ import com.sairo.be.domain.billing.service.SystemJobRunService.RerunOutcome;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -44,6 +45,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.mock.web.MockHttpSession;
@@ -152,6 +155,11 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
   }
 
   /** 청구서와 시도를 처리 중으로 저장한 뒤 결제대행사에 아무 요청도 가지 않은 채 중단된 상태를 만든다. */
+  private void passSendingTime() {
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
+  }
+
   private Due crashBeforePgCall(Duration age) {
     Due due = activeDue();
     gateway.respondWith(PaymentStatus.VERIFYING);
@@ -166,6 +174,19 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
         at);
     gateway.reset();
     return due;
+  }
+
+  private void releaseHeldOrder() {
+    long operatorId = fixtures.approverOperator();
+    jdbcTemplate.update(
+        "INSERT INTO operator_role_assignment (operator_account_id, role) VALUES (?, 'BILLING')",
+        operatorId);
+    opsBillingService.resolve(
+        operatorId,
+        count(
+            "SELECT id FROM billing_reconciliation_entry"
+                + " WHERE status = 'VERIFYING' AND resolved_at IS NULL"),
+        new ReconciliationResolveRequest("승인 여부를 알 수 없었음", "결제대행사 거래 조회 확인", null));
   }
 
   private <T> List<Object> runConcurrently(int threads, Callable<T> task) throws Exception {
@@ -190,18 +211,31 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     return results;
   }
 
-  @Test
-  void 호출_전_중단은_실패로_확정돼도_안내는_한_번이고_첫_재시도가_새_주문으로_청구해_구독을_복구한다() {
-    Due due = crashBeforePgCall(Duration.ofHours(2));
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 호출_전_중단은_한_시간_동안_보류하고_주문이_없다고_확인되거나_해소하면_새_주문으로_한_번_청구해_구독을_복구한다(boolean released) {
+    Due due = crashBeforePgCall(Duration.ofMinutes(30));
     String crashedOrder = lastOrderId();
     long before = notices(due);
 
     jobService.recoverInterruptedCharges(Instant.now());
     jobService.runReconciliation();
+    jobService.runRetries(Instant.now().plus(Duration.ofDays(8)));
 
+    assertThat(invoiceStatus()).isEqualTo("VERIFYING");
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(notices(due)).isEqualTo(before);
+
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '2 hours'");
+    if (released) {
+      releaseHeldOrder();
+    } else {
+      jobService.runReconciliation();
+    }
     assertThat(invoiceStatus()).isEqualTo("FAILED");
     assertThat(subscriptionStatus(due)).isEqualTo("PAST_DUE_GRACE");
-    assertThat(gateway.charges()).isEmpty();
     assertThat(notices(due)).isEqualTo(before + 1);
     Instant dueAt =
         jdbcTemplate
@@ -225,9 +259,17 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
 
     assertThat(gateway.charges()).hasSize(1);
     assertThat(gateway.charges().getFirst().orderId()).isNotEqualTo(crashedOrder);
-    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(2);
-    assertThat(count("SELECT count(DISTINCT idempotency_key) FROM billing_charge_attempt"))
-        .isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT concat_ws(':', attempt_no, result, failure_reason)"
+                    + " FROM billing_charge_attempt ORDER BY attempt_no",
+                String.class))
+        .containsExactly(
+            "1:FAILED:"
+                + (released
+                    ? FailureCategories.RELEASED_BY_OPERATOR
+                    : FailureCategories.CLOSED_BY_INQUIRY),
+            "2:SUCCESS");
     assertThat(invoiceStatus()).isEqualTo("PAID");
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
     assertThat(notices(due)).isEqualTo(before + 2);
@@ -262,6 +304,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     doCallRealMethod().when(gateway).inquire(any());
 
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    passSendingTime();
     jobService.runReconciliation();
     jobService.runReconciliation();
 
@@ -281,6 +324,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     String orderId = lastOrderId();
 
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    passSendingTime();
     assertThat(chargeService.reconcile(invoiceId)).isPresent();
     Timestamp periodEnd =
         jdbcTemplate.queryForObject(
@@ -363,6 +407,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(subscriptionStatus(due)).isEqualTo("ENDED");
 
     gateway.resolve(lastOrderId(), PaymentStatus.SUCCEEDED);
+    passSendingTime();
     jobService.runReconciliation();
 
     assertThat(invoiceStatus()).isEqualTo("PAID");
@@ -481,6 +526,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     jobService.runRenewals(Instant.now());
     assertThat(invoiceStatus()).isEqualTo("VERIFYING");
     gateway.resolve(lastOrderId(), PaymentStatus.SUCCEEDED);
+    passSendingTime();
     long invoiceId = count("SELECT id FROM billing_invoice");
     var inquiryStarted = new CountDownLatch(1);
     var officeClosed = new CountDownLatch(1);
@@ -522,6 +568,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     jobService.runDelinquency(Instant.now());
     assertThat(subscriptionStatus(due)).isEqualTo("ENDED");
     gateway.resolve(lastOrderId(), PaymentStatus.SUCCEEDED);
+    passSendingTime();
 
     var applying = new CountDownLatch(1);
     var allowApproval = new CountDownLatch(1);
@@ -571,6 +618,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
             Timestamp.class,
             due.subscriptionId());
     gateway.resolve(lastOrderId(), PaymentStatus.SUCCEEDED);
+    passSendingTime();
     long invoiceId = count("SELECT id FROM billing_invoice");
 
     var results = runConcurrently(4, () -> chargeService.reconcile(invoiceId));
@@ -613,6 +661,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(invoiceStatus()).isEqualTo("VERIFYING");
     closeOffice(due);
     gateway.resolve(lastOrderId(), PaymentStatus.SUCCEEDED);
+    passSendingTime();
     return due;
   }
 

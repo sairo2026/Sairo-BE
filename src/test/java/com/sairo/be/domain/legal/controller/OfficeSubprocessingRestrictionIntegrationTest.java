@@ -2,9 +2,12 @@ package com.sairo.be.domain.legal.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItems;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -206,6 +209,15 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
                 "/api/customers", customerBody("제한 시험", "010-7777-0001", managerId, ""), cookie)),
         ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
     mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
+    for (String[] query :
+        new String[][] {
+          {"/api/customers/slice", "{\"criteria\":{}}"},
+          {"/api/field-search", "{\"query\":\"제한 시험\"}"},
+          {"/api/property-buildings/slice", "{}"},
+          {"/api/property-buildings/units", "{\"address\":\"서울\"}"}
+        }) {
+      mockMvc.perform(jsonPostAs(query[0], query[1], cookie)).andExpect(status().isOk());
+    }
     mockMvc
         .perform(authedGet(URL, cookie))
         .andExpect(status().isOk())
@@ -217,6 +229,49 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
         .andExpect(status().isOk());
     createCustomerRaw(cookie, managerId, 201);
     mockMvc.perform(authedGet(URL, cookie)).andExpect(jsonPath("$.restricted").value(false));
+  }
+
+  @Test
+  void 고객_저장이_제한되면_삭제_안내도_복원할_수_없다고_답하고_동의한_뒤에는_복원할_수_있다고_답한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long customer = insertCustomer(office, owner.membership().getId(), "연결된 고객");
+    long property = createProperty(cookie, "임시", categoryIdOf("OFFICETEL"));
+    linkOwnerOccupant(office, property, customer, "OWNER", "2024-01-01");
+    String effect = "/api/deletion-effects/customers/" + customer;
+    String restore = "/api/customers/" + customer + "/restore";
+
+    mockMvc
+        .perform(authedGet(effect, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.restorable").value(false))
+        .andExpect(jsonPath("$.message").value(containsString("복원할 수 없습니다.")));
+    mockMvc
+        .perform(authedGet("/api/deletion-effects/properties/" + property, cookie))
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.restorable").value(true));
+    mockMvc
+        .perform(deleteAs("/api/customers/" + customer + "?expectedEffect=ARCHIVE", cookie))
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(authedGet(effect, cookie))
+        .andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"))
+        .andExpect(jsonPath("$.restorable").value(false))
+        .andExpect(jsonPath("$.message").value(containsString("복원할 수 없습니다.")));
+    assertError(
+        mockMvc.perform(jsonPostAs(restore, "{}", cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(effect, cookie))
+        .andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"))
+        .andExpect(jsonPath("$.restorable").value(true));
+    mockMvc.perform(jsonPostAs(restore, "{}", cookie)).andExpect(status().isOk());
   }
 
   @Test
@@ -266,6 +321,59 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
         .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
         .andExpect(status().isOk());
     createCustomerRaw(cookie, managerId, 201);
+  }
+
+  @Test
+  void 철회와_재동의_직후_같은_세션의_간략_조회와_표시_이력에_최신_원장이_반영된다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    Cookie staff = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    String grant = consent("[\"SERVICE_INFRA\"]");
+    String revoke = "{\"purposeCodes\":[\"SERVICE_INFRA\"]}";
+    mockMvc.perform(jsonPostAs(URL, grant, cookie)).andExpect(status().isOk());
+    assertAccess(staff, false);
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals?view=display", revoke, cookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.status.restricted").value(true))
+        .andExpect(jsonPath("$.status.purposes[0].state").value("WITHDRAWN"))
+        .andExpect(
+            jsonPath(
+                "$.status.allowedTasks",
+                hasItems("VIEW", "EXPORT", "RETURN", "CONSENT_WITHDRAWAL")));
+    assertAccess(staff, true);
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals", revoke, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(false));
+    mockMvc
+        .perform(jsonPostAs(URL + "?view=display", grant, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status.restricted").value(false))
+        .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"));
+    assertAccess(staff, false);
+    mockMvc
+        .perform(authedGet(URL + "/events?view=display", cookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.items.length()").value(3))
+        .andExpect(jsonPath("$.items[0].eventType").value("CONSENT"))
+        .andExpect(jsonPath("$.items[1].eventType").value("WITHDRAWAL"))
+        .andExpect(jsonPath("$.items[2].eventType").value("CONSENT"))
+        .andExpect(jsonPath("$.items[0].id").doesNotHaveJsonPath());
+  }
+
+  private void assertAccess(Cookie staff, boolean restricted) throws Exception {
+    mockMvc
+        .perform(authedGet(URL + "?view=access", staff))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.length()").value(4))
+        .andExpect(jsonPath("$.enabled").value(true))
+        .andExpect(jsonPath("$.open").value(true))
+        .andExpect(jsonPath("$.canManage").value(false))
+        .andExpect(jsonPath("$.restricted").value(restricted));
   }
 
   @Test
@@ -591,6 +699,8 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
           new Endpoint("POST", "/api/properties/1/contracts/drafts"),
           new Endpoint("POST", "/api/contracts/1/renew"),
           new Endpoint("POST", "/api/import-batches/1/execute"),
+          new Endpoint("POST", "/api/import-relations/preview"),
+          new Endpoint("POST", "/api/import-relations/confirm"),
           new Endpoint("POST", "/api/import-batches/1/retry-failed"),
           new Endpoint("POST", "/api/import-support-requests"),
           new Endpoint("POST", "/api/visit-coordinations"),

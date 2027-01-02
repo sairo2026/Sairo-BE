@@ -29,6 +29,7 @@ ENV_FILE="${ENV_DIR}/app.env"
 MIGRATE_ENV_FILE="${ENV_DIR}/migrate.env"
 LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
+EARLIER_PAIR_FILE="${COMPOSE_DIR}/earlier-good-pair"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
 PENDING_SPLIT_SCHEMA_FILE="${COMPOSE_DIR}/pending-split-schema"
@@ -68,8 +69,11 @@ CHANGE_WINDOW_RULE="kst-0000-0700"
 CHANGE_WINDOW_CLOCK_URL="https://sts.${AWS_REGION}.amazonaws.com/"
 change_window_now() {
   local header remote current skew
-  header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null \
-    | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' || true)"
+  if ! header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null)"; then
+    [ -z "${header}" ] && return 2
+    return 1
+  fi
+  header="$(tr -d '\r' <<<"${header}" | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p')"
   [[ -n "${header}" ]] || return 1
   remote="$(date -u -d "${header}" +%s 2>/dev/null)" || return 1
   current="$(date -u +%s)" || return 1
@@ -79,13 +83,37 @@ change_window_now() {
   printf '%s %s\n' "${remote}" "${current}"
 }
 
+PROC_DIR="${SAIRO_PROC_DIR:-/proc}"
+CLOCK_AHEAD_SECONDS=0
+CONFIRMED_CLOCK=0
+CONFIRMED_AT=""
+host_uptime() {
+  local up
+  read -r up _ <"${PROC_DIR}/uptime" && [[ "${up%%.*}" =~ ^[0-9]+$ ]] && echo "${up%%.*}"
+} 2>/dev/null
+
 require_change_window() {
-  local need="$1" step="$2" clocks now left
-  if ! clocks="$(change_window_now)"; then
+  local need="$1" step="$2" purpose="${3:-change}" clocks now left up status=0
+  clocks="$(change_window_now)" || status=$?
+  if [ "${status}" -eq 0 ]; then
+    CLOCK_AHEAD_SECONDS=$((${clocks% *} > ${clocks#* } ? ${clocks% *} - ${clocks#* } : 0))
+    CONFIRMED_CLOCK=$((${clocks#* } + CLOCK_AHEAD_SECONDS))
+    CONFIRMED_AT="$(host_uptime)" || CONFIRMED_AT=""
+  elif [ "${status}" -eq 2 ] && [ "${purpose}" = "return" ] && [ -n "${CONFIRMED_AT}" ] \
+    && up="$(host_uptime)" && [ "${up}" -ge "${CONFIRMED_AT}" ]; then
+    clocks=$((CONFIRMED_CLOCK + up - CONFIRMED_AT + 1))
+    echo "[deploy] the clock service does not answer, ${step} uses the time confirmed $((up - CONFIRMED_AT))s ago" >&2
+  else
+    [ "${status}" -eq 2 ] || CONFIRMED_AT=""
     echo "[deploy] refusing ${step}: the production change window clock is unavailable or disagrees" >&2
     return 1
   fi
   for now in ${clocks}; do
+    # This release expires at 07:00 KST on January 11, independently of the daily window.
+    if [ "${now}" -ge 1799618400 ]; then
+      echo "[deploy] refusing ${step}: release authorization expired" >&2
+      return 1
+    fi
     left=$((25200 - (now + 32400) % 86400))
     if [ "${left}" -le 0 ]; then
       echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 07:00 KST (${CHANGE_WINDOW_RULE})" >&2
@@ -124,16 +152,32 @@ MAINTENANCE_PORT=8099
 NGINX_DIR="${SAIRO_NGINX_DIR:-/etc/nginx}"
 NGINX_UPSTREAM_CONF="${NGINX_DIR}/conf.d/sairo-api-upstream.conf"
 NGINX_BACKUP_ROOT="${COMPOSE_DIR}/nginx-backup"
+NGINX_LAST_GOOD_DIR="${COMPOSE_DIR}/nginx-last-good"
 ZERO_DOWNTIME_DISABLED_FILE="${COMPOSE_DIR}/zero-downtime-disabled"
 MEMINFO_FILE="${SAIRO_MEMINFO_FILE:-/proc/meminfo}"
 DEPLOY_MODE="${DEPLOY_MODE:-auto}"
 OVERLAP_MIN_AVAILABLE_MB="${OVERLAP_MIN_AVAILABLE_MB:-900}"
 DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
 DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
-WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
+WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-390}"
+BILLING_CYCLE_WAIT_SECONDS="${BILLING_CYCLE_WAIT_SECONDS:-60}"
 REQUEST_SETTLE_SECONDS=70
 OPEN_TRANSACTION_SECONDS=3
+NGINX_RELOAD_SECONDS=35
+NGINX_CHANGE_SECONDS=210
+STOP_COMMAND_SECONDS="${STOP_COMMAND_SECONDS:-160}"
+START_COMMAND_SECONDS="${START_COMMAND_SECONDS:-300}"
+STOP_CONFIRM_SECONDS=180
 MIGRATION_LIMIT_SECONDS=1200
+WAIT_QUERY_LIMIT_SECONDS=30
+PAYMENT_SWITCH_WAIT_SECONDS=60
+CONNECTION_WAIT_SECONDS=30
+EXPORT_WAIT_SECONDS=60
+OLD_WORKER_MAX_SECONDS=240
+OPERATOR_START_CONNECTIONS=4
+MEMBER_START_CONNECTIONS=7
+OPERATOR_PAIR_CONNECTIONS=20
+MEMBER_PAIR_CONNECTIONS=30
 IDLE_WORK="imports:0;locks:0;charges:0"
 NGINX_UNCERTAIN=false
 NGINX_REVISION=0
@@ -142,8 +186,9 @@ if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
   exit 1
 fi
 if [[ ! "${OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ || ! "${DRAIN_SECONDS}" =~ ^[0-9]+$ \
-  || ! "${DRAIN_MAX_SECONDS}" =~ ^[0-9]+$ || ! "${WORK_DRAIN_SECONDS}" =~ ^[0-9]+$ ]]; then
-  echo "[deploy] OVERLAP_MIN_AVAILABLE_MB, DRAIN_SECONDS, DRAIN_MAX_SECONDS and WORK_DRAIN_SECONDS must be non-negative integers" >&2
+  || ! "${DRAIN_MAX_SECONDS}" =~ ^[0-9]+$ || ! "${WORK_DRAIN_SECONDS}" =~ ^[0-9]+$ \
+  || ! "${BILLING_CYCLE_WAIT_SECONDS}" =~ ^[0-9]+$ ]]; then
+  echo "[deploy] OVERLAP_MIN_AVAILABLE_MB, DRAIN_SECONDS, DRAIN_MAX_SECONDS, WORK_DRAIN_SECONDS and BILLING_CYCLE_WAIT_SECONDS must be non-negative integers" >&2
   exit 1
 fi
 
@@ -199,7 +244,7 @@ fi
 prune_old_images() {
   local keep=" $* "
   local in_use tag
-  in_use=$(docker ps -a --format '{{.Image}}' 2>/dev/null || true)
+  in_use=$(timeout -k 5 30 docker ps -a --format '{{.Image}}' 2>/dev/null || true)
   while IFS= read -r tag; do
     [[ "${tag}" =~ ^[0-9a-f]{40}$ ]] || continue
     [[ "${keep}" == *" ${tag} "* ]] && continue
@@ -207,10 +252,10 @@ prune_old_images() {
       continue
     fi
     echo "[deploy] removing old image ${tag}"
-    docker rmi "${ECR_REPOSITORY_URI}:${tag}" >/dev/null 2>&1 \
+    timeout -k 5 120 docker rmi "${ECR_REPOSITORY_URI}:${tag}" >/dev/null 2>&1 \
       || echo "[deploy] could not remove image ${tag}, skipping" >&2
-  done < <(docker image ls "${ECR_REPOSITORY_URI}" --format '{{.Tag}}' 2>/dev/null || true)
-  docker image prune -f >/dev/null 2>&1 || true
+  done < <(timeout -k 5 30 docker image ls "${ECR_REPOSITORY_URI}" --format '{{.Tag}}' 2>/dev/null || true)
+  timeout -k 5 120 docker image prune -f >/dev/null 2>&1 || true
   return 0
 }
 
@@ -244,6 +289,14 @@ ensure_free_disk() {
     exit 1
   fi
 }
+
+for state_file in "${LAST_GOOD_FILE}" "${VERIFIED_GOOD_FILE}" "${RUNTIME_SCHEMA_FLOOR_FILE}"; do
+  [ -e "${state_file}" ] || continue
+  if ! state_line="$(cat "${state_file}" && echo .)" || ! [[ "${state_line}" =~ ^[A-Za-z0-9._-]+$'\n.'$ ]]; then
+    echo "[deploy] ${state_file} could not be read, current containers untouched" >&2
+    exit 1
+  fi
+done
 
 ensure_free_disk
 
@@ -587,6 +640,32 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
          and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
     then .privacySubprocessingPostGracePolicy
     else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
+  def calendar_day:
+    type == "string" and length == 10 and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    and ((split("-") | map(tonumber)) as $day
+      | $day[0] >= 2000 and $day[1] >= 1 and $day[1] <= 12 and $day[2] >= 1
+        and $day[2] <= ([31, (if $day[0] % 4 == 0 and ($day[0] % 100 != 0 or $day[0] % 400 == 0) then 29 else 28 end),
+                         31, 30, 31, 30, 31, 31, 30, 31, 30, 31][$day[1] - 1]));
+  def followup_from:
+    if .contractFollowupExtendedFrom == null or .contractFollowupExtendedFrom == "" then ""
+    elif (.contractFollowupExtendedFrom | calendar_day) then .contractFollowupExtendedFrom
+    else error("contractFollowupExtendedFrom must be a yyyy-MM-dd date") end;
+  def preview_slots:
+    if .migrationPreviewSlots == null then 2
+    elif .migrationPreviewSlots == 1 or .migrationPreviewSlots == 2 then .migrationPreviewSlots
+    else error("migrationPreviewSlots must be 1 or 2") end;
+  def large_upload_max_bytes:
+    if .importLargeUploadMaxBytes == null then 52428800
+    elif (.importLargeUploadMaxBytes | type) == "number"
+         and (.importLargeUploadMaxBytes | . == floor and . >= 1 and . <= 209715200)
+    then .importLargeUploadMaxBytes | floor
+    else error("importLargeUploadMaxBytes must be an integer from 1 to 209715200") end;
+  if allowed("contractFollowupExtendedEnabled") and followup_from == ""
+  then error("contractFollowupExtendedEnabled requires contractFollowupExtendedFrom")
+  else . end |
+  if allowed("importLargeUploadEnabled") and (allowed("migrationSessionsEnabled") | not)
+  then error("importLargeUploadEnabled requires migrationSessionsEnabled")
+  else . end |
   if allowed("legacyPurchaseEnabled")
   then error("legacyPurchaseEnabled cannot be true for a production deployment")
   else . end |
@@ -627,6 +706,21 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=\(allowed("privacyGuestConsentEnabled"))",
   "SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacyGuestConsentCustomerEmailGate"))",
   "SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED=\(allowed("privacyRetentionExtendedTargetsEnabled"))",
+  "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=\(allowed("propertyPhotoPartUploadEnabled"))",
+  "SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=\(allowed("propertyPhotoDeletionRetryEnabled"))",
+  "SAIRO_MIGRATION_SESSIONS_ENABLED=\(allowed("migrationSessionsEnabled"))",
+  "SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=\(allowed("importLargeUploadEnabled"))",
+  "SAIRO_IMPORT_XLS_CHUNKS_ENABLED=\(allowed("importXlsChunksEnabled"))",
+  "SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES=\(large_upload_max_bytes)",
+  "SAIRO_MIGRATION_PREVIEW_SLOTS=\(preview_slots)",
+  "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED=\(allowed("contractFollowupExtendedEnabled"))",
+  "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM=\(followup_from)",
+  "SAIRO_CONTRACT_NOTICE_TIMING_ENABLED=\(allowed("contractNoticeTimingEnabled"))",
+  "SAIRO_OFFICE_CO_OWNER_ENABLED=\(allowed("officeCoOwnerEnabled"))",
+  "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED=\(allowed("authAccountMergeEnabled"))",
+  "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED=\(allowed("membershipResultNoticeEnabled"))",
+  "SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED=\(allowed("officeRegistrationResultNoticeEnabled"))",
+  "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED=\(allowed("officePrivateInvitationsEnabled"))",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",
@@ -641,6 +735,8 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
   "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
   "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
+  "SAIRO_BILLING_HELD_ORDER_RELEASE_ENABLED=\(allowed("heldOrderReleaseEnabled"))",
+  "SAIRO_BILLING_REVOKED_OFFICE_SETTLEMENT_ENABLED=\(allowed("revokedOfficeSettlementEnabled"))",
   "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",
@@ -859,25 +955,54 @@ umask 077
 } > "${APP_ENV_TARGET}"
 chmod 600 "${APP_ENV_TARGET}"
 
+MEMBER_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED|SAIRO_AUTH_ACCOUNT_MERGE_ENABLED|SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED|SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED'
+OPERATOR_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED|SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED'
+
+shared_switches_match() {
+  local name default member operator
+  for name in SAIRO_OFFICE_CO_OWNER_ENABLED SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED \
+    SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM SAIRO_CONTRACT_NOTICE_TIMING_ENABLED \
+    SAIRO_MIGRATION_SESSIONS_ENABLED SAIRO_IMPORT_LARGE_UPLOAD_ENABLED SAIRO_IMPORT_XLS_CHUNKS_ENABLED \
+    SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES SAIRO_MIGRATION_PREVIEW_SLOTS; do
+    case "${name}" in
+      SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM) default="${name}=" ;;
+      SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES) default="${name}=52428800" ;;
+      SAIRO_MIGRATION_PREVIEW_SLOTS) default="${name}=2" ;;
+      *) default="${name}=false" ;;
+    esac
+    member="$(grep "^${name}=" "$1")" || member="${default}"
+    operator="$(grep "^${name}=" "$2")" || operator="${default}"
+    if [ "${member}" != "${operator}" ]; then
+      echo "[deploy] ${name} differs between the member and operator runtimes" >&2
+      return 1
+    fi
+  done
+}
+
 write_runtime_env() {
   local target="$1" mode="$2" username="$3" password="$4" heap_mb="$5" pool="$6" min_idle="$7"
-  local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE)='
+  local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE)='
+  local other_switches="${MEMBER_ONLY_SWITCHES}" java_options="-Xmx${heap_mb}m -XX:+ExitOnOutOfMemoryError"
   if [ "${mode}" = "MEMBER" ]; then
+    java_options+=" -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000"
+    other_switches="${OPERATOR_ONLY_SWITCHES}"
     excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_BATCH_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_EMAIL)='
   fi
   umask 077
   {
-    grep -vE "${excluded}" "${LEGACY_ENV_FILE}"
+    grep -vE "${excluded}" "${LEGACY_ENV_FILE}" | grep -vE "^(${other_switches})="
     echo "DB_APP_USERNAME=${username}"
     echo "DB_APP_PASSWORD=${password}"
     echo "SAIRO_DB_RUNTIME_MODE=${mode}"
     if [ "${mode}" = "MEMBER" ]; then
       echo "SAIRO_BATCH_ENABLED=false"
       echo "SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false"
+    else
+      echo "SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=3"
     fi
     echo "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=${pool}"
     echo "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=${min_idle}"
-    echo "JAVA_TOOL_OPTIONS=-Xmx${heap_mb}m -XX:+ExitOnOutOfMemoryError"
+    echo "JAVA_TOOL_OPTIONS=${java_options}"
   } > "${target}"
   chmod 600 "${target}"
 }
@@ -885,6 +1010,9 @@ write_runtime_env() {
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   write_runtime_env "${ENV_FILE}.next" MEMBER "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" "${MEMBER_HEAP_MB}" 10 5
   write_runtime_env "${OPS_ENV_FILE}.next" OPERATOR "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" "${OPERATOR_HEAP_MB}" 5 1
+  if ! shared_switches_match "${ENV_FILE}.next" "${OPS_ENV_FILE}.next"; then
+    exit 1
+  fi
 fi
 
 umask 077
@@ -928,9 +1056,14 @@ if [ -f "${LAST_GOOD_FILE}" ]; then
   PREVIOUS_TAG=$(cat "${LAST_GOOD_FILE}")
 fi
 ROLLBACK_TAG=""
-if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ] \
-  && [ "$(cat "${VERIFIED_GOOD_FILE}")" = "${PREVIOUS_TAG}" ]; then
-  ROLLBACK_TAG="${PREVIOUS_TAG}"
+if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ]; then
+  if ! ROLLBACK_TAG="$(cat "${VERIFIED_GOOD_FILE}")"; then
+    echo "[deploy] ${VERIFIED_GOOD_FILE} could not be read, current containers untouched" >&2
+    exit 1
+  fi
+  if [ "${ROLLBACK_TAG}" != "${PREVIOUS_TAG}" ]; then
+    ROLLBACK_TAG=""
+  fi
 fi
 
 pull_migrate_image() {
@@ -942,8 +1075,8 @@ pull_migrate_image() {
 
 image_has_consent_rule() {
   local label
-  label="$(docker image inspect --format "{{index .Config.Labels \"${CONSENT_RULE_LABEL}\"}}" \
-    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null || true)"
+  label="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"${CONSENT_RULE_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null)" || return 1
   [ "${label}" = "${CONSENT_RULE_VALUE}" ]
 }
 
@@ -965,10 +1098,42 @@ consent_rule_allows() {
   return 0
 }
 
+image_has_class() (
+  container=""
+  work_dir="$(mktemp -d)" || exit 2
+  trap 'if [ -n "${container}" ]; then docker rm "${container}" >/dev/null 2>&1 || true; fi
+        rm -rf -- "${work_dir}"' EXIT
+  container="$(docker create --network none "${ECR_REPOSITORY_URI}:$1")" || exit 2
+  timeout -k 5s 120s docker cp "${container}:/app/app.jar" "${work_dir}/app.jar" >/dev/null || exit 2
+  LC_ALL=C grep -aqF "BOOT-INF/classes/$2.class" "${work_dir}/app.jar"
+)
+
+contract_switches_allow() {
+  local tag="$1" switch class known
+  for switch in SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED:com/sairo/be/global/config/ContractFollowupSettings \
+    SAIRO_CONTRACT_NOTICE_TIMING_ENABLED:com/sairo/be/domain/contract/service/ContractNoticeTimings; do
+    class="${switch#*:}"
+    grep -qx "${switch%%:*}=true" <<<"${LAUNCH_ENV_LINES}" || continue
+    if [ -z "${PREVIOUS_TAG}" ] || [ "${PREVIOUS_TAG}" = "${tag}" ]; then
+      continue
+    fi
+    known=0
+    image_has_class "${tag}" "${class}" || known=$?
+    if [ "${known}" -eq 1 ]; then
+      echo "[deploy] WARNING: ${tag} does not know ${switch%%:*}, the switch has no effect on it" >&2
+      continue
+    fi
+    if [ "${known}" -ne 0 ] || ! image_has_class "${PREVIOUS_TAG}" "${class}"; then
+      echo "[deploy] ${switch%%:*} must stay off until the image to return to (${PREVIOUS_TAG}) also knows it" >&2
+      return 1
+    fi
+  done
+}
+
 launch_gate_allows() {
   local tag="$1" label
-  label="$(docker image inspect --format "{{index .Config.Labels \"${LAUNCH_GATE_LABEL}\"}}" \
-    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null || true)"
+  label="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"${LAUNCH_GATE_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null)" || label=""
   if [ "${label}" != "${LAUNCH_GATE_VALUE}" ]; then
     echo "[deploy] ${tag} cannot enforce the external launch gates" >&2
     return 1
@@ -977,8 +1142,8 @@ launch_gate_allows() {
 
 db_split_allows() {
   local tag="$1" label
-  label="$(docker image inspect --format "{{index .Config.Labels \"${DB_SPLIT_LABEL}\"}}" \
-    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null || true)"
+  label="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"${DB_SPLIT_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null)" || label=""
   if [ "${label}" != "${DB_SPLIT_VALUE}" ]; then
     echo "[deploy] ${tag} cannot run the separated member and operator database runtimes" >&2
     return 1
@@ -987,8 +1152,11 @@ db_split_allows() {
 
 runtime_schema_through() {
   local label
-  label="$(docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' \
-    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null || true)"
+  if ! label="$(timeout -k 2 10 docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' \
+    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null)"; then
+    echo "[deploy] the runtime schema version of $1 could not be read" >&2
+    return 1
+  fi
   if [[ "${label}" =~ ^[1-9][0-9]{0,3}$ ]]; then
     printf '%s\n' "${label}"
   else
@@ -997,22 +1165,81 @@ runtime_schema_through() {
 }
 
 runtime_schema_allows() {
-  local floor
+  local floor through
   if [ ! -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ]; then
     return 0
   fi
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  if ! [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] \
-      || [ "$(runtime_schema_through "$1")" -lt "${floor}" ]; then
+  through="${TARGET_SCHEMA}"
+  if [ "$1" != "${IMAGE_TAG}" ]; then
+    through="$(runtime_schema_through "$1")" || return 1
+  fi
+  if ! [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] || [ "${through}" -lt "${floor}" ]; then
     echo "[deploy] $1 cannot serve the database runtime schema required by this deployment" >&2
     return 1
   fi
 }
 
+refuse_disabled_api_with_live_slots() {
+  local status running port answer
+  if [ ! -f "${API_DISABLED_FILE}" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
+    return 0
+  fi
+  for status in running paused restarting; do
+    running="$(compose_run ps --all --status "${status}" -q \
+      "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}" "${OPS_ALT_SERVICE}")" || return 1
+    if [ -n "${running}" ]; then
+      echo "[deploy] old API runtime slots are still running while ${API_DISABLED_FILE} exists; this deployment would stop every one of them" >&2
+      return 1
+    fi
+  done
+  for port in "${SLOT_PRIMARY_PORT}" "${SLOT_ALT_PORT}" "${OPS_PORT}" "${OPS_ALT_PORT}"; do
+    status=0
+    answer="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
+      "http://127.0.0.1:${port}/actuator/health/readiness" 2>/dev/null)" || status=$?
+    if [ "${answer}" != "000" ] || { [ "${status}" -ne 0 ] && [ "${status}" -ne 7 ]; }; then
+      echo "[deploy] port ${port} still answers while ${API_DISABLED_FILE} exists; this deployment would stop every API instance" >&2
+      return 1
+    fi
+  done
+}
+
+wait_for_exports() {
+  local waited=0 started="${SECONDS}" state
+  while :; do
+    if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT 'exports:' || count(*) || ':' || COALESCE(ceil(extract(epoch FROM now() - min(created_at)) / 60)::int, 0)
+  FROM public.export_job WHERE status = 'PENDING';
+SQL
+    )"; then
+      state=""
+    fi
+    waited="$(longer_wait "${waited}" "${started}")"
+    if [ "${state}" = "exports:0:0" ]; then
+      return 0
+    fi
+    if [[ ! "${state}" =~ ^exports:[0-9]+:[0-9]+$ ]]; then
+      echo "[deploy] running exports could not be checked" >&2
+      return 1
+    fi
+    if [ "${waited}" -ge "${EXPORT_WAIT_SECONDS}" ]; then
+      echo "[deploy] exports are still being generated after ${waited}s (${state}, count and oldest minutes)" >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+sync_path() {
+  sync "$1" 2>/dev/null || sync
+}
+
+SCHEMA_RISES=false
 prepare_runtime_schema_transition() {
-  local planned current running pending status container guard
+  local planned current running pending status container guard listed="" member operator
   runtime_schema_allows "${IMAGE_TAG}" || return 1
-  planned="$(runtime_schema_through "${IMAGE_TAG}")"
+  planned="${TARGET_SCHEMA}"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
     echo "[deploy] this runtime schema upgrade requires the default SSM installer with runtime schema protection" >&2
     return 1
@@ -1056,9 +1283,10 @@ SQL
     for status in running paused restarting; do
       running="$(compose_run ps --all --status "${status}" -q \
         "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}" "${OPS_ALT_SERVICE}")" || return 1
+      listed="${listed} ${running//$'\n'/ } "
       while IFS= read -r container; do
         [ -n "${container}" ] || continue
-        guard="$(docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
+        guard="$(timeout -k 2 10 docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
           "${container}")" || return 1
         if [ "${guard}" != "true" ]; then
           echo "[deploy] every existing API slot needs the terms 1.2 notice guard before this Flyway upgrade" >&2
@@ -1066,15 +1294,45 @@ SQL
         fi
       done <<<"${running}"
     done
+    read -r member operator _ <<<"${CONFIRMED_PAIR}"
+    if [ -n "${CONFIRMED_PAIR}" ] && { [[ "${listed}" != *" ${member} "* ]] || [[ "${listed}" != *" ${operator} "* ]]; }; then
+      echo "[deploy] the existing API slots could not be listed, their terms 1.2 notice guard is unknown" >&2
+      return 1
+    fi
+  fi
+  if [ "${planned}" -gt "${current}" ]; then
+    SCHEMA_RISES=true
+  fi
+  if [ "${SCHEMA_RISES}" = "true" ] && [ "${ROUTE_BROKEN}" = "true" ] && [ ! -f "${API_DISABLED_FILE}" ]; then
+    echo "[deploy] the routed instances do not answer or run different images, repair them before the database is changed" >&2
+    return 1
+  fi
+  if [ "${SCHEMA_RISES}" = "true" ] && [ "${current}" -ge 66 ]; then
+    wait_for_exports || return 1
+    if split_overlap_requested && ! payment_switch_ready; then
+      return 1
+    fi
+  fi
+  if [ "${SCHEMA_RISES}" = "true" ] && split_overlap_requested && [ ! -f "${API_DISABLED_FILE}" ]; then
+    status=0
+    confirmed_pair_unchanged || status=$?
+    if [ "${status}" -eq 2 ]; then
+      echo "[deploy] the routed instances could not be read after the waits, the database is not changed" >&2
+      return 1
+    elif [ "${status}" -ne 0 ]; then
+      echo "[deploy] the routed instances changed or are not healthy after the waits, repair them before the database is changed" >&2
+      return 1
+    fi
   fi
   if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
       [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
     pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
-    printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" &&
+    printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" && sync_path "${pending}" &&
       mv -f "${pending}" "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
   fi
   pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
-  printf '%s\n' "${planned}" > "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}"
+  printf '%s\n' "${planned}" > "${pending}" && sync_path "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}" \
+    && sync_path "${COMPOSE_DIR}"
 }
 
 db_split_query() {
@@ -1123,7 +1381,7 @@ SQL
 
 db_split_coverage() {
   local result
-  result=$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<<"${DB_SPLIT_COVERAGE_SQL}" || true)
+  result=$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<<"${DB_SPLIT_COVERAGE_SQL}") || result=""
   if [ "${result}" != "t" ]; then
     if [ "${1:-}" != "quiet" ]; then
       echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
@@ -1132,7 +1390,7 @@ db_split_coverage() {
   fi
 }
 
-apply_reviewed_split_grants() (
+run_reviewed_split() (
   local bundle_dir image_container=""
   bundle_dir="$(mktemp -d)" || exit 1
   trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
@@ -1142,17 +1400,31 @@ apply_reviewed_split_grants() (
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
     SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
     SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
-    timeout -k 10s 600s bash "${bundle_dir}/split-apply.sh" apply
+    timeout -k 10s 600s bash "${bundle_dir}/split-apply.sh" "$@"
 )
+
+reviewed_resume_number() {
+  [[ "$1" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$1" -ge 115 ] || return 1
+  case "$1" in 129 | 155 | 164) return 1 ;; esac
+}
 
 db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
-  target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^(11[5-9]|12[0-8]|13[0-2])$ ]] || return 1
+  target="${TARGET_SCHEMA}"
+  reviewed_resume_number "${target}" || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^(11[5-9]|12[0-8]|13[0-2])$ ]] || return 1
+  reviewed_resume_number "${floor}" || return 1
+  if [ "${target}" -ge 146 ]; then
+    # Only the recorded expansion for the very same image is resumable.
+    [ "${floor}" = "${target}" ] && [ -f "${PENDING_SPLIT_SCHEMA_FILE}" ] \
+      && [ ! -L "${PENDING_SPLIT_SCHEMA_FILE}" ] || return 1
+    read -r starting extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
+    [[ "${starting}" =~ ^[1-9][0-9]{2,3}$ ]] && [ "${starting}" -ge 132 ] || return 1
+    printf '%s %s %s\n' "${starting}" "${target}" "${IMAGE_TAG}" \
+      | cmp -s - "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
+  fi
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
@@ -1188,14 +1460,17 @@ db_split_preflight() {
     echo "[deploy] could not pull the database check image" >&2
     return 1
   fi
+  if [ "${SPLIT_ACTIVE}" = "true" ] && split_overlap_requested && ! connection_limits_allow; then
+    return 1
+  fi
   result=$(db_split_query "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" \
-    -v role=sairo_member_runtime -v operator=false <<<"${DB_SPLIT_ROLE_CHECK_SQL}" || true)
+    -v role=sairo_member_runtime -v operator=false <<<"${DB_SPLIT_ROLE_CHECK_SQL}") || result=""
   if [ "${result}" != "t" ]; then
     echo "[deploy] sairo_member_runtime failed the login, attribute, PUBLIC privilege or grant check" >&2
     return 1
   fi
   result=$(db_split_query "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" \
-    -v role=sairo_operator_runtime -v operator=true <<<"${DB_SPLIT_ROLE_CHECK_SQL}" || true)
+    -v role=sairo_operator_runtime -v operator=true <<<"${DB_SPLIT_ROLE_CHECK_SQL}") || result=""
   if [ "${result}" != "t" ]; then
     echo "[deploy] sairo_operator_runtime failed the login, attribute, PUBLIC privilege or grant check" >&2
     return 1
@@ -1206,8 +1481,8 @@ run_migration() {
   local tag="$1"
   local status=0 leftover container
   local -a migration_env=()
-  if [ "${SPLIT_FLOW}" = "split" ] && [ "$(runtime_schema_through "${tag}")" -ge 115 ]; then
-    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'")
+  if [ "${SPLIT_FLOW}" = "split" ] && [ "${TARGET_SCHEMA}" -ge 115 ]; then
+    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET lock_timeout = '3s'; SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'")
   fi
   echo "[deploy] running migration for ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
@@ -1229,12 +1504,12 @@ run_migration() {
 
 compose_run() {
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" "$@"
+    timeout -k 5 30 docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" "$@"
 }
 
 deploy_tag() {
   local tag="$1"
-  local service="$2"
+  local service="$2" status=0
   echo "[deploy] pulling ${tag} for ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     timeout -k 5s 600s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull "${service}"
@@ -1243,27 +1518,43 @@ deploy_tag() {
   fi
   echo "[deploy] starting ${tag} as ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
+    timeout -k 5 "${START_COMMAND_SECONDS}" docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}" \
+    || status=$?
+  if { [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; } && [ "${SPLIT_FLOW}" = "split" ]; then
+    PAIR_UNREAD=true
+    echo "[deploy] ACTION REQUIRED: the start of ${service} was not confirmed in ${START_COMMAND_SECONDS}s and may still finish, no instance is stopped" >&2
+  fi
+  return "${status}"
 }
 
+SPLIT_RELEASE_DIGEST=""
+VERIFIED_RUNTIME_DIGEST=""
+RUNTIME_UNREAD=false
+PAIR_UNREAD=false
+
 report_runtime() {
+  VERIFIED_RUNTIME_DIGEST=""
+  RUNTIME_UNREAD=false
   local container_id image_id expected_id actual_image expected_image image_digest java_release
   expected_image="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
   container_id="$(
     IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-      timeout -k 5s 15s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" ps -q "$1" 2>/dev/null || true
-  )"
+      timeout -k 5s 15s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" ps -q "$1" 2>/dev/null
+  )" || { RUNTIME_UNREAD=true; container_id=""; }
   if [ -z "${container_id}" ]; then
     echo "[deploy] runtime identity unavailable: no container ID for $1"
     return
   fi
-  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}' "${container_id}" 2>/dev/null || true)"
-  image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null || true)"
-  expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null || true)"
-  image_digest="$(
-    timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null \
-      | awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' || true
-  )"
+  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}|' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; actual_image=""; }
+  image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; image_id=""; }
+  expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null)" || { RUNTIME_UNREAD=true; expected_id=""; }
+  if ! [[ "${actual_image}" == *"|" && "${image_id}" =~ ^sha256:[0-9a-f]{64}$ && "${expected_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    RUNTIME_UNREAD=true
+  fi
+  actual_image="${actual_image%|}"
+  image_digest="$(timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null)" \
+    || { RUNTIME_UNREAD=true; image_digest=""; }
+  image_digest="$(awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' <<<"${image_digest}")"
   if [ "${actual_image}" != "${expected_image}" ] || [ -z "${image_id}" ] \
     || [ "${image_id}" != "${expected_id}" ]; then
     echo "[deploy] runtime identity UNVERIFIED: container image differs from requested tag"
@@ -1271,10 +1562,9 @@ report_runtime() {
   fi
   echo "[deploy] runtime image ID: ${image_id}"
   echo "[deploy] runtime image digest: ${image_digest:-unavailable}"
-  java_release="$(
-    timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null \
-      | grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' || true
-  )"
+  java_release="$(timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null)" \
+    || { RUNTIME_UNREAD=true; java_release=""; }
+  java_release="$(grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' <<<"${java_release}" || true)"
   if [ -z "${java_release}" ]; then
     echo "[deploy] runtime JVM release metadata unavailable"
     return
@@ -1286,13 +1576,49 @@ report_runtime() {
     echo "[deploy] runtime identity UNVERIFIED: digest or patched JVM metadata is missing"
     return
   fi
+  VERIFIED_RUNTIME_DIGEST="${image_digest##*@}"
   echo "[deploy] runtime identity VERIFIED for requested image and patched JVM"
+}
+
+# Both live routes must serve the same immutable build. A health probe alone
+# cannot distinguish a stale container or a tag resolved to different images.
+verify_split_slot() {
+  local service="$1" phase="$2"
+  report_runtime "${service}" || return 1
+  if [ "${RUNTIME_UNREAD}" = "true" ]; then
+    PAIR_UNREAD=true
+    echo "[deploy] ACTION REQUIRED: ${service} could not be read for ${phase}, no instance is stopped" >&2
+    return 2
+  fi
+  if [[ ! "${VERIFIED_RUNTIME_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] \
+    || { [ -n "${SPLIT_RELEASE_DIGEST}" ] && [ "${VERIFIED_RUNTIME_DIGEST}" != "${SPLIT_RELEASE_DIGEST}" ]; }; then
+    echo "[deploy] refusing ${phase}: ${service} runtime identity missing or inconsistent" >&2
+    return 1
+  fi
+  SPLIT_RELEASE_DIGEST="${VERIFIED_RUNTIME_DIGEST}"
+  echo "[deploy] verified ${phase} ${service} ${IMAGE_TAG} ${SPLIT_RELEASE_DIGEST}"
+}
+
+verify_switch_pair() {
+  verify_split_slot "${TARGET_SERVICE}" member-ready \
+    && verify_split_slot "${OPS_TARGET_SERVICE}" operator-live \
+    && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness \
+    && probe_slot "${OPS_TARGET_PORT}" /api/ops/me 401
 }
 
 # Only reports healthy once the slot's own port answers both the aggregate
 # health and the readiness probe on HEALTH_STABLE_PASSES consecutive checks, so
 # an instance that answers once and then drops out again is not promoted.
 HEALTH_STABLE_PASSES=3
+check_slot_health() {
+  local port="$1" path="$2" result
+  result="$(curl -fsS --max-time 5 --noproxy '*' --max-filesize 32768 \
+    -w '\n%{response_code}' "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
+  [[ "${result}" == *$'\n200' ]] || return 1
+  jq -se 'length == 1 and .[0].status == "UP"' \
+    >/dev/null 2>&1 <<<"${result%$'\n200'}" || return 1
+}
+
 wait_for_healthy() {
   local port="$1"
   local passes=0 deadline=$((SECONDS + HEALTH_WAIT_SECONDS + 15))
@@ -1300,8 +1626,8 @@ wait_for_healthy() {
     if [ "${SECONDS}" -ge "${deadline}" ]; then
       return 1
     fi
-    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health" >/dev/null 2>&1 \
-      && curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health/readiness" >/dev/null 2>&1; then
+    if check_slot_health "${port}" /actuator/health \
+      && check_slot_health "${port}" /actuator/health/readiness; then
       passes=$((passes + 1))
       if [ "${passes}" -ge "${HEALTH_STABLE_PASSES}" ]; then
         return 0
@@ -1316,7 +1642,7 @@ wait_for_healthy() {
 
 probe_slot() {
   local port="$1" path="$2" expected="$3" code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${port}${path}" 2>/dev/null || true)"
+  code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
   if [ "${code}" != "${expected}" ]; then
     echo "[deploy] port ${port} answered ${code:-nothing} for ${path}, ${expected} expected" >&2
     return 1
@@ -1331,26 +1657,67 @@ operator_slot_ready() {
   wait_for_healthy "$1" && probe_slot "$1" /api/ops/me 401
 }
 
+established_connections() {
+  local listing
+  listing="$(ss -Htn state established dst "127.0.0.1:$1" 2>/dev/null)" || return 1
+  grep -c . <<<"${listing}" || true
+}
+
+old_nginx_workers() {
+  { grep -las '^nginx: worker process is shutting down' "${PROC_DIR}"/[0-9]*/cmdline 2>/dev/null || true; } | wc -l | tr -d ' '
+}
+
 drain_connections() {
-  local port="$1" waited=0 listing active
+  local port="$1" waited=0 started active workers limit settled=false
   sleep "${DRAIN_SECONDS}"
+  started="${SECONDS}"
   while :; do
-    if ! listing="$(ss -Htn state established dst "127.0.0.1:${port}" 2>/dev/null)"; then
+    if ! active="$(established_connections "${port}")"; then
       echo "[deploy] open connections to port ${port} could not be checked" >&2
       return 1
     fi
-    active="$(grep -c . <<<"${listing}" || true)"
-    if [ "${active}" = "0" ]; then
+    workers="$(old_nginx_workers)"
+    if [ "${active}" = "0" ] && [ "${workers}" = "0" ]; then
+      if [ "${settled}" = "true" ]; then
+        return 0
+      fi
       sleep "${REQUEST_SETTLE_SECONDS}"
-      return 0
+      settled=true
+      continue
     fi
-    if [ "${waited}" -ge "${DRAIN_MAX_SECONDS}" ]; then
-      echo "[deploy] ${active} connections to port ${port} remain after ${waited}s" >&2
+    settled=false
+    limit="${DRAIN_MAX_SECONDS}"
+    if [ "${active}" = "0" ]; then
+      limit="${OLD_WORKER_MAX_SECONDS}"
+    fi
+    waited="$(longer_wait "${waited}" "${started}")"
+    if [ "${waited}" -ge "${limit}" ]; then
+      echo "[deploy] ${active} connections to port ${port} and ${workers} nginx workers of an earlier route remain after ${waited}s" >&2
       return 1
     fi
     sleep 1
     waited=$((waited + 1))
   done
+}
+
+port_can_stop() {
+  route_serves_without "$1" 1 && [ "$(old_nginx_workers)" = "0" ] \
+    && [ "$(established_connections "$1")" = "0" ]
+}
+
+sending_payments() {
+  cat <<'SQL'
+((SELECT count(*) FROM pg_locks l JOIN pg_stat_activity s ON s.pid = l.pid
+   WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ShareLock'
+     AND s.application_name = 'sairo-payment-send-lock') +
+ (SELECT count(*) FROM public.billing_charge_attempt a
+   WHERE a.result = 'PROCESSING' AND a.attempted_at >= now() - interval '5 minutes') +
+ (SELECT count(*) FROM public.refund_request f
+   WHERE f.status = 'PROCESSING' AND f.pg_requested_at >= now() - interval '5 minutes') +
+ (SELECT count(*) FROM public.system_job_run j
+   WHERE j.job_name = 'import-support-payment' AND j.status = 'RUNNING'
+     AND j.started_at >= now() - interval '70 minutes'))
+SQL
 }
 
 work_query() {
@@ -1361,16 +1728,142 @@ SELECT 'imports:' || (SELECT count(*) FROM public.import_batch b
              OR EXISTS (SELECT 1 FROM public.import_row_result r
                          WHERE r.batch_id = b.id AND r.updated_at >= now() - interval '60 minutes'))) ||
        ';locks:' || (SELECT count(*) FROM public.shedlock l
-         WHERE l.locked_by IN ($1) AND l.lock_until > timezone('utc', now())) ||
-       ';charges:' || (SELECT count(*) FROM public.billing_charge_attempt a
-         WHERE a.result = 'PROCESSING' AND a.attempted_at >= now() - interval '2 minutes') +
-       (SELECT count(*) FROM public.refund_request f
-         WHERE f.status = 'PROCESSING' AND f.pg_requested_at >= now() - interval '2 minutes');
+         WHERE l.locked_by IN ($1)
+           AND (l.lock_until > timezone('utc', now())
+             OR (l.name = 'billing-cycle' AND l.lock_until - l.locked_at >= interval '29 minutes'
+               AND l.lock_until > timezone('utc', now()) - interval '60 minutes'))) ||
+       ';charges:' || $(sending_payments);
 SQL
 }
 
+longer_wait() {
+  local elapsed=$((SECONDS - $2))
+  if [ "${elapsed}" -gt "$1" ]; then echo "${elapsed}"; else echo "$1"; fi
+}
+
+payment_switch_ready() {
+  local waited=0 started="${SECONDS}" state
+  while :; do
+    if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
+SELECT CASE WHEN $(sending_payments) > 0 THEN 'payment-gate:busy' ELSE 'payment-gate:idle' END;
+SQL
+    )"; then
+      state=""
+    fi
+    waited="$(longer_wait "${waited}" "${started}")"
+    case "${state}" in
+      payment-gate:idle) return 0 ;;
+      payment-gate:busy) ;;
+      *)
+        echo "[deploy] payment state is unavailable, refusing route change" >&2
+        return 1
+        ;;
+    esac
+    if [ "${waited}" -ge "${PAYMENT_SWITCH_WAIT_SECONDS}" ]; then
+      echo "[deploy] a payment is still being sent after ${waited}s, refusing route change" >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+connection_limits_allow() {
+  local limits
+  limits="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT 'connection-limits:' || COALESCE(max(rolconnlimit) FILTER (WHERE rolname = 'sairo_member_runtime'), 0) ||
+       ':' || COALESCE(max(rolconnlimit) FILTER (WHERE rolname = 'sairo_operator_runtime'), 0)
+  FROM pg_roles;
+SQL
+  )" || limits=""
+  if [[ ! "${limits}" =~ ^connection-limits:(-?[0-9]+):(-?[0-9]+)$ ]]; then
+    echo "[deploy] the database connection limits of the runtime roles could not be checked" >&2
+    return 1
+  fi
+  if { [ "${BASH_REMATCH[1]}" -ge 0 ] && [ "${BASH_REMATCH[1]}" -lt "${MEMBER_PAIR_CONNECTIONS}" ]; } \
+    || { [ "${BASH_REMATCH[2]}" -ge 0 ] && [ "${BASH_REMATCH[2]}" -lt "${OPERATOR_PAIR_CONNECTIONS}" ]; }; then
+    echo "[deploy] ACTION REQUIRED: raise the limits first with ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35 and ALTER ROLE sairo_operator_runtime CONNECTION LIMIT 25" >&2
+    echo "[deploy] two instances need ${MEMBER_PAIR_CONNECTIONS} member and ${OPERATOR_PAIR_CONNECTIONS} operator database connections, the role limits are ${BASH_REMATCH[1]} and ${BASH_REMATCH[2]}" >&2
+    return 1
+  fi
+}
+
+wait_for_connections() {
+  local role="$1" need="$2" waited=0 started="${SECONDS}" state
+  while :; do
+    if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
+SELECT 'free-connections:' || CASE WHEN r.rolconnlimit < 0 THEN 1000
+         ELSE greatest(r.rolconnlimit - (SELECT count(*) FROM pg_stat_activity a WHERE a.usesysid = r.oid), 0) END
+  FROM pg_roles r WHERE r.rolname = '${role}';
+SQL
+    )"; then
+      state=""
+    fi
+    waited="$(longer_wait "${waited}" "${started}")"
+    if [[ ! "${state}" =~ ^free-connections:([0-9]+)$ ]]; then
+      echo "[deploy] free database connections of ${role} could not be checked" >&2
+      return 1
+    fi
+    if [ "${BASH_REMATCH[1]}" -ge "${need}" ]; then
+      return 0
+    fi
+    if [ "${waited}" -ge "${CONNECTION_WAIT_SECONDS}" ]; then
+      echo "[deploy] ${role} has ${BASH_REMATCH[1]} free database connections after ${waited}s, a second instance needs ${need}" >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+billing_cycle_state() {
+  DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT 'billing-cycle:' || COALESCE((SELECT CASE
+         WHEN l.lock_until > timezone('utc', now())
+           THEN 'running:' || ceil(extract(epoch FROM l.lock_until - timezone('utc', now())))::int
+         WHEN l.lock_until - l.locked_at >= interval '29 minutes'
+           AND l.lock_until > timezone('utc', now()) - interval '60 minutes' THEN 'overrun'
+         ELSE 'idle' END
+  FROM public.shedlock l WHERE l.name = 'billing-cycle'), 'idle');
+SQL
+}
+
+wait_for_billing_cycle() {
+  local waited=0 started="${SECONDS}" state
+  while :; do
+    state="$(billing_cycle_state)" || state=""
+    waited="$(longer_wait "${waited}" "${started}")"
+    case "${state}" in
+      billing-cycle:idle) return 0 ;;
+      billing-cycle:running:* | billing-cycle:overrun) ;;
+      *)
+        echo "[deploy] the previous billing cycle could not be checked" >&2
+        return 1
+        ;;
+    esac
+    if [ "${waited}" -ge "${BILLING_CYCLE_WAIT_SECONDS}" ]; then
+      echo "[deploy] the previous billing cycle has not ended after ${waited}s (${state})" >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
 running_work() {
-  work_query "$1" | db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
+  work_query "$1" | DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
+}
+
+wait_until_stopped() {
+  local started="$2" left
+  for _ in $(seq 1 "$((STOP_CONFIRM_SECONDS / 3))"); do
+    left="$(slot_container "$1")" || return 1
+    if [ -z "${left}" ] || [ $((SECONDS - started)) -ge "${STOP_CONFIRM_SECONDS}" ]; then
+      break
+    fi
+    sleep 3
+  done
+  echo "${left}"
 }
 
 # Scheduled jobs, imports, charges and refunds each commit a row before their
@@ -1380,16 +1873,16 @@ running_work() {
 # hold is released and tried again. No row changes, and the hold ends with this
 # connection if the script dies.
 stop_without_new_jobs() {
-  local service="$1" hosts="$2" answer="" opened="" remaining="" status=1 fence_pid fence_in fence_out
+  local service="$1" hosts="$2" port="${3:-}" answer="" opened="" remaining="" held="" left="" status=1 asked fence_pid fence_in fence_out
   trap '' PIPE
-  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=180 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
+  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=420 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
   exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
   eval "exec ${WORK_FENCE[1]}>&-"
   { {
-    echo "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '170s'; LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE NOWAIT;"
+    echo "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '200s'; SET LOCAL statement_timeout = '30s'; LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request, public.system_job_run IN SHARE ROW EXCLUSIVE MODE NOWAIT;"
     work_query "${hosts}"
-    echo "SELECT 'opened:' || COALESCE(string_agg(quote_literal(l.virtualtransaction), ','), quote_literal('none')) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'virtualxid' AND l.granted AND a.datname = current_database() AND a.usename NOT IN (current_user, 'rdsadmin');"
+    echo "SELECT 'opened:' || COALESCE(string_agg(quote_literal(l.virtualtransaction), ','), quote_literal('none')) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'virtualxid' AND l.granted AND a.datname = current_database() AND a.usename NOT IN (session_user, 'rdsadmin');"
   } >&"${fence_in}"; } 2>/dev/null || true
   read -r -t 45 answer <&"${fence_out}" || answer=""
   read -r -t 15 opened <&"${fence_out}" || opened=""
@@ -1398,14 +1891,26 @@ stop_without_new_jobs() {
     { echo "SELECT 'remaining:' || count(*) FROM pg_locks WHERE locktype = 'virtualxid' AND granted AND virtualtransaction IN (${BASH_REMATCH[1]});" >&"${fence_in}"; } 2>/dev/null || true
     read -r -t 15 remaining <&"${fence_out}" || remaining=""
   fi
-  if [ "${remaining}" = "remaining:0" ] && kill -0 "${fence_pid}" 2>/dev/null; then
-    if stop_service "${service}"; then
-      status=0
-      if ! kill -0 "${fence_pid}" 2>/dev/null; then
-        echo "[deploy] ACTION REQUIRED: the scheduled job hold ended before ${service} stopped, check its last jobs" >&2
-      fi
-    else
-      status=2
+  if [ "${remaining}" = "remaining:0" ] && { [ -z "${port}" ] || port_can_stop "${port}"; }; then
+    { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
+    read -r -t 15 held <&"${fence_out}" || held=""
+  fi
+  if [ "${held}" = "held" ] && [ "${NGINX_UNCERTAIN}" = "true" ]; then
+    stop_service "${service}" || status=2
+  elif [ "${held}" = "held" ]; then
+    asked="${SECONDS}"
+    stop_service "${service}" || left="$(wait_until_stopped "${service}" "${asked}")" || left=unknown
+    { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
+    read -r -t 15 held <&"${fence_out}" || held=""
+    status=0
+    if [ "${left}" = "unknown" ]; then
+      status=3
+      echo "[deploy] ACTION REQUIRED: the stop of ${service} could not be confirmed, check its state and its last jobs" >&2
+    elif [ "${held}" != "held" ]; then
+      status=3
+      echo "[deploy] ACTION REQUIRED: the scheduled job hold ended before ${service} stopped, check its last jobs" >&2
+    elif [ -n "${left}" ]; then
+      status=3
     fi
   fi
   exec {fence_in}>&- {fence_out}<&-
@@ -1416,25 +1921,28 @@ stop_without_new_jobs() {
 
 
 drain_work_and_stop() {
-  local service="$1" containers="$2" purpose="$3" waited=0 outcome answer first=true container host hosts=""
+  local service="$1" containers="$2" purpose="$3" port="${4:-}" waited=0 started="${SECONDS}" outcome answer first=true container host hosts=""
   while IFS= read -r container; do
     [ -n "${container}" ] || continue
-    host="$(docker inspect --format '{{.Config.Hostname}}' "${container}")" || return 1
-    [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
-    hosts="${hosts:+${hosts},}'${host}'"
+    host="$(timeout -k 2 10 docker inspect --format '{{.Config.Hostname}}|' "${container}")" || return 1
+    if ! [[ "${host}" =~ ^[A-Za-z0-9._-]+\|$ ]]; then
+      echo "[deploy] the host name of ${service} could not be read" >&2
+      return 1
+    fi
+    hosts="${hosts:+${hosts},}'${host%|}'"
   done <<<"${containers}"
   while :; do
-    answer="$(running_work "${hosts}" || true)"
+    answer="$(running_work "${hosts}")" || answer=""
     if [[ ! "${answer}" =~ ^imports:[0-9]+\;locks:[0-9]+\;charges:[0-9]+$ ]]; then
       echo "[deploy] running imports, scheduled jobs and charges could not be checked" >&2
       return 1
     fi
     if [ "${answer}" = "${IDLE_WORK}" ]; then
-      if [ "${purpose}" != "recovery" ] && ! require_change_window 120 "stopping ${service}"; then
+      if ! require_change_window 240 "stopping ${service} (${purpose})"; then
         return 1
       fi
       outcome=0
-      stop_without_new_jobs "${service}" "${hosts}" || outcome=$?
+      stop_without_new_jobs "${service}" "${hosts}" "${port}" || outcome=$?
       if [ "${outcome}" -ne 1 ]; then
         return "${outcome}"
       fi
@@ -1443,6 +1951,7 @@ drain_work_and_stop() {
       echo "[deploy] waiting for running imports, scheduled jobs and charges to finish"
       first=false
     fi
+    waited="$(longer_wait "${waited}" "${started}")"
     if [ "${waited}" -ge "${WORK_DRAIN_SECONDS}" ]; then
       echo "[deploy] running imports, scheduled jobs or charges remain after ${waited}s" >&2
       return 1
@@ -1452,15 +1961,29 @@ drain_work_and_stop() {
   done
 }
 
+STOPPED_UNPROTECTED=false
 retire_service() {
-  local port="$1" service="$2" purpose="${3:-release}" containers
-  if [ "${NGINX_UNCERTAIN}" != "true" ] \
+  local port="$1" service="$2" purpose="${3:-release}" containers outcome
+  if [ "${NGINX_UNCERTAIN}" != "true" ] && [ "${PAIR_UNREAD}" != "true" ] \
     && containers="$(compose_run ps --status running --status restarting --status paused -q "${service}")"; then
     if [ -z "${containers}" ]; then
       return 0
     fi
-    if drain_connections "${port}" && drain_work_and_stop "${service}" "${containers}" "${purpose}"; then
-      return 0
+    if route_serves_without "${port}" 3 && drain_connections "${port}"; then
+      outcome=0
+      drain_work_and_stop "${service}" "${containers}" "${purpose}" "${port}" || outcome=$?
+      if [ "${outcome}" -eq 0 ]; then
+        return 0
+      fi
+      if [ "${outcome}" -eq 3 ]; then
+        STOPPED_UNPROTECTED=true
+        if containers="$(slot_container "${service}")" && [ -z "${containers}" ]; then
+          echo "[deploy] ACTION REQUIRED: ${service} is stopped but was not protected until it ended" >&2
+        else
+          echo "[deploy] ACTION REQUIRED: ${service} was asked to stop and may still end without protection" >&2
+        fi
+        return 3
+      fi
     fi
   fi
   echo "[deploy] ACTION REQUIRED: ${service} is left running; stop it once it has no traffic and no running work" >&2
@@ -1473,7 +1996,7 @@ stop_service() {
     return 1
   fi
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
+    timeout -k 5 "${STOP_COMMAND_SECONDS}" docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
 }
 
 service_for_port() {
@@ -1481,6 +2004,14 @@ service_for_port() {
     echo "${SLOT_ALT_SERVICE}"
   else
     echo "${SLOT_PRIMARY_SERVICE}"
+  fi
+}
+
+operator_for_port() {
+  if [ "$1" = "${OPS_ALT_PORT}" ]; then
+    echo "${OPS_ALT_SERVICE}"
+  else
+    echo "${OPS_SERVICE}"
   fi
 }
 
@@ -1493,7 +2024,10 @@ other_port() {
 }
 
 available_memory_mb() {
-  awk '/^MemAvailable:/ {print int($2 / 1024)}' "${MEMINFO_FILE}" 2>/dev/null || true
+  local available
+  available="$(awk '/^MemAvailable:/ && $2 ~ /^[0-9]+$/ && $3 == "kB" {print int($2 / 1024)}' "${MEMINFO_FILE}" 2>/dev/null)" \
+    || available=""
+  echo "${available}"
 }
 
 # ---- nginx upstream management ------------------------------------------------
@@ -1503,9 +2037,9 @@ available_memory_mb() {
 
 nginx_reload() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl reload nginx
+    timeout -k 5s 30s systemctl reload nginx
   else
-    nginx -s reload
+    timeout -k 5s 30s nginx -s reload
   fi
 }
 
@@ -1551,6 +2085,117 @@ nginx_current_ops_port() {
     "${NGINX_ROUTE_CONF}" 2>/dev/null | head -n 1
 }
 
+nginx_open_port() {
+  sed -n '/upstream '"$1"' /,/}/s/^[[:space:]]*server 127\.0\.0\.1:\([0-9][0-9]*\) max_fails=0;.*/\1/p' \
+    "$2" 2>/dev/null | head -n 1
+}
+
+nginx_route_marker() {
+  sed -n 's/^ *return 200 "\(route-[0-9a-z-]*\)";$/\1/p' "${NGINX_UPSTREAM_CONF}" 2>/dev/null || true
+}
+
+route_serves_without() {
+  local stopping="$1" attempts="$2" marker running member operator=""
+  marker="$(nginx_route_marker)"
+  if [ -n "${marker}" ]; then
+    running="$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null)" || running=""
+    if [ -z "${running}" ]; then
+      echo "[deploy] the running nginx route could not be read" >&2
+      return 2
+    elif [ "${running}" != "${marker}" ]; then
+      echo "[deploy] the running nginx route differs from its configuration" >&2
+      return 1
+    fi
+  elif [ "${SPLIT_ACTIVE}" = "true" ] || [ "${FIRST_SPLIT_COMMITTED}" = "true" ]; then
+    echo "[deploy] the route marker could not be read from the nginx configuration" >&2
+    return 2
+  fi
+  if [ -z "$(nginx_current_port || true)" ]; then
+    echo "[deploy] the live member port could not be read from nginx" >&2
+    return 2
+  fi
+  member="$(nginx_open_port sairo_api "${NGINX_UPSTREAM_CONF}" || true)"
+  if [ -f "${NGINX_ROUTE_CONF}" ]; then
+    operator="$(nginx_open_port sairo_ops "${NGINX_ROUTE_CONF}" || true)"
+    if [ -z "$(nginx_current_ops_port || true)" ]; then
+      echo "[deploy] the live operator port could not be read from nginx" >&2
+      return 2
+    fi
+  elif [ "${SPLIT_FLOW}" = "split" ] && [ "${FIRST_SPLIT}" != "true" ]; then
+    echo "[deploy] the operator route file is missing" >&2
+    return 2
+  fi
+  if [ "${member}" = "${stopping}" ] || [ "${operator}" = "${stopping}" ]; then
+    echo "[deploy] nginx still routes to port ${stopping}" >&2
+    return 1
+  fi
+  if [ "${ROUTE_BROKEN}" = "true" ]; then
+    return 0
+  fi
+  while :; do
+    if { [ -z "${member}" ] || { check_slot_health "${member}" /actuator/health/readiness && probe_slot "${member}" /api/me 401; }; } \
+      && { [ -z "${operator}" ] || { check_slot_health "${operator}" /actuator/health/readiness && probe_slot "${operator}" /api/ops/me 401; }; }; then
+      return 0
+    fi
+    attempts=$((attempts - 1))
+    if [ "${attempts}" -le 0 ]; then
+      echo "[deploy] a routed instance does not answer, port ${stopping} is kept" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+nginx_file_complete() {
+  [ "$(tail -n 1 "$1" 2>/dev/null)" = "}" ] \
+    && grep -qE "^[[:space:]]*server 127\.0\.0\.1:$2 max_fails=0( down)?;" "$1"
+}
+
+install_nginx_file() {
+  local source="$1" target temp
+  target="$(readlink -f "$2")" || return 1
+  temp="$(mktemp "${target%/*}/.${target##*/}.XXXXXX")" || return 1
+  if cp -p "${source}" "${temp}" && { sync "${temp}" 2>/dev/null || sync; } && mv -f "${temp}" "${target}"; then
+    sync "${target%/*}" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "${temp}"
+  return 1
+}
+
+keep_nginx_files() {
+  mkdir -p "${NGINX_LAST_GOOD_DIR}" \
+    && install_nginx_file "${NGINX_UPSTREAM_CONF}" "${NGINX_LAST_GOOD_DIR}/upstream" \
+    && install_nginx_file "${NGINX_ROUTE_CONF}" "${NGINX_LAST_GOOD_DIR}/route"
+}
+
+recover_nginx_files() {
+  local kept_member kept_operator running
+  rm -f "${NGINX_UPSTREAM_CONF%/*}"/.sairo-api-*.conf.??????
+  if [ ! -f "${NGINX_LAST_GOOD_DIR}/upstream" ] || [ ! -f "${NGINX_LAST_GOOD_DIR}/route" ]; then
+    return 0
+  fi
+  if nginx_file_complete "${NGINX_UPSTREAM_CONF}" '[0-9]+' && nginx_file_complete "${NGINX_ROUTE_CONF}" '[0-9]+'; then
+    return 0
+  fi
+  kept_member="$(nginx_open_port sairo_api "${NGINX_LAST_GOOD_DIR}/upstream" || true)"
+  kept_operator="$(nginx_open_port sairo_ops "${NGINX_LAST_GOOD_DIR}/route" || true)"
+  if ! nginx_file_complete "${NGINX_LAST_GOOD_DIR}/upstream" "${kept_member:-none}" \
+    || ! nginx_file_complete "${NGINX_LAST_GOOD_DIR}/route" "${kept_operator:-none}"; then
+    echo "[deploy] ACTION REQUIRED: the nginx route files and their kept copies are both incomplete" >&2
+    return 1
+  fi
+  running="$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)"
+  if [ -n "${running}" ] && [[ ! "${running}" =~ ^route-[0-9a-f]{12}-${kept_member}-${kept_operator}-[0-9]+$ ]]; then
+    echo "[deploy] ACTION REQUIRED: the nginx route files are incomplete and nginx runs another route than the kept copies" >&2
+    return 1
+  fi
+  require_change_window 300 "restoring the nginx route files" || return 1
+  echo "[deploy] the nginx route files are incomplete, restoring the last confirmed ones" >&2
+  install_nginx_file "${NGINX_LAST_GOOD_DIR}/upstream" "${NGINX_UPSTREAM_CONF}" \
+    && install_nginx_file "${NGINX_LAST_GOOD_DIR}/route" "${NGINX_ROUTE_CONF}"
+}
+
 nginx_routing_ready() {
   [ -f "${NGINX_UPSTREAM_CONF}" ] \
     && grep -rqE 'proxy_pass[[:space:]]+http://(sairo_api|[$]sairo_upstream)' "${NGINX_DIR}" 2>/dev/null
@@ -1558,18 +2203,44 @@ nginx_routing_ready() {
 
 # Succeeds only when nginx accepts the config, reloads, and the backup
 # listener of the freshly loaded config answers 503.
+nginx_time_left() {
+  local now
+  [ "${MAINTENANCE_ACTIVE}" != "true" ] || return 0
+  now="$(date -u +%s)" || return 1
+  now=$((now + CLOCK_AHEAD_SECONDS))
+  if [ "$((25200 - (now + 32400) % 86400))" -lt "$1" ] || [ "$((1799618400 - now))" -lt "$1" ]; then
+    echo "[deploy] less than $1s left in the production change window, nginx is not changed" >&2
+    return 1
+  fi
+}
+
+NGINX_RELOADED=false
+ROUTE_BROKEN=false
 nginx_validate_and_reload() {
-  nginx -t >/dev/null 2>&1 || return 1
+  timeout -k 5s 20s nginx -t >/dev/null 2>&1 || return 1
+  nginx_time_left "${NGINX_RELOAD_SECONDS}" || return 1
+  NGINX_RELOADED=true
   nginx_reload >/dev/null 2>&1 || return 1
-  local code expected
-  expected="$(sed -n 's/^ *return 200 "\(route-[0-9a-z-]*\)";$/\1/p' "${NGINX_UPSTREAM_CONF}" 2>/dev/null || true)"
+  # During a graceful reload different workers can still answer on the
+  # old route. A single hit on the new marker is not a settled handoff.
+  local code expected stable=0
+  expected="$(nginx_route_marker)"
+  if [ -z "${expected}" ] && [ "${SPLIT_ACTIVE}" = "true" ]; then
+    echo "[deploy] the route marker could not be read from the nginx configuration" >&2
+    return 1
+  fi
   for _ in 1 2 3 4 5; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
       "http://127.0.0.1:${MAINTENANCE_PORT}/" 2>/dev/null || true)
     if [ "${code}" = "503" ] && { [ -z "${expected}" ] \
       || [ "$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)" = "${expected}" ]; }; then
-      NGINX_UNCERTAIN=false
-      return 0
+      stable=$((stable + 1))
+      if [ "${stable}" -ge 3 ]; then
+        NGINX_UNCERTAIN=false
+        return 0
+      fi
+    else
+      stable=0
     fi
     sleep 1
   done
@@ -1586,14 +2257,21 @@ nginx_switch_port() {
     rm -f "${saved}"
     return 1
   fi
-  if { render_upstream_conf "${port}" "${state}" > "${NGINX_UPSTREAM_CONF}" \
-    && chmod 644 "${NGINX_UPSTREAM_CONF}" \
+  if { render_upstream_conf "${port}" "${state}" > "${saved}.next" \
+    && nginx_file_complete "${saved}.next" "${port}" \
+    && chmod 644 "${saved}.next" \
+    && install_nginx_file "${saved}.next" "${NGINX_UPSTREAM_CONF}" \
     && nginx_validate_and_reload; }; then
-    rm -f "${saved}"
+    rm -f "${saved}" "${saved}.next"
     return 0
   fi
+  rm -f "${saved}.next"
   echo "[deploy] nginx did not accept the switch to port ${port}, restoring the previous upstream" >&2
-  cp -p "${saved}" "${NGINX_UPSTREAM_CONF}"
+  if ! install_nginx_file "${saved}" "${NGINX_UPSTREAM_CONF}"; then
+    NGINX_UNCERTAIN=true
+    echo "[deploy] ACTION REQUIRED: the previous nginx upstream could not be restored, it is kept in ${saved}" >&2
+    return 1
+  fi
   rm -f "${saved}"
   if ! nginx_validate_and_reload; then
     NGINX_UNCERTAIN=true
@@ -1643,6 +2321,7 @@ nginx_apply() {
     echo "[deploy] an nginx proxy_pass to the managed upstream carries a URI, path routing is refused" >&2
     return 1
   fi
+  NGINX_RELOADED=false
   saved=$(mktemp -d "${COMPOSE_DIR}/nginx-routing.XXXXXX") || return 1
   if ! cp -p "${NGINX_UPSTREAM_CONF}" "${saved}/upstream" || ! : > "${saved}/manifest"; then
     rm -rf "${saved}"
@@ -1660,14 +2339,27 @@ nginx_apply() {
     printf '%s\t%s\n' "${index}" "${file}" >> "${saved}/manifest"
     index=$((index + 1))
   done
-  { render_upstream_conf "${port}" "${state}" > "${NGINX_UPSTREAM_CONF}" \
-    && chmod 644 "${NGINX_UPSTREAM_CONF}"; } || applied=false
+  { render_upstream_conf "${port}" "${state}" > "${saved}/next-upstream" \
+    && nginx_file_complete "${saved}/next-upstream" "${port}" \
+    && chmod 644 "${saved}/next-upstream"; } || applied=false
   if [ "${routing}" = "split" ]; then
-    { render_route_conf "${ops_state}" > "${NGINX_ROUTE_CONF}" && chmod 644 "${NGINX_ROUTE_CONF}"; } || applied=false
+    { render_route_conf "${ops_state}" > "${saved}/next-route" \
+      && nginx_file_complete "${saved}/next-route" "${OPS_ROUTE_PORT}" \
+      && chmod 644 "${saved}/next-route"; } || applied=false
+  fi
+  if [ "${applied}" = "true" ] && ! nginx_time_left "${NGINX_CHANGE_SECONDS}"; then
+    rm -rf "${saved}"
+    return 1
+  fi
+  if [ "${applied}" = "true" ]; then
+    install_nginx_file "${saved}/next-upstream" "${NGINX_UPSTREAM_CONF}" || applied=false
+  fi
+  if [ "${applied}" = "true" ] && [ "${routing}" = "split" ]; then
+    install_nginx_file "${saved}/next-route" "${NGINX_ROUTE_CONF}" || applied=false
     for file in "${files[@]}"; do
       sed -i -E "s#(proxy_pass[[:space:]]+http://)sairo_api([[:space:]]*;)#\\1\$sairo_upstream\\2#" "${file}" || applied=false
     done
-  else
+  elif [ "${applied}" = "true" ]; then
     rm -f "${NGINX_ROUTE_CONF}" || applied=false
     for file in "${files[@]}"; do
       sed -i -E 's#(proxy_pass[[:space:]]+http://)[$]sairo_upstream([[:space:]]*;)#\1sairo_api\2#' "${file}" || applied=false
@@ -1675,20 +2367,34 @@ nginx_apply() {
   fi
   if [ "${applied}" = "true" ] && nginx_validate_and_reload; then
     rm -rf "${saved}"
+    if [ "${routing}" != "split" ]; then
+      rm -rf "${NGINX_LAST_GOOD_DIR}"
+    elif ! keep_nginx_files; then
+      echo "[deploy] WARNING: the confirmed nginx route files could not be kept in ${NGINX_LAST_GOOD_DIR}" >&2
+    fi
     return 0
   fi
   echo "[deploy] nginx did not accept the ${routing} routing change, restoring the previous configuration" >&2
-  cp -p "${saved}/upstream" "${NGINX_UPSTREAM_CONF}"
+  applied=true
+  install_nginx_file "${saved}/upstream" "${NGINX_UPSTREAM_CONF}" || applied=false
   if [ -f "${saved}/route" ]; then
-    cp -p "${saved}/route" "${NGINX_ROUTE_CONF}"
+    install_nginx_file "${saved}/route" "${NGINX_ROUTE_CONF}" || applied=false
   else
-    rm -f "${NGINX_ROUTE_CONF}"
+    rm -f "${NGINX_ROUTE_CONF}" || applied=false
   fi
   while IFS="${tab}" read -r saved_index saved_file; do
-    cp -p "${saved}/${saved_index}" "${saved_file}"
+    cmp -s "${saved}/${saved_index}" "${saved_file}" \
+      || install_nginx_file "${saved}/${saved_index}" "${saved_file}" || applied=false
   done < "${saved}/manifest"
+  if [ "${applied}" != "true" ]; then
+    NGINX_UNCERTAIN=true
+    echo "[deploy] ACTION REQUIRED: the previous nginx configuration could not be restored, it is kept in ${saved}" >&2
+    return 1
+  fi
   rm -rf "${saved}"
-  if ! nginx_validate_and_reload; then
+  if [ "${NGINX_RELOADED}" != "true" ] && ! nginx_time_left $((NGINX_RELOAD_SECONDS + 25)); then
+    echo "[deploy] nginx was not reloaded and its files are the previous ones again" >&2
+  elif ! nginx_validate_and_reload; then
     NGINX_UNCERTAIN=true
     echo "[deploy] ACTION REQUIRED: nginx could not be confirmed on the restored configuration, check it manually" >&2
   fi
@@ -1747,7 +2453,7 @@ nginx_bootstrap() {
   done
 
   echo "[deploy] pointing nginx at the managed sairo_api upstream, originals saved in ${backup_dir}"
-  local tab=$'\t' saved_index saved_file applied=true
+  local tab=$'\t' saved_index saved_file applied=true restored=true
   for file in "${files[@]}"; do
     sed -i -E 's#(proxy_pass[[:space:]]+http://)(127\.0\.0\.1|localhost):8080#\1sairo_api#' "${file}" \
       || applied=false
@@ -1760,10 +2466,10 @@ nginx_bootstrap() {
 
   echo "[deploy] nginx rejected the upstream change, restoring the previous configuration" >&2
   while IFS="${tab}" read -r saved_index saved_file; do
-    cp -p "${backup_dir}/${saved_index}" "${saved_file}"
+    cp -p "${backup_dir}/${saved_index}" "${saved_file}" || restored=false
   done < "${backup_dir}/manifest"
-  rm -f "${NGINX_UPSTREAM_CONF}"
-  if ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
+  rm -f "${NGINX_UPSTREAM_CONF}" || restored=false
+  if [ "${restored}" != "true" ] || ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
     NGINX_UNCERTAIN=true
     echo "[deploy] ACTION REQUIRED: nginx could not be reloaded with the restored configuration, check it manually" >&2
   fi
@@ -1801,9 +2507,27 @@ leave_maintenance() {
   return 0
 }
 
+if ! recover_nginx_files; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
+  exit 1
+fi
 SPLIT_ACTIVE=false
 if [ -f "${NGINX_ROUTE_CONF}" ]; then
   SPLIT_ACTIVE=true
+elif [ -d "${NGINX_DIR}" ]; then
+  status=0
+  grep -rqE 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${NGINX_DIR}" 2>/dev/null || status=$?
+  if [ "${status}" -ne 1 ]; then
+    echo "[deploy] refusing ${IMAGE_TAG} before migration: nginx sites use the split route or could not be read, and ${NGINX_ROUTE_CONF} is missing without a kept copy" >&2
+    exit 1
+  fi
+fi
+if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ] && [ "${SPLIT_ACTIVE}" != "true" ] \
+  && ! grep -rqE 'proxy_pass[[:space:]]+http://(sairo_api|127\.0\.0\.1:8080|localhost:8080)' "${NGINX_DIR}" 2>/dev/null \
+  && { [ -e "${LAST_GOOD_FILE}" ] || [ -e "${VERIFIED_GOOD_FILE}" ] || [ -e "${RUNTIME_SCHEMA_FLOOR_FILE}" ] \
+    || [ -n "$(timeout -k 2 10 docker ps -q 2>/dev/null || echo unread)" ]; }; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration: the nginx sites in ${NGINX_DIR} could not be found on a server that already runs releases" >&2
+  exit 1
 fi
 SPLIT_FLOW="none"
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
@@ -1819,6 +2543,7 @@ if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
 fi
 OPS_SWITCHED=false
 CONFIRMED_ROUTE=""
+CONFIRMED_PAIR=""
 OPS_ACTIVE_PORT="${OPS_PORT}"
 OPS_ACTIVE_SERVICE="${OPS_SERVICE}"
 OPS_TARGET_PORT="${OPS_PORT}"
@@ -1829,8 +2554,140 @@ split_overlap_requested() {
     && [ "${DEPLOY_MODE}" = "auto" ] && [ ! -f "${ZERO_DOWNTIME_DISABLED_FILE}" ]
 }
 
+slot_serves() {
+  check_slot_health "$1" /actuator/health/readiness && probe_slot "$1" "$2" 401
+}
+
+slot_answers() {
+  check_slot_health "$1" /actuator/health && slot_serves "$1" "$2"
+}
+
+slot_container() {
+  IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" timeout -k 2 10 \
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" \
+    ps --status running --status restarting --status paused -q "$1"
+}
+
+container_image() {
+  local image
+  [ -n "$1" ] || return 0
+  image="$(timeout -k 2 10 docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null)" || return 1
+  [[ "${image}" =~ ^[^[:space:]]+\ sha256:[0-9a-f]{64}$ ]] && echo "${image}"
+}
+
+serving_pair() {
+  local member operator member_image operator_image
+  if ! member="$(slot_container "$(service_for_port "$1")")" || ! operator="$(slot_container "$(operator_for_port "$2")")" \
+    || ! member_image="$(container_image "${member}")" || ! operator_image="$(container_image "${operator}")"; then
+    return 2
+  fi
+  [ -n "${member_image}" ] && [ "${member_image}" = "${operator_image}" ] \
+    && [[ "${member} ${operator}" =~ ^[A-Za-z0-9_-]+\ [A-Za-z0-9_-]+$ ]] \
+    && slot_answers "$1" /api/me && slot_answers "$2" /api/ops/me && echo "${member} ${operator} ${member_image}"
+}
+
+confirmed_pair_unchanged() {
+  local serving
+  [ -n "${CONFIRMED_PAIR}" ] || return 1
+  serving="$(serving_pair "${CONFIRMED_ROUTE%:*}" "${CONFIRMED_ROUTE#*:}")" || return $?
+  [ "${serving}" = "${CONFIRMED_PAIR}" ]
+}
+
+only_this_release_waits() {
+  local waiting="$1" release container image member operator status
+  if ! release="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${IMAGE_TAG}" 2>/dev/null)" \
+    || ! [[ "${release}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "[deploy] the identity of ${IMAGE_TAG} could not be read, no waiting instance is stopped" >&2
+    return 1
+  fi
+  while IFS= read -r container; do
+    image="$(container_image "${container}")" || return 1
+    [ "${image}" = "${ECR_REPOSITORY_URI}:${IMAGE_TAG} ${release}" ] || return 1
+  done <<<"${waiting}"
+  for member in "${SLOT_PRIMARY_PORT}" "${SLOT_ALT_PORT}"; do
+    for operator in "${OPS_PORT}" "${OPS_ALT_PORT}"; do
+      status=0
+      serving_pair "${member}" "${operator}" >/dev/null || status=$?
+      if [ "${status}" -eq 2 ]; then
+        echo "[deploy] the instances on ports ${member} and ${operator} could not be read, no waiting instance is stopped" >&2
+      fi
+      [ "${status}" -eq 1 ] || return 1
+    done
+  done
+}
+
+new_pair_unread() {
+  PAIR_UNREAD=true
+  echo "[deploy] ACTION REQUIRED: ${TARGET_SERVICE} and ${OPS_TARGET_SERVICE} could not be read, refusing route change and leaving both running" >&2
+}
+
+joint_switch_ready() {
+  local pair now status=0
+  pair="$(serving_pair "${TARGET_PORT}" "${OPS_TARGET_PORT}")" || status=$?
+  if [ "${status}" -eq 2 ]; then
+    new_pair_unread
+    return 2
+  elif [ "${status}" -ne 0 ]; then
+    echo "[deploy] the new instances are not one healthy pair, refusing route change" >&2
+    return 1
+  fi
+  for _ in 1 2 3; do
+    payment_switch_ready || return 1
+    now="$(serving_pair "${TARGET_PORT}" "${OPS_TARGET_PORT}")" || status=$?
+    if [ "${status}" -eq 2 ]; then
+      new_pair_unread
+      return 2
+    elif [ "${status}" -ne 0 ] || [ "${now}" != "${pair}" ]; then
+      echo "[deploy] the new instances changed or are not healthy after the payment wait, refusing route change" >&2
+      return 1
+    fi
+    if PAYMENT_SWITCH_WAIT_SECONDS=0 payment_switch_ready; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+record_earlier_pair() {
+  local pair="$1" member operator temp
+  read -r member operator _ <<<"${pair}"
+  temp="$(mktemp "${EARLIER_PAIR_FILE}.XXXXXX")" \
+    && printf '%s %s\n' "${member}" "${operator}" > "${temp}" && sync_path "${temp}" \
+    && mv -f "${temp}" "${EARLIER_PAIR_FILE}" && sync_path "${COMPOSE_DIR}" && return 0
+  echo "[deploy] the serving pair could not be recorded before the switch, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
+  return 1
+}
+
+instance_meets_schema_floor() {
+  local image floor through
+  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" && image="$(container_image "$1")" && [ -n "${image}" ] \
+    && through="$(timeout -k 2 10 docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' "${image##* }" 2>/dev/null)" \
+    && [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] && [[ "${through}" =~ ^[1-9][0-9]{0,3}$ ]] && [ "${through}" -ge "${floor}" ]
+}
+
+recorded_slot() {
+  local wanted="$1" path="$2" port service container image
+  shift 2
+  [ -n "${wanted}" ] || return 1
+  while [ "$#" -gt 0 ]; do
+    port="$1" service="$2"
+    shift 2
+    container="$(slot_container "${service}")" || return 2
+    [ -n "${container}" ] || continue
+    image="$(container_image "${container}")" || return 2
+    if { [ "${container}" = "${wanted}" ] || [ "${image}" = "${wanted}" ]; } && slot_answers "${port}" "${path}"; then
+      echo "${port}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 split_preflight() {
-  local available needed member_port ops_port idle_member="" idle_ops="" idle_ops_port="" leftover
+  local available needed member_port ops_port idle_member="" idle_ops="" idle_ops_port="" leftover good_member="" good_ops=""
+  local answering=true member_container operator_container member_image operator_image
+  local recorded="" recorded_pair="" earlier_member="" earlier_operator="" wanted status
   if [ "${SPLIT_FLOW}" != "split" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
     return 0
   fi
@@ -1851,12 +2708,77 @@ split_preflight() {
     echo "[deploy] the live member and operator ports could not be read from nginx" >&2
     return 1
   fi
-  if ! { probe_slot "${member_port}" /api/me 401 && probe_slot "${ops_port}" /api/ops/me 401; }; then
+  slot_serves "${member_port}" /api/me && slot_serves "${ops_port}" /api/ops/me || answering=false
+  if ! member_container="$(slot_container "$(service_for_port "${member_port}")")" \
+    || ! operator_container="$(slot_container "$(operator_for_port "${ops_port}")")" \
+    || ! member_image="$(container_image "${member_container}")" \
+    || ! operator_image="$(container_image "${operator_container}")"; then
+    echo "[deploy] the images of the routed instances could not be read" >&2
+    return 1
+  fi
+  if [ "${answering}" != "true" ] || [ "${member_image}" != "${operator_image}" ]; then
     leftover="$(compose_run ps --status running --status restarting --status paused -q "${idle_member}" "${idle_ops}")" \
       || return 1
     if [ -n "${leftover}" ]; then
-      echo "[deploy] a routed instance does not answer while an idle instance runs, the live route is ambiguous" >&2
-      return 1
+      if [ -n "${ROLLBACK_TAG}" ]; then
+        status=0
+        recorded="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" || status=$?
+        if [ "${status}" -ne 0 ] && [ "${status}" -ne 124 ] && [ "${status}" -ne 137 ]; then
+          recorded="$(timeout -k 2 10 docker image ls -q --no-trunc "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" \
+            && [ -z "${recorded}" ] && status=0
+        elif ! [[ "${recorded}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          status=1
+        fi
+        if [ "${status}" -ne 0 ]; then
+          echo "[deploy] the identity of ${ROLLBACK_TAG} could not be read, no waiting instance is stopped" >&2
+          return 1
+        fi
+        recorded="${recorded:+${ECR_REPOSITORY_URI}:${ROLLBACK_TAG} ${recorded}}"
+      fi
+      if [ -f "${EARLIER_PAIR_FILE}" ]; then
+        recorded_pair="$(cat "${EARLIER_PAIR_FILE}")" || recorded_pair=""
+        if [[ "${recorded_pair}" =~ ^([A-Za-z0-9_-]+)\ ([A-Za-z0-9_-]+)$ ]]; then
+          earlier_member="${BASH_REMATCH[1]}" earlier_operator="${BASH_REMATCH[2]}"
+          if [ "${PREVIOUS_TAG}" != "${IMAGE_TAG}" ] \
+            && ! { instance_meets_schema_floor "${earlier_member}" && instance_meets_schema_floor "${earlier_operator}"; }; then
+            echo "[deploy] the pair in ${EARLIER_PAIR_FILE} is not confirmed to support the current database and is not used for ${IMAGE_TAG}" >&2
+            earlier_member="" earlier_operator=""
+          fi
+        else
+          echo "[deploy] ${EARLIER_PAIR_FILE} does not name one pair and is not used" >&2
+        fi
+      fi
+      for wanted in "${recorded}|${recorded}" "${earlier_member}|${earlier_operator}"; do
+        status=0
+        { good_member="$(recorded_slot "${wanted%%|*}" /api/me "${member_port}" "$(service_for_port "${member_port}")" \
+            "$(other_port "${member_port}")" "${idle_member}")" \
+          && good_ops="$(recorded_slot "${wanted##*|}" /api/ops/me "${ops_port}" "$(operator_for_port "${ops_port}")" \
+            "${idle_ops_port}" "${idle_ops}")" \
+          && serving_pair "${good_member}" "${good_ops}" >/dev/null; } || status=$?
+        if [ "${status}" -eq 0 ]; then
+          break
+        elif [ "${status}" -eq 2 ]; then
+          echo "[deploy] the recorded instances could not be read, no waiting instance is stopped" >&2
+          return 1
+        fi
+        good_member="" good_ops=""
+      done
+      if [ -n "${good_ops}" ]; then
+        echo "[deploy] the routed pair is not complete, returning to the recorded pair on ports ${good_member} and ${good_ops}" >&2
+        member_port="${good_member}"
+        ops_port="${good_ops}"
+        idle_member="$(service_for_port "$(other_port "${member_port}")")"
+        idle_ops_port="$((OPS_PORT + OPS_ALT_PORT - ops_port))"
+        idle_ops="$(operator_for_port "${idle_ops_port}")"
+      elif only_this_release_waits "${leftover}"; then
+        ROUTE_BROKEN=true
+        echo "[deploy] no complete pair runs and only ${IMAGE_TAG} waits outside the route, it is stopped and both runtimes are started again together" >&2
+      else
+        echo "[deploy] a routed instance does not answer or the routed images differ while an idle instance runs, the live route is ambiguous" >&2
+        return 1
+      fi
+    else
+      ROUTE_BROKEN=true
     fi
   fi
   OPS_ROUTE_PORT="${ops_port}"
@@ -1865,41 +2787,133 @@ split_preflight() {
     return 1
   fi
   CONFIRMED_ROUTE="${member_port}:${ops_port}"
-  retire_service "$(other_port "${member_port}")" "${idle_member}" || return 1
-  retire_service "${idle_ops_port}" "${idle_ops}" || return 1
+  status=0
+  CONFIRMED_PAIR="$(serving_pair "${member_port}" "${ops_port}")" || status=$?
+  if [ "${status}" -eq 2 ]; then
+    echo "[deploy] the routed instances could not be read, no waiting instance is stopped" >&2
+    return 1
+  fi
+  if [ "${status}" -ne 0 ]; then
+    CONFIRMED_PAIR=""
+  elif [ "${ROUTE_BROKEN}" = "true" ]; then
+    ROUTE_BROKEN=false
+    echo "[deploy] the routed pair is complete again, the runtimes are replaced one after the other"
+  fi
+  retire_service "$(other_port "${member_port}")" "${idle_member}" || return $?
+  retire_service "${idle_ops_port}" "${idle_ops}" || return $?
   needed=$((OPS_OVERLAP_MIN_AVAILABLE_MB + SPLIT_OVERLAP_MIN_AVAILABLE_MB))
   available="$(available_memory_mb)"
   if [[ ! "${available}" =~ ^[0-9]+$ ]] || [ "${available}" -lt "${needed}" ]; then
     echo "[deploy] ${available:-unknown}MB available, ${needed}MB needed to replace both runtimes without interruption" >&2
     return 1
   fi
+  wait_for_connections sairo_operator_runtime "${OPERATOR_START_CONNECTIONS}" \
+    && wait_for_connections sairo_member_runtime "${MEMBER_START_CONNECTIONS}"
 }
 
-revert_operator_slot() {
+answers_within() {
+  local attempts="$1" port="$2" path="$3"
+  while ! slot_serves "${port}" "${path}"; do
+    attempts=$((attempts - 1))
+    [ "${attempts}" -gt 0 ] || return 1
+    sleep 3
+  done
+}
+
+OPERATOR_REVERTED=false
+restore_operator_route() {
   [ "${OPS_SWITCHED}" = "true" ] || return 0
-  if ! probe_slot "${OPS_ACTIVE_PORT}" /api/ops/me 401; then
-    OPS_SWITCHED=false
+  OPS_SWITCHED=false
+  if ! answers_within 5 "${OPS_ACTIVE_PORT}" /api/ops/me; then
     echo "[deploy] ACTION REQUIRED: ${OPS_ACTIVE_SERVICE} does not answer, the operator paths stay on ${OPS_TARGET_SERVICE}" >&2
     return 0
   fi
-  OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
-  if nginx_apply "${ACTIVE_PORT}" "" "" split; then
-    OPS_SWITCHED=false
-    echo "[deploy] nginx routes the operator paths back to ${OPS_ACTIVE_SERVICE}" >&2
+  for _ in 1 2 3; do
+    if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "operator route recovery" return; then
+      echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
+      return 0
+    fi
+    OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
+    if nginx_apply "${ACTIVE_PORT}" "" "" split; then
+      OPERATOR_REVERTED=true
+      echo "[deploy] nginx routes the operator paths back to ${OPS_ACTIVE_SERVICE}" >&2
+      return 0
+    fi
+    OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
+    sleep 2
+  done
+  echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
+}
+
+retire_reverted_operator() {
+  if [ "${OPERATOR_REVERTED}" = "true" ]; then
+    OPERATOR_REVERTED=false
     retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
-  else
-    echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
-    OPS_SWITCHED=false
   fi
+}
+
+confirm_live_pair() {
+  local status
+  for _ in 1 2 3; do
+    status=0
+    { route_serves_without "${ACTIVE_PORT}" 1 && route_serves_without "${OPS_ACTIVE_PORT}" 1; } || status=$?
+    if [ "${status}" -eq 0 ] && check_slot_health "${TARGET_PORT}" /actuator/health/readiness \
+      && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness; then
+      return 0
+    fi
+    sleep 5
+  done
+  [ "${status}" -ne 2 ] || return 2
+  return 1
+}
+
+RETURNED_INCOMPLETE=false
+return_to_previous_pair() {
+  if ! { answers_within 3 "${ACTIVE_PORT}" /api/me && answers_within 3 "${OPS_ACTIVE_PORT}" /api/ops/me; }; then
+    echo "[deploy] ACTION REQUIRED: the new instances failed after the switch and the previous ones do not answer, all of them are left running" >&2
+    return 1
+  fi
+  if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "return to the previous pair" return; then
+    echo "[deploy] ACTION REQUIRED: the new instances failed after the switch, the change window is over and all of them are left running" >&2
+    return 1
+  fi
+  OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
+  if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
+    OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
+    echo "[deploy] ACTION REQUIRED: the new instances failed after the switch and nginx did not return to the previous ones, all of them are left running" >&2
+    return 1
+  fi
+  echo "[deploy] the new instances failed after the switch, nginx routes every path back to ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE}" >&2
+  local status=0
+  serving_pair "${ACTIVE_PORT}" "${OPS_ACTIVE_PORT}" >/dev/null || status=$?
+  if [ "${status}" -eq 2 ]; then
+    PAIR_UNREAD=true
+    echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE} serve again but could not be read, no instance is stopped" >&2
+  elif [ "${status}" -ne 0 ]; then
+    RETURNED_INCOMPLETE=true
+    echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE} serve again but are not one healthy pair of the same image, repair them" >&2
+  fi
+}
+
+record_last_good() {
+  local target temp
+  for target in "${VERIFIED_GOOD_FILE}" "${LAST_GOOD_FILE}"; do
+    temp="$(mktemp "${target}.XXXXXX")" || return 1
+    printf '%s\n' "${IMAGE_TAG}" > "${temp}" && mv -f "${temp}" "${target}" || return 1
+  done
 }
 
 restore_split_routing() {
   local exit_code=$?
-  revert_operator_slot
+  restore_operator_route
+  retire_reverted_operator
   if [ "${exit_code}" -ne 0 ] && [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_COMMITTED}" != "true" ]; then
     abandon_first_split
   fi
   leave_maintenance "${ACTIVE_PORT}"
+  if [ "${exit_code}" -ne 0 ] && { [ "${STOPPED_UNPROTECTED}" = "true" ] || [ "${PAIR_UNREAD}" = "true" ]; }; then
+    exit 3
+  fi
 }
 
 abandon_first_split() {
@@ -1924,7 +2938,7 @@ split_rollback_allows() {
 }
 
 split_flow() {
-  local routing="legacy" threshold="${OVERLAP_MIN_AVAILABLE_MB}"
+  local routing="legacy" threshold="${OVERLAP_MIN_AVAILABLE_MB}" pair="" both=false status
   if [ "${SPLIT_FLOW}" = "split" ]; then
     routing="split"
     threshold="${SPLIT_OVERLAP_MIN_AVAILABLE_MB}"
@@ -1940,8 +2954,13 @@ split_flow() {
       echo "[deploy] the live route no longer matches the confirmed one, current containers untouched" >&2
       exit 1
     fi
+    if ! wait_for_billing_cycle; then
+      echo "[deploy] the new operator instance was not started, current containers untouched" >&2
+      exit 1
+    fi
   elif [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
-    ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
+    echo "[deploy] the live member port could not be read from nginx, current containers untouched" >&2
+    exit 1
   fi
   ACTIVE_SERVICE=$(service_for_port "${ACTIVE_PORT}")
   trap restore_split_routing EXIT
@@ -1960,7 +2979,12 @@ split_flow() {
       OPS_TARGET_PORT="${OPS_ACTIVE_PORT}"
       OPS_TARGET_SERVICE="${OPS_ACTIVE_SERVICE}"
     fi
-    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 300)) "operator start"; then
+    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 3500)) "operator start"; then
+      exit 1
+    fi
+    if split_overlap_requested \
+      && ! wait_for_connections sairo_operator_runtime "${OPERATOR_START_CONNECTIONS}"; then
+      echo "[deploy] the new operator instance was not started, current containers untouched" >&2
       exit 1
     fi
     if split_overlap_requested; then
@@ -1971,7 +2995,11 @@ split_flow() {
         OPS_TARGET_PORT="${OPS_PORT}"
         OPS_TARGET_SERVICE="${OPS_SERVICE}"
       fi
-      deploy_tag "${IMAGE_TAG}" "${OPS_TARGET_SERVICE}"
+      if ! deploy_tag "${IMAGE_TAG}" "${OPS_TARGET_SERVICE}"; then
+        echo "[deploy] ${OPS_TARGET_SERVICE} could not be started with ${IMAGE_TAG}, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
+        exit 1
+      fi
       echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_TARGET_SERVICE} health check"
       if ! operator_slot_ready "${OPS_TARGET_PORT}"; then
         echo "[deploy] ${OPS_TARGET_SERVICE} never became ready for ${IMAGE_TAG}, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
@@ -1979,19 +3007,37 @@ split_flow() {
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
-      if ! require_change_window $((HEALTH_WAIT_SECONDS + 240)) "operator switch"; then
+      status=0
+      pair="$(serving_pair "${ACTIVE_PORT}" "${OPS_ACTIVE_PORT}")" || status=$?
+      if [ "${status}" -eq 2 ]; then
+        PAIR_UNREAD=true
+        echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE} could not be read, the route is unchanged and ${OPS_TARGET_SERVICE} is left running without traffic" >&2
+        exit 3
+      fi
+      ROUTE_BROKEN=false
+      [ "${status}" -eq 0 ] || ROUTE_BROKEN=true
+      if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
+        || { [ "${ROUTE_BROKEN}" != "true" ] && ! record_earlier_pair "${pair}"; } \
+        || ! require_change_window $((HEALTH_WAIT_SECONDS + 3200)) "operator switch" \
+        || ! payment_switch_ready; then
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
-      OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
-      if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
-        OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
-        echo "[deploy] nginx kept the operator paths on ${OPS_ACTIVE_SERVICE}, stopping ${OPS_TARGET_SERVICE}" >&2
-        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
-        exit 1
+      both=true
+      if [ "${ROUTE_BROKEN}" = "true" ]; then
+        OPERATOR_REVERTED=true
+        echo "[deploy] the serving pair is not complete, ${OPS_TARGET_SERVICE} waits for the new member instance and both are switched together"
+      else
+        OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
+        if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
+          OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
+          echo "[deploy] nginx kept the operator paths on ${OPS_ACTIVE_SERVICE}, stopping ${OPS_TARGET_SERVICE}" >&2
+          retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
+          exit 1
+        fi
+        OPS_SWITCHED=true
+        echo "[deploy] ${OPS_TARGET_SERVICE} serves the operator paths, ${OPS_ACTIVE_SERVICE} stays until the member switch succeeds"
       fi
-      OPS_SWITCHED=true
-      echo "[deploy] ${OPS_TARGET_SERVICE} serves the operator paths, ${OPS_ACTIVE_SERVICE} stays until the member switch succeeds"
     else
       deploy_tag "${IMAGE_TAG}" "${OPS_TARGET_SERVICE}"
       echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_TARGET_SERVICE} health check"
@@ -2012,7 +3058,8 @@ split_flow() {
   else
     AVAILABLE_MB=$(available_memory_mb)
     if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
-      echo "[deploy] deploy mode: in-place (available memory could not be read)"
+      echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place" >&2
+      exit 1
     elif [ "${AVAILABLE_MB}" -lt "${threshold}" ]; then
       echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${threshold}MB needed to run two member instances)"
     else
@@ -2023,12 +3070,17 @@ split_flow() {
   fi
   TARGET_SERVICE=$(service_for_port "${TARGET_PORT}")
 
-  if [ "${USE_BLUE_GREEN}" != "true" ] && [ "${OPS_SWITCHED}" = "true" ]; then
+  if [ "${USE_BLUE_GREEN}" != "true" ] && [ "${both}" = "true" ]; then
     echo "[deploy] the member runtime cannot be replaced without interruption, keeping ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE}" >&2
     exit 1
   fi
   if ! require_change_window $((HEALTH_WAIT_SECONDS + 180)) "member start"; then
     abandon_first_split
+    exit 1
+  fi
+  if [ "${both}" = "true" ] \
+    && ! wait_for_connections sairo_member_runtime "${MEMBER_START_CONNECTIONS}"; then
+    echo "[deploy] the new member instance was not started, ${ACTIVE_SERVICE} keeps serving" >&2
     exit 1
   fi
   if [ "${USE_BLUE_GREEN}" != "true" ]; then
@@ -2049,13 +3101,28 @@ split_flow() {
     fi
   fi
 
-  deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
+  if ! deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"; then
+    echo "[deploy] ${TARGET_SERVICE} could not be started with ${IMAGE_TAG}" >&2
+    if [ "${USE_BLUE_GREEN}" = "true" ]; then
+      restore_operator_route
+      retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
+    fi
+    exit 1
+  fi
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
-  if member_slot_ready "${TARGET_PORT}" && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 300 "member switch"; }; then
+  if member_slot_ready "${TARGET_PORT}" && { [ "${both}" != "true" ] || verify_switch_pair; } && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 2600 "member switch"; } \
+    && { [ "${both}" != "true" ] || joint_switch_ready; }; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
+    if [ "${both}" = "true" ]; then
+      OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
+    fi
     if ! nginx_apply "${TARGET_PORT}" "" "" "${routing}"; then
+      if [ "${ROUTE_BROKEN}" = "true" ]; then
+        OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
+      fi
       if [ "${USE_BLUE_GREEN}" = "true" ]; then
         echo "[deploy] nginx switch failed, stopping ${TARGET_SERVICE}; ${ACTIVE_SERVICE} keeps serving the previous version" >&2
+        restore_operator_route
         retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
         abandon_first_split
       else
@@ -2065,11 +3132,31 @@ split_flow() {
     fi
     FIRST_SPLIT_COMMITTED=true
     MAINTENANCE_ACTIVE=false
-    local operator_replaced="${OPS_SWITCHED}" unfinished=false
+    local operator_replaced="${both}" unfinished=false
     OPS_SWITCHED=false
+    OPERATOR_REVERTED=false
+    ROUTE_BROKEN=false
+    status=0
+    [ "${operator_replaced}" != "true" ] || confirm_live_pair || status=$?
+    if [ "${status}" -eq 2 ]; then
+      echo "[deploy] ACTION REQUIRED: nginx was switched to ${TARGET_SERVICE} and ${OPS_TARGET_SERVICE} but the route could not be read afterwards, it is not changed again and all instances are left running" >&2
+      exit 3
+    elif [ "${status}" -ne 0 ]; then
+      if ! return_to_previous_pair; then
+        exit 3
+      fi
+      retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
+      retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
+      if [ "${RETURNED_INCOMPLETE}" = "true" ] || [ "${PAIR_UNREAD}" = "true" ]; then
+        exit 3
+      fi
+      exit 1
+    fi
     echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
-    echo "${IMAGE_TAG}" > "${LAST_GOOD_FILE}"
-    echo "${IMAGE_TAG}" > "${VERIFIED_GOOD_FILE}"
+    if ! record_last_good; then
+      echo "[deploy] ACTION REQUIRED: ${IMAGE_TAG} serves every route but could not be recorded, the previous instances are left running" >&2
+      exit 3
+    fi
     if image_has_consent_rule "${IMAGE_TAG}"; then
       touch "${CONSENT_RULE_MARKER}"
     fi
@@ -2085,9 +3172,20 @@ split_flow() {
       retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || unfinished=true
       rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
     fi
-    report_runtime "${TARGET_SERVICE}"
-    if [ "${SPLIT_FLOW}" = "split" ]; then
-      report_runtime "${OPS_TARGET_SERVICE}"
+    if [ "${operator_replaced}" = "true" ]; then
+      verify_split_slot "${TARGET_SERVICE}" member-final || unfinished=true
+      verify_split_slot "${OPS_TARGET_SERVICE}" operator-final || unfinished=true
+      check_slot_health "${TARGET_PORT}" /actuator/health/readiness || unfinished=true
+      check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness || unfinished=true
+      if [ "${unfinished}" = "true" ]; then
+        echo "[deploy] ACTION REQUIRED: retirement or runtime verification incomplete, this deployment is not finished" >&2
+        exit 3
+      fi
+    else
+      report_runtime "${TARGET_SERVICE}"
+      if [ "${SPLIT_FLOW}" = "split" ]; then
+        report_runtime "${OPS_TARGET_SERVICE}"
+      fi
     fi
     if require_change_window 60 "removing old images"; then
       prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
@@ -2097,17 +3195,24 @@ split_flow() {
       echo "[deploy] ACTION REQUIRED: ${IMAGE_TAG} serves every route but a previous instance still runs and may run scheduled jobs; this deployment is not finished" >&2
       exit 3
     fi
+    if [ "${operator_replaced}" = "true" ]; then
+      echo "[deploy] split complete ${IMAGE_TAG} ${SPLIT_RELEASE_DIGEST}"
+    fi
     exit 0
   fi
 
+  if [ "${PAIR_UNREAD}" = "true" ]; then
+    exit 3
+  fi
   echo "[deploy] health check failed for ${IMAGE_TAG}"
   if [ "${USE_BLUE_GREEN}" = "true" ]; then
     echo "[deploy] ${IMAGE_TAG} never became ready, ${ACTIVE_SERVICE} keeps serving the previous version" >&2
     if [ -n "${PREVIOUS_TAG}" ] && ! consent_rule_allows "${PREVIOUS_TAG}"; then
       echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} serves ${PREVIOUS_TAG} without the purchase consent rule after migrations; redeploy a labelled image before the next renewal" >&2
     fi
+    restore_operator_route
     compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
-    stop_service "${TARGET_SERVICE}" || true
+    retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
     if [ "${FIRST_SPLIT}" = "true" ]; then
       abandon_first_split
     fi
@@ -2151,6 +3256,14 @@ if ! launch_gate_allows "${IMAGE_TAG}"; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
   exit 1
 fi
+if ! contract_switches_allow "${IMAGE_TAG}"; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
+  exit 1
+fi
+if ! TARGET_SCHEMA="$(runtime_schema_through "${IMAGE_TAG}")"; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
+  exit 1
+fi
 RESUME_V115_GRANTS=false
 if [ "${SPLIT_FLOW}" = "split" ]; then
   if ! db_split_allows "${IMAGE_TAG}"; then
@@ -2171,14 +3284,45 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1800)) "live route check"; then
+# Five runtime identity checks (6 docker calls, each 15s + 5s), plus
+# two fresh readiness/role probes. Reserve the split handoff budget before DB changes.
+SPLIT_WINDOW_SECONDS=5400
+route_budget=$((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1800))
+if split_overlap_requested; then
+  route_budget="${SPLIT_WINDOW_SECONDS}"
+  if [ "${HEALTH_WAIT_SECONDS}" -gt 180 ]; then
+    route_budget=$((route_budget + 3 * (HEALTH_WAIT_SECONDS - 180)))
+  fi
+fi
+if ! require_change_window "${route_budget}" "live route check"; then
   exit 1
 fi
-if ! split_preflight; then
+if ! refuse_disabled_api_with_live_slots; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
   exit 1
 fi
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1200)) "migration"; then
+if ! runtime_schema_allows "${IMAGE_TAG}"; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
+  exit 1
+fi
+if [ "${SPLIT_FLOW}" = "split" ] && [ "${TARGET_SCHEMA}" -ge 150 ] && ! run_reviewed_split plan "${TARGET_SCHEMA}"; then
+  echo "[deploy] the grant scripts in ${IMAGE_TAG} do not cover its migrations, current database unchanged" >&2
+  exit 1
+fi
+preflight=0
+split_preflight || preflight=$?
+if [ "${preflight}" -ne 0 ]; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
+  if [ "${preflight}" -eq 3 ]; then
+    exit 3
+  fi
+  exit 1
+fi
+if split_overlap_requested && ! payment_switch_ready; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
+  exit 1
+fi
+if ! require_change_window "${route_budget}" "migration"; then
   exit 1
 fi
 
@@ -2196,11 +3340,15 @@ if ! run_migration "${IMAGE_TAG}"; then
   exit 1
 fi
 if [ "${SPLIT_FLOW}" = "split" ]; then
-  if ! db_split_coverage quiet; then
+  if ! { db_split_coverage quiet && run_reviewed_split verify; } && ! { sleep 5; db_split_coverage quiet && run_reviewed_split verify; }; then
+    if [ "${TARGET_SCHEMA}" -ge 115 ] && [ "${RESUME_V115_GRANTS}" != "true" ] && [ "${SCHEMA_RISES}" != "true" ]; then
+      echo "[deploy] no migration was pending, the grants are not applied again and the current containers are untouched" >&2
+      exit 1
+    fi
     if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 900)) "runtime grants"; then
       exit 1
     fi
-    if ! apply_reviewed_split_grants || ! db_split_coverage; then
+    if ! run_reviewed_split apply || ! db_split_coverage; then
       echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
       exit 1
     fi
@@ -2236,7 +3384,8 @@ ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
 if [ "${NGINX_MANAGED}" = "true" ]; then
   ACTIVE_PORT=$(nginx_current_port || true)
   if [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
-    ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
+    echo "[deploy] the live api port could not be read from nginx, current containers untouched" >&2
+    exit 1
   fi
 fi
 ACTIVE_SERVICE=$(service_for_port "${ACTIVE_PORT}")
@@ -2249,7 +3398,10 @@ elif [ "${DEPLOY_MODE}" = "in-place" ] || [ -f "${ZERO_DOWNTIME_DISABLED_FILE}" 
   echo "[deploy] deploy mode: in-place (requested)"
 else
   AVAILABLE_MB=$(available_memory_mb)
-  if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
+  if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]] && [ -e "${MEMINFO_FILE}" ]; then
+    echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place" >&2
+    exit 1
+  elif [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
     echo "[deploy] deploy mode: in-place (available memory could not be read)"
   elif [ "${AVAILABLE_MB}" -lt "${OVERLAP_MIN_AVAILABLE_MB}" ]; then
     echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${OVERLAP_MIN_AVAILABLE_MB}MB needed to run two api instances)"

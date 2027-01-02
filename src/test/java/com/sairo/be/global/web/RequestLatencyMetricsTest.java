@@ -58,6 +58,33 @@ class RequestLatencyMetricsTest {
   }
 
   @Test
+  void 나중에_답하는_요청은_답이_끝날_때까지의_시간을_한_번만_기록한다() throws Exception {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    org.springframework.mock.web.MockHttpServletRequest request =
+        new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/auth/login");
+    request.setAsyncSupported(true);
+
+    new RequestLatencyFilter(registry)
+        .doFilter(
+            request,
+            new org.springframework.mock.web.MockHttpServletResponse(),
+            (req, res) -> {
+              req.setAttribute(
+                  org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE,
+                  "/api/auth/login");
+              req.startAsync();
+            });
+    assertThat(registry.find("sairo_request_latency").timer()).isNull();
+    TimeUnit.MILLISECONDS.sleep(200);
+    request.getAsyncContext().complete();
+
+    var timer =
+        registry.get("sairo_request_latency").tag("group", "auth").tag("kind", "write").timer();
+    assertThat(timer.count()).isEqualTo(1);
+    assertThat(timer.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(200);
+  }
+
+  @Test
   void 읽기와_쓰기를_구분한다() {
     assertThat(RequestLatencyGroups.kind("GET")).isEqualTo("read");
     assertThat(RequestLatencyGroups.kind("POST")).isEqualTo("write");

@@ -72,6 +72,7 @@ public class OpsTrialPriceService {
   private final OpsAuditLogRepository auditLog;
   private final AdvisoryLock advisoryLock;
   private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final RepresentativeAuthority representatives;
   private final Clock clock;
 
@@ -81,6 +82,7 @@ public class OpsTrialPriceService {
       OpsAuditLogRepository auditLog,
       AdvisoryLock advisoryLock,
       OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       RepresentativeAuthority representatives,
       Clock clock) {
     this.repository = repository;
@@ -88,6 +90,7 @@ public class OpsTrialPriceService {
     this.auditLog = auditLog;
     this.advisoryLock = advisoryLock;
     this.stepUp = stepUp;
+    this.decisions = decisions;
     this.representatives = representatives;
     this.clock = clock;
   }
@@ -311,13 +314,12 @@ public class OpsTrialPriceService {
   }
 
   @Transactional
-  public TrialEventApproveResponse approveEvent(long operatorId, long eventId) {
+  public TrialEventApproveResponse approveEvent(
+      long operatorId, long eventId, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.OPS);
     EventRow row = repository.lockEvent(eventId).orElseThrow(OpsTrialPriceService::notFound);
     if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-    }
-    if (!accounts.isActiveWithRole(operatorId, OperatorRole.OPS)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     if (!row.status().equals("REVIEW")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -341,7 +343,8 @@ public class OpsTrialPriceService {
   }
 
   @Transactional
-  public TrialEventStopResponse stopEvent(long operatorId, long eventId) {
+  public TrialEventStopResponse stopEvent(long operatorId, long eventId, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.OPS);
     EventRow row = repository.lockEvent(eventId).orElseThrow(OpsTrialPriceService::notFound);
     if (!row.status().equals("SCHEDULED") && !row.status().equals("ACTIVE")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);

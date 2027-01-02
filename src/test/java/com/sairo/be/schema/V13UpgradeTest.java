@@ -116,11 +116,25 @@ class V13UpgradeTest {
 
   @Test
   void V13_적용_후_표_컬럼_외래키_개수가_정본_DDL과_일치한다() throws Exception {
+    String columns =
+        "SELECT count(*) FROM information_schema.columns c JOIN information_schema.tables"
+            + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
+            + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
+            + " c.table_name <> 'flyway_schema_history'";
+    String servicePeriod =
+        "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'"
+            + " AND table_name = 'billing_invoice' AND column_name = 'service_period_end'";
+    long beforeApprovalPeriod = 2387 + 32 + 6 + 13 + 52 + 11 + 3 + 8;
+    flyway("148").migrate();
+    try (Connection conn = connect()) {
+      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod);
+      assertThat(count(conn, servicePeriod)).isZero();
+    }
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(208);
+      assertThat(tables).hasSize(220);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -167,21 +181,38 @@ class V13UpgradeTest {
               "mobile_device",
               "internal_test_office_application",
               "import_permission_event",
+              "work_edit_event",
+              "recent_record",
+              "view_preference",
+              "bulk_job",
+              "bulk_job_item",
+              "export_audit_event",
+              "export_schedule",
+              "contract_notice_timing",
               "enterprise_lead_response",
               "billing_legal_withdrawal_case",
-              "billing_legal_withdrawal_evidence")
+              "billing_legal_withdrawal_evidence",
+              "demand_match_exclusion")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
+      assertThat(count(conn, columns))
+          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4);
       assertThat(
               count(
                   conn,
-                  "SELECT count(*) FROM information_schema.columns c JOIN information_schema.tables"
-                      + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
-                      + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
-                      + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2377);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(207);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(502);
+                  servicePeriod
+                      + " AND data_type = 'timestamp with time zone' AND is_nullable = 'YES'"
+                      + " AND column_default IS NULL AND is_generated = 'NEVER'"))
+          .isOne();
+      assertThat(
+              count(
+                  conn,
+                  "SELECT count(*) FROM information_schema.columns WHERE table_schema='public'"
+                      + " AND table_name='import_batch' AND column_name='run_generation'"
+                      + " AND data_type='timestamp with time zone'"))
+          .isOne();
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(219);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(535);
       assertThat(
               count(
                   conn,
@@ -404,7 +435,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(208);
+      assertThat(publicTables(conn)).hasSize(220);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
