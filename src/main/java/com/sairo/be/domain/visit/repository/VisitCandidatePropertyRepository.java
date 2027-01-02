@@ -12,7 +12,12 @@ public interface VisitCandidatePropertyRepository
 
   Optional<VisitCandidateProperty> findByIdAndCoordinationId(Long id, Long coordinationId);
 
-  long countByCoordinationId(Long coordinationId);
+  List<VisitCandidateProperty> findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(
+      Long coordinationId);
+
+  long countByCoordinationIdAndSkippedAtIsNull(Long coordinationId);
+
+  boolean existsByIdAndSkippedAtIsNotNull(Long id);
 
   boolean existsByCoordinationIdAndPropertyId(Long coordinationId, Long propertyId);
 }

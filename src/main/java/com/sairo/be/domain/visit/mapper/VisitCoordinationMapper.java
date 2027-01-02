@@ -1,23 +1,26 @@
 package com.sairo.be.domain.visit.mapper;
 
 import com.sairo.be.domain.property.service.PropertyReferenceService.PropertySummary;
+import com.sairo.be.domain.visit.dto.response.DirectVisitRecordResponses;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationDetailResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationListResponse;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitCustomerLink;
-import com.sairo.be.domain.visit.entity.VisitCustomerTimeSlot;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.VisitCoordinationReadRepository.ListRow;
 import com.sairo.be.domain.visit.service.ApproverConditionEvaluator;
 import com.sairo.be.domain.visit.service.ScheduleStateService;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
 import com.sairo.be.domain.visit.service.VisitFeasibility;
+import com.sairo.be.domain.visit.service.VisitIntentResolver.CustomerTimes;
 import com.sairo.be.domain.visit.service.VisitRequestChecker;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
+import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +50,8 @@ public final class VisitCoordinationMapper {
       Set.of(VisitRequestChecker.PROPERTY_CONFLICT);
   private static final Set<String> TRAVEL_RULES = Set.of(VisitFeasibility.TRAVEL_CONFLICT);
 
+  public record ApproverAvailability(Long approvalId, Instant respondedAt, List<Slot> openSlots) {}
+
   private VisitCoordinationMapper() {}
 
   public static VisitCoordinationListResponse toList(
@@ -58,7 +63,8 @@ public final class VisitCoordinationMapper {
       PageQuery pageQuery,
       long total,
       Long filteredCustomerId,
-      boolean deferredCustomerEnabled) {
+      boolean deferredCustomerEnabled,
+      boolean directRecordEnabled) {
     Map<String, Long> statusCounts = new LinkedHashMap<>();
     for (CoordinationStatus status : CoordinationStatus.values()) {
       statusCounts.put(status.name(), counts.getOrDefault(status, 0L));
@@ -83,7 +89,8 @@ public final class VisitCoordinationMapper {
                       TimeRules.toDisplayOffset(row.createdAt()),
                       officeId,
                       TimeRules.toDisplayOffset(row.updatedAt()),
-                      row.version());
+                      row.version(),
+                      row.directlyRecorded());
                 })
             .toList();
     return new VisitCoordinationListResponse(
@@ -93,7 +100,8 @@ public final class VisitCoordinationMapper {
         pageQuery.size(),
         total,
         filteredCustomerId,
-        deferredCustomerEnabled);
+        deferredCustomerEnabled,
+        directRecordEnabled);
   }
 
   public static VisitCoordinationDetailResponse toDetail(
@@ -102,7 +110,7 @@ public final class VisitCoordinationMapper {
       Map<Long, PropertySummary> properties,
       Map<Long, String> officeNames,
       VisitCustomerLink link,
-      List<VisitCustomerTimeSlot> slots,
+      CustomerTimes customerTimes,
       String customerName,
       String managerName,
       List<ItemRow> items,
@@ -111,8 +119,9 @@ public final class VisitCoordinationMapper {
       Map<Long, ItemState> states,
       List<ScheduleStateService.Alternative> alternatives,
       Map<Long, CandidateGrant> grants,
-      Map<Long, Long> approvalIds) {
-    java.util.Set<Long> confirmedCandidates = new java.util.HashSet<>();
+      Map<Long, ApproverAvailability> availabilities,
+      DirectVisitRecordResponses.DirectRecord directRecord) {
+    Set<Long> confirmedCandidates = new HashSet<>();
     for (ItemRow item : items) {
       if (item.confirmedRequestId() != null && item.kept()) {
         confirmedCandidates.add(item.candidatePropertyId());
@@ -130,14 +139,8 @@ public final class VisitCoordinationMapper {
         rescheduleAlert(coordination),
         coordination.getPeriodStartDate(),
         coordination.getPeriodEndDate(),
-        link == null ? null : TimeRules.toDisplayOffset(link.getRespondedAt()),
-        slots.stream()
-            .map(
-                slot ->
-                    new VisitCoordinationDetailResponse.TimeSlot(
-                        TimeRules.toDisplayOffset(slot.getStartsAt()),
-                        TimeRules.toDisplayOffset(slot.getEndsAt())))
-            .toList(),
+        TimeRules.toDisplayOffset(customerTimes.respondedAt()),
+        timeSlots(customerTimes.slots()),
         candidates.stream()
             .map(
                 candidate ->
@@ -148,14 +151,15 @@ public final class VisitCoordinationMapper {
                         grants.get(candidate.getId()),
                         confirmedCandidates.contains(candidate.getId()),
                         applicableSlots.getOrDefault(candidate.getId(), List.of()),
-                        approvalIds.get(candidate.getId())))
+                        availabilities.get(candidate.getId())))
             .toList(),
         scheduleItems(items, states),
         alternatives(alternatives),
         TimeRules.toDisplayOffset(coordination.getCreatedAt()),
         TimeRules.toDisplayOffset(coordination.getUpdatedAt()),
         coordination.getVersion(),
-        coordination.getOfficeId());
+        coordination.getOfficeId(),
+        directRecord);
   }
 
   private static VisitCoordinationDetailResponse.CustomerLink customerLink(VisitCustomerLink link) {
@@ -186,7 +190,7 @@ public final class VisitCoordinationMapper {
       CandidateGrant grant,
       boolean confirmed,
       List<Slot> applicable,
-      Long approvalId) {
+      ApproverAvailability availability) {
     boolean crossOffice = candidate.isCrossOffice();
     boolean hideDetail = crossOffice && !confirmed;
     return new VisitCoordinationDetailResponse.Candidate(
@@ -201,20 +205,25 @@ public final class VisitCoordinationMapper {
         crossOffice && grant != null ? grant.grantId() : null,
         crossOffice && grant != null ? grant.state() : null,
         hideDetail || property == null ? null : property.addressDetail(),
-        null,
-        List.of(),
-        applicable.stream()
-            .map(
-                slot ->
-                    new VisitCoordinationDetailResponse.TimeSlot(
-                        TimeRules.toDisplayOffset(slot.startsAt()),
-                        TimeRules.toDisplayOffset(slot.endsAt())))
-            .toList(),
+        availability == null ? null : TimeRules.toDisplayOffset(availability.respondedAt()),
+        availability == null ? List.of() : timeSlots(availability.openSlots()),
+        timeSlots(applicable),
         candidate.getVisitDurationMinutes(),
         candidate.getTravelDurationMinutes(),
-        approvalId,
+        availability == null ? null : availability.approvalId(),
         TimeRules.toDisplayOffset(candidate.getSuggestedStartAt()),
-        property != null && property.listingClosed());
+        property != null && property.listingClosed(),
+        candidate.isSkipped());
+  }
+
+  private static List<VisitCoordinationDetailResponse.TimeSlot> timeSlots(List<Slot> slots) {
+    return slots.stream()
+        .map(
+            slot ->
+                new VisitCoordinationDetailResponse.TimeSlot(
+                    TimeRules.toDisplayOffset(slot.startsAt()),
+                    TimeRules.toDisplayOffset(slot.endsAt())))
+        .toList();
   }
 
   public static List<VisitCoordinationDetailResponse.Alternative> alternatives(

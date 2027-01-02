@@ -326,4 +326,51 @@ class DeferredVisitCustomerIntegrationTest extends ApproverIntegrationTestBase {
       pool.shutdownNow();
     }
   }
+
+  @Test
+  void 미지정_조율이_있어도_홈과_캘린더와_매물_상세와_담당_변경이_동작한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long property = newProperty(cookie);
+    long id = open(cookie, property, true).get("coordinationId").longValue();
+    mockMvc
+        .perform(authedGet("/api/home", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinationCount").value(1))
+        .andExpect(jsonPath("$.coordinationStatusCounts[0].count").value(1))
+        .andExpect(jsonPath("$.todayScheduledVisits").isEmpty())
+        .andExpect(jsonPath("$.openTasks").isEmpty());
+    mockMvc
+        .perform(authedGet("/api/properties/" + property, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinations[0].coordinationId").value(id));
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                BASE + "/" + id + "/manager",
+                "{\"managerMembershipId\":" + agent.membership().getId() + "}",
+                cookie,
+                coordinationVersion(id)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(BASE, cookieOf(agent)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].managerMembershipId").value(agent.membership().getId()))
+        .andExpect(jsonPath("$.items[0].customerId").value(nullValue()));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM task WHERE office_id = ?",
+                Long.class,
+                owner.office().getId()))
+        .isZero();
+
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    assertError(
+        mockMvc.perform(authedGet(BASE + "/" + id, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(authedGet("/api/home", cookieOf(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinationCount").value(0));
+  }
 }

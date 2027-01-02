@@ -70,10 +70,10 @@ public class ScheduleConflictQueryService {
       return new ScheduleConflictResponse(List.of());
     }
     List<VisitCandidateProperty> candidates =
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId);
+        candidateRepository.findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(
+            coordinationId);
     List<BusyVisit> manager = busyRepository.forManager(coordination.getManagerMembershipId());
-    List<BusyVisit> customer =
-        busyRepository.forCustomers(contextFactory.customerGroup(coordination));
+    List<BusyVisit> customer = contextFactory.customerBusy(coordination);
     Map<Long, ItemRow> ownItems = new HashMap<>();
     for (ItemRow row : itemRepository.listByCoordination(coordinationId)) {
       if ("SCHEDULED".equals(row.result())) {

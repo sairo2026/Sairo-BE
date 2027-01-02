@@ -489,6 +489,12 @@ SAIRO_WARMUP_ENABLED=$(jq -er 'if has("startupWarmupEnabled") then
 SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=$(jq -er 'if has("visitDeferredCustomerEnabled") then
   (.visitDeferredCustomerEnabled | if type == "boolean" then tostring else error("visitDeferredCustomerEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_VISIT_STAFF_COORDINATION_ENABLED=$(jq -er 'if has("visitStaffCoordinationEnabled") then
+  (.visitStaffCoordinationEnabled | if type == "boolean" then tostring else error("visitStaffCoordinationEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_VISIT_DIRECT_RECORD_ENABLED=$(jq -er 'if has("visitDirectRecordEnabled") then
+  (.visitDirectRecordEnabled | if type == "boolean" then tostring else error("visitDirectRecordEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
   echo "[deploy] mailProvider must be ses or resend" >&2
@@ -900,6 +906,8 @@ umask 077
   echo "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}"
   echo "SAIRO_WARMUP_ENABLED=${SAIRO_WARMUP_ENABLED}"
   echo "SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=${SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED}"
+  echo "SAIRO_VISIT_STAFF_COORDINATION_ENABLED=${SAIRO_VISIT_STAFF_COORDINATION_ENABLED}"
+  echo "SAIRO_VISIT_DIRECT_RECORD_ENABLED=${SAIRO_VISIT_DIRECT_RECORD_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"

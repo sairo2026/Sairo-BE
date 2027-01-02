@@ -49,6 +49,21 @@ class ProdBatchPropertyTest {
   }
 
   @Test
+  void 전화_조율과_다녀온_방문_기록은_기본으로_끄고_환경변수로_켠다() throws IOException {
+    for (var target :
+        Map.of(
+                "sairo.visit.staff-coordination-enabled",
+                "SAIRO_VISIT_STAFF_COORDINATION_ENABLED",
+                "sairo.visit.direct-record-enabled",
+                "SAIRO_VISIT_DIRECT_RECORD_ENABLED")
+            .entrySet()) {
+      assertThat(prodEnvironment(Map.of()).getProperty(target.getKey())).isEqualTo("false");
+      assertThat(prodEnvironment(Map.of(target.getValue(), "true")).getProperty(target.getKey()))
+          .isEqualTo("true");
+    }
+  }
+
+  @Test
   void 환경변수로_예약_배치를_끌_수_있다() throws IOException {
     assertThat(prodEnvironment(Map.of("SAIRO_BATCH_ENABLED", "false")).getProperty(PROPERTY))
         .isEqualTo("false");

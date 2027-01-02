@@ -1,7 +1,5 @@
 package com.sairo.be.domain.visit.service;
 
-import com.sairo.be.domain.office.service.DeputyQuotaService;
-import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.domain.visit.dto.response.ApproverSelectionResponse;
 import com.sairo.be.domain.visit.entity.ConditionStatus;
 import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
@@ -22,7 +20,6 @@ import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.Outcome;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.PendingRow;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
-import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.TrustSummaryRepository;
@@ -32,7 +29,6 @@ import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
-import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
 import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.config.VisitReviewProperties;
@@ -40,21 +36,17 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.OfficeWriteRestriction;
-import com.sairo.be.global.port.VisitWorkHooks;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -89,7 +81,6 @@ public class ApproverSelectionExecutor {
     }
   }
 
-  private static final String REVOKED_REASON = "출입승인이 철회된 방문이 남아 있다.";
   private static final Set<String> CONDITION_RULES =
       Set.of(
           ApproverConditionEvaluator.CONDITION_EXPIRED,
@@ -108,9 +99,7 @@ public class ApproverSelectionExecutor {
   private final VisitRequestStatusHistoryRepository historyRepository;
   private final VisitRequestNoticeRepository noticeRepository;
   private final VisitRequestStatusService requestStatusService;
-  private final CoordinationStatusService coordinationStatusService;
   private final ApproverSelectionRepository selectionRepository;
-  private final ScheduleItemRepository itemRepository;
   private final ScheduleResultRepository resultRepository;
   private final ScheduleOutcomeService outcomeService;
   private final ScheduleBusyRepository busyRepository;
@@ -118,11 +107,12 @@ public class ApproverSelectionExecutor {
   private final VisitReviewProperties reviewPolicy;
   private final FeasibilityContextFactory contextFactory;
   private final ApplyGrantPort applyGrants;
-  private final VisitWorkHooks workHooks;
   private final AdvisoryLock advisoryLock;
-  private final ManagingMemberDirectory memberDirectory;
-  private final DeputyQuotaService deputyQuotaService;
   private final OfficeWriteRestriction writeRestriction;
+  private final VisitConfirmationRecorder confirmationRecorder;
+  private final VisitScheduleSettler settler;
+  private final VisitScheduleLocks locks;
+  private final StaffCoordinationPolicy staffPolicy;
   private final EntityManager entityManager;
   private final GuestLinkConsentService guestConsent;
   private final Clock clock;
@@ -136,9 +126,7 @@ public class ApproverSelectionExecutor {
       VisitRequestStatusHistoryRepository historyRepository,
       VisitRequestNoticeRepository noticeRepository,
       VisitRequestStatusService requestStatusService,
-      CoordinationStatusService coordinationStatusService,
       ApproverSelectionRepository selectionRepository,
-      ScheduleItemRepository itemRepository,
       ScheduleResultRepository resultRepository,
       ScheduleOutcomeService outcomeService,
       ScheduleBusyRepository busyRepository,
@@ -146,11 +134,12 @@ public class ApproverSelectionExecutor {
       VisitReviewProperties reviewPolicy,
       FeasibilityContextFactory contextFactory,
       ApplyGrantPort applyGrants,
-      VisitWorkHooks workHooks,
       AdvisoryLock advisoryLock,
-      ManagingMemberDirectory memberDirectory,
-      DeputyQuotaService deputyQuotaService,
       OfficeWriteRestriction writeRestriction,
+      VisitConfirmationRecorder confirmationRecorder,
+      VisitScheduleSettler settler,
+      VisitScheduleLocks locks,
+      StaffCoordinationPolicy staffPolicy,
       EntityManager entityManager,
       GuestLinkConsentService guestConsent,
       Clock clock) {
@@ -162,9 +151,7 @@ public class ApproverSelectionExecutor {
     this.historyRepository = historyRepository;
     this.noticeRepository = noticeRepository;
     this.requestStatusService = requestStatusService;
-    this.coordinationStatusService = coordinationStatusService;
     this.selectionRepository = selectionRepository;
-    this.itemRepository = itemRepository;
     this.resultRepository = resultRepository;
     this.outcomeService = outcomeService;
     this.busyRepository = busyRepository;
@@ -172,11 +159,12 @@ public class ApproverSelectionExecutor {
     this.reviewPolicy = reviewPolicy;
     this.contextFactory = contextFactory;
     this.applyGrants = applyGrants;
-    this.workHooks = workHooks;
     this.advisoryLock = advisoryLock;
-    this.memberDirectory = memberDirectory;
-    this.deputyQuotaService = deputyQuotaService;
     this.writeRestriction = writeRestriction;
+    this.confirmationRecorder = confirmationRecorder;
+    this.settler = settler;
+    this.locks = locks;
+    this.staffPolicy = staffPolicy;
     this.entityManager = entityManager;
     this.guestConsent = guestConsent;
     this.clock = clock;
@@ -203,14 +191,22 @@ public class ApproverSelectionExecutor {
       throw new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE);
     }
     Long finalCustomer = busyRepository.rootCustomer(previewCoordination.getCustomerId());
-    advisoryLock.lockAllForTransaction(
-        List.of(
-            ApprovalAccess.lockKey(in.approvalId()),
-            ScheduleLockKeys.manager(officeId, managerId),
-            ScheduleLockKeys.customer(officeId, finalCustomer),
-            ScheduleLockKeys.property(
-                previewCandidate.getPropertyOfficeId(), previewCandidate.getPropertyId())));
-    entityManager.clear();
+    String propertyKey =
+        ScheduleLockKeys.property(
+            previewCandidate.getPropertyOfficeId(), previewCandidate.getPropertyId());
+    if (staffPolicy.enabled()) {
+      if (!locks.forConfirmation(previewCoordination.getId(), in.approvalId(), propertyKey)) {
+        return Result.again();
+      }
+    } else {
+      advisoryLock.lockAllForTransaction(
+          List.of(
+              ApprovalAccess.lockKey(in.approvalId()),
+              ScheduleLockKeys.manager(officeId, managerId),
+              ScheduleLockKeys.customer(officeId, finalCustomer),
+              propertyKey));
+      entityManager.clear();
+    }
 
     PropertyAccessApproval approval =
         approvalRepository
@@ -358,18 +354,17 @@ public class ApproverSelectionExecutor {
           now,
           new Slot(request.getRequestedStartAt(), request.getRequestedEndAt()));
     }
-    confirmVisit(request, coordination, candidate, now);
+    confirmationRecorder.confirmVisit(request, coordination, candidate);
     notice(request, RequestNoticeType.CONFIRMED, now);
-    List<Long> closed = closeOverlapping(request, condition, selectionId, now);
-    long confirmed = itemRepository.confirmedCandidateCount(coordination.getId());
-    if (change) {
-      outcomeService.settle(coordination, StatusChangeSource.APPROVER, null, "변경 신청 확정");
-    } else if (confirmed >= candidateRepository.countByCoordinationId(coordination.getId())) {
-      conclude(coordination);
-    } else {
-      requestStatusService.reopenIfNoActive(
-          coordination, RequestStatusSource.APPROVER, null, "확정되지 않은 매물에 새 신청을 받는다.");
-    }
+    List<Long> closed =
+        confirmationRecorder.closeOverlapping(
+            request,
+            condition,
+            RequestStatusSource.APPROVER,
+            "선택 " + selectionId + "번 확정으로 시간 마감",
+            now);
+    settler.afterConfirm(
+        coordination, change, StatusChangeSource.APPROVER, RequestStatusSource.APPROVER, null);
     return Result.ok(
         new ApproverSelectionResponse(
             selectionId,
@@ -378,22 +373,6 @@ public class ApproverSelectionExecutor {
             new ApproverSelectionResponse.Revalidation(
                 "PASSED", null, null, TimeRules.toDisplayOffset(now)),
             closed));
-  }
-
-  private void conclude(VisitCoordination coordination) {
-    Optional<Long> revoked =
-        itemRepository.findRevokedApprovalInUse(coordination.getId(), clock.instant());
-    if (revoked.isPresent()) {
-      coordinationStatusService.raiseAccessRevoked(
-          coordination, revoked.get(), StatusChangeSource.APPROVER, null, REVOKED_REASON);
-      return;
-    }
-    coordinationStatusService.move(
-        coordination,
-        CoordinationStatus.CONFIRMED,
-        StatusChangeSource.APPROVER,
-        null,
-        "모든 후보 매물이 확정되었다.");
   }
 
   private ItemHead replacedItem(VisitRequest request) {
@@ -418,14 +397,6 @@ public class ApproverSelectionExecutor {
         "PASSED".equals(outcome.result())
             ? selectionRepository.timeClosedBySelection(outcome.selectionId())
             : List.of());
-  }
-
-  private boolean deputyLocked(VisitRequest request, VisitCoordination coordination) {
-    return memberDirectory
-            .find(coordination.getManagerMembershipId())
-            .filter(member -> "DEPUTY".equals(member.role()))
-            .isPresent()
-        && deputyQuotaService.current(request.getApplicantOfficeId()).exceeded();
   }
 
   private Failure revalidate(
@@ -471,7 +442,7 @@ public class ApproverSelectionExecutor {
         violated.add(VisitRequestChecker.NO_PERMISSION);
       }
     }
-    if (deputyLocked(request, coordination)) {
+    if (confirmationRecorder.deputyLocked(coordination)) {
       violated.add(VisitFeasibility.DEPUTY_VISIT_LOCKED);
     }
     if (violated.isEmpty()) {
@@ -487,96 +458,6 @@ public class ApproverSelectionExecutor {
             : conditionChanged && conditionRuleHit ? "CONDITION_CHANGED" : violated.get(0);
     String detail = "위반한 규칙: " + String.join(", ", violated);
     return new Failure(code, detail);
-  }
-
-  private void confirmVisit(
-      VisitRequest request,
-      VisitCoordination coordination,
-      VisitCandidateProperty candidate,
-      Instant now) {
-    List<VisitCandidateProperty> all =
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordination.getId());
-    boolean last = all.get(all.size() - 1).getId().equals(candidate.getId());
-    Instant travelStart = last ? null : request.getRequestedEndAt();
-    Instant travelEnd =
-        last
-            ? null
-            : request
-                .getRequestedEndAt()
-                .plus(candidate.getTravelDurationMinutes(), ChronoUnit.MINUTES);
-    Long itemId =
-        itemRepository.insertConfirmed(
-            coordination.getId(),
-            coordination.getOfficeId(),
-            candidate.getId(),
-            request.getRequestedStartAt(),
-            request.getRequestedEndAt(),
-            candidate.getSortOrder(),
-            request.getId(),
-            travelStart,
-            travelEnd);
-    workHooks.scheduleItemConfirmed(itemId);
-  }
-
-  private List<Long> closeOverlapping(
-      VisitRequest confirmed, VisitApproverCondition condition, Long selectionId, Instant now) {
-    ConditionSpec spec = contextFactory.specOf(condition);
-    List<PendingRow> targets =
-        selectionRepository.pendingOfApproval(confirmed.getApprovalId()).stream()
-            .filter(row -> !row.id().equals(confirmed.getId()))
-            .filter(row -> blocks(spec, confirmed, row))
-            .sorted(Comparator.comparing(PendingRow::coordinationId).thenComparing(PendingRow::id))
-            .toList();
-    TreeSet<Long> closed = new TreeSet<>();
-    for (PendingRow row : targets) {
-      VisitCoordination coordination =
-          coordinationRepository.findForUpdateById(row.coordinationId()).orElse(null);
-      VisitRequest request = requestRepository.findForUpdate(row.id()).orElse(null);
-      if (coordination == null || request == null || request.getStatus() != RequestStatus.PENDING) {
-        continue;
-      }
-      requestStatusService.close(
-          request,
-          coordination,
-          RequestStatus.TIME_CLOSED,
-          RequestStatusSource.APPROVER,
-          null,
-          "선택 " + selectionId + "번 확정으로 시간 마감");
-      notice(request, RequestNoticeType.TIME_CLOSED, now);
-      closed.add(request.getId());
-    }
-    return new ArrayList<>(closed);
-  }
-
-  private static boolean blocks(ConditionSpec spec, VisitRequest confirmed, PendingRow other) {
-    Instant start = confirmed.getRequestedStartAt();
-    Instant end = confirmed.getRequestedEndAt();
-    if (TimeRules.overlaps(start, end, other.startAt(), other.endAt())) {
-      return true;
-    }
-    LocalDate confirmedDate = TimeRules.displayDate(start);
-    LocalDate otherDate = TimeRules.displayDate(other.startAt());
-    int required =
-        zeroIfNull(ApproverConditionEvaluator.effective(spec, otherDate, RuleItem.MIN_GAP));
-    if (!confirmedDate.equals(otherDate)) {
-      required =
-          Math.max(
-              required,
-              zeroIfNull(
-                  ApproverConditionEvaluator.effective(spec, confirmedDate, RuleItem.MIN_GAP)));
-    }
-    if (required == 0) {
-      return false;
-    }
-    long gap =
-        other.startAt().isBefore(start)
-            ? Duration.between(other.endAt(), start).toMinutes()
-            : Duration.between(end, other.startAt()).toMinutes();
-    return gap < required;
-  }
-
-  private static int zeroIfNull(Integer value) {
-    return value == null ? 0 : value;
   }
 
   private void notice(VisitRequest request, RequestNoticeType type, Instant now) {

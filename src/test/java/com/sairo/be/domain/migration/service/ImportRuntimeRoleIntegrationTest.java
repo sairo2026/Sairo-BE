@@ -114,8 +114,10 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     for (Path script : scripts()) {
       admin(Files.readString(script));
     }
-    for (String validation : validations("build-v154.sql")) {
-      admin(validation);
+    for (String build : List.of("build-v154.sql", "build-v187.sql")) {
+      for (String validation : validations(build)) {
+        admin(validation);
+      }
     }
   }
 
@@ -153,7 +155,18 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
     for (String name :
         List.of(
-            "139", "140", "141", "142", "143-index", "143", "144", "145", "151", "154", "161")) {
+            "139",
+            "140",
+            "141",
+            "142",
+            "143-index",
+            "143",
+            "144",
+            "145",
+            "151",
+            "154",
+            "161",
+            "187")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -317,6 +330,53 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
                       + "()"))
           .as(name)
           .isFalse();
+    }
+  }
+
+  @Test
+  void 직원_방문_조율_검증은_열과_제약과_색인과_트리거와_권한이_다르면_거부한다() throws Exception {
+    assertThat(verifiedAfter(187, "SELECT 1")).isTrue();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                Files.readString(DEPLOYED.resolve("verify-v131.sql")).replace(";", ""),
+                Boolean.class))
+        .isTrue();
+    for (String change :
+        List.of(
+            "ALTER TABLE public.visit_coordination ALTER COLUMN record_origin SET DEFAULT 'X'",
+            "ALTER TABLE public.visit_staff_availability ALTER COLUMN heard_at DROP NOT NULL",
+            "ALTER TABLE public.visit_coordination DROP CONSTRAINT"
+                + " ck_visit_coordination_deferred_customer, ADD CONSTRAINT"
+                + " ck_visit_coordination_deferred_customer CHECK (customer_id IS NOT NULL OR"
+                + " status IN ('TIME_COLLECTING', 'CANCELLED') OR record_origin IS NOT NULL) NOT"
+                + " VALID",
+            "ALTER TABLE public.visit_coordination DROP CONSTRAINT"
+                + " ck_visit_coordination_record_origin",
+            "ALTER TABLE public.visit_contact_record DROP CONSTRAINT"
+                + " visit_contact_record_confirmed_consent_check",
+            "DROP INDEX public.uq_visit_contact_record_request",
+            "DROP INDEX public.idx_visit_coordination_companion_customer",
+            "ALTER TABLE public.visit_coordination DISABLE TRIGGER sairo_guard_visit_record_origin",
+            "CREATE OR REPLACE FUNCTION public.sairo_guard_visit_customer_attachment() RETURNS"
+                + " trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN"
+                + " RETURN NEW; END; $$",
+            "GRANT UPDATE ON public.visit_staff_availability TO " + MEMBER,
+            "GRANT SELECT ON public.visit_coordination_companion TO " + OPERATOR,
+            "GRANT SELECT ON public.visit_coordination_staff_event TO PUBLIC",
+            "REVOKE DELETE ON public.visit_coordination_companion FROM " + MEMBER)) {
+      assertThat(verifiedAfter(187, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
+  void 직원_방문_조율_배포_SQL은_여러_번_돌려도_확인을_통과한다() throws Exception {
+    admin(
+        "UPDATE pg_index SET indisvalid = false"
+            + " WHERE indexrelid = 'public.uq_visit_contact_record_request'::regclass");
+    assertThat(verified(DEPLOYED.resolve("verify-v187.sql"))).isFalse();
+    for (int round = 0; round < 2; round++) {
+      runScript(DEPLOYED.resolve("build-v187.sql"));
+      assertThat(verified(DEPLOYED.resolve("verify-v187.sql"))).isTrue();
     }
   }
 
@@ -489,6 +549,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v154.sql", 7, "verify-v154.sql");
     rebuild("build-v161.sql", 6, "verify-v161.sql");
     rebuild("build-v166.sql", 1, "verify-v166.sql");
+    rebuild("build-v187.sql", 1, "verify-v187.sql");
   }
 
   @Test

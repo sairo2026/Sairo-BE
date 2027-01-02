@@ -49,6 +49,12 @@ public class VisitCandidateProperty {
   @Column(name = "suggested_start_at")
   private Instant suggestedStartAt;
 
+  @Column(name = "skipped_at")
+  private Instant skippedAt;
+
+  @Column(name = "skip_reason_code", length = 30)
+  private String skipReasonCode;
+
   public static VisitCandidateProperty of(
       Long coordinationId, Long officeId, Long propertyId, Long propertyOfficeId, int sortOrder) {
     VisitCandidateProperty candidate = new VisitCandidateProperty();
@@ -64,6 +70,21 @@ public class VisitCandidateProperty {
 
   public boolean isCrossOffice() {
     return !officeId.equals(propertyOfficeId);
+  }
+
+  public boolean isSkipped() {
+    return skippedAt != null;
+  }
+
+  public void skip(String reasonCode, Instant at) {
+    this.skippedAt = at;
+    this.skipReasonCode = reasonCode;
+    this.suggestedStartAt = null;
+  }
+
+  public void restore() {
+    this.skippedAt = null;
+    this.skipReasonCode = null;
   }
 
   public void moveTo(int sortOrder) {

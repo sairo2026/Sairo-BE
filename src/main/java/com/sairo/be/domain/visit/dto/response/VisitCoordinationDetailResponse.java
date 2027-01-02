@@ -25,7 +25,9 @@ public record VisitCoordinationDetailResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Long version,
-    Long officeId) {
+    Long officeId,
+    @Schema(nullable = true, description = "직원이 직접 기록한 방문이 아니면 null이다.")
+        DirectVisitRecordResponses.DirectRecord directRecord) {
 
   public record CustomerLink(
       Long linkId,
@@ -65,7 +67,8 @@ public record VisitCoordinationDetailResponse(
               description = "일정 구성을 저장할 때 계산한 이 매물의 방문 시작 시각이다. 저장한 적이 없거나 순서 목록에서 빠졌으면 null이다.")
           OffsetDateTime suggestedStartAt,
       @Schema(description = "계약 체결 등으로 진행 중인 거래 제안이 없는 매물이다. 새 방문 후보로 담을 수 없고 고객 링크에도 나타나지 않는다.")
-          boolean listingClosed) {}
+          boolean listingClosed,
+      @Schema(description = "이번 조율에서 건너뛴 매물이다. 일정 구성·신청·고객 링크에서 빠진다.") boolean skipped) {}
 
   public record ScheduleItem(
       Long itemId,

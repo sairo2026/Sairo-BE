@@ -938,6 +938,39 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=true", self.read_env_lines())
 
+    def test_staff_visit_switches_default_to_off_and_follow_the_secret(self):
+        switches = {
+            "SAIRO_VISIT_STAFF_COORDINATION_ENABLED": "visitStaffCoordinationEnabled",
+            "SAIRO_VISIT_DIRECT_RECORD_ENABLED": "visitDirectRecordEnabled",
+        }
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in switches:
+            self.assertIn(f"{name}=false", self.read_env_lines())
+
+        for name, key in switches.items():
+            with self.subTest(key=key):
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, key: "true"})
+                result = self.run_deploy()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{key} must be a boolean", result.stderr)
+
+    def test_staff_visit_switches_can_be_switched_on_from_the_secret(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "visitStaffCoordinationEnabled": True, "visitDirectRecordEnabled": True},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_VISIT_STAFF_COORDINATION_ENABLED=true", self.read_env_lines())
+        self.assertIn("SAIRO_VISIT_DIRECT_RECORD_ENABLED=true", self.read_env_lines())
+
     def test_deferred_visit_customer_switch_must_be_a_boolean(self):
         self.write_secret(
             "sairo_be_app-secrets", {**APP_SECRETS, "visitDeferredCustomerEnabled": "true"}

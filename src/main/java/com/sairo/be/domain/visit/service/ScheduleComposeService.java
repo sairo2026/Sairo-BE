@@ -98,6 +98,10 @@ public class ScheduleComposeService {
       if (!byId.containsKey(entry.candidateId())) {
         throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
       }
+      if (byId.get(entry.candidateId()).isSkipped()) {
+        throw CustomerInput.invalid(
+            "items.candidatePropertyId", FieldErrorCode.NOT_ALLOWED, "건너뛴 매물은 일정에 넣을 수 없습니다.");
+      }
     }
     List<Entry> ordered = new ArrayList<>(entries);
     ordered.sort(Comparator.comparingInt(Entry::sortOrder));

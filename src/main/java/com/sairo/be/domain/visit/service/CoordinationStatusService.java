@@ -11,6 +11,7 @@ import com.sairo.be.domain.visit.repository.VisitCoordinationStatusHistoryReposi
 import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -41,6 +42,12 @@ public class CoordinationStatusService {
   public void recordOpening(
       VisitCoordination coordination, StatusChangeSource source, Long actorMembershipId) {
     historyRepository.save(coordination.openingHistory(actorMembershipId, source, clock.instant()));
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void recordDirectVisit(
+      VisitCoordination coordination, Long actorMembershipId, Instant at) {
+    historyRepository.save(coordination.directRecordHistory(actorMembershipId, at));
   }
 
   @Transactional(propagation = Propagation.MANDATORY)

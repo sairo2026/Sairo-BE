@@ -23,6 +23,8 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class VisitCoordination {
 
+  private static final String STAFF_DIRECT = "STAFF_DIRECT";
+
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
@@ -65,6 +67,9 @@ public class VisitCoordination {
   @Column(name = "reschedule_approval_id")
   private Long rescheduleApprovalId;
 
+  @Column(name = "record_origin", length = 20, updatable = false)
+  private String recordOrigin;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -91,6 +96,28 @@ public class VisitCoordination {
     return coordination;
   }
 
+  public static VisitCoordination recordedByStaff(
+      Long officeId,
+      Long customerId,
+      Long managerMembershipId,
+      LocalDate firstVisitDate,
+      LocalDate lastVisitDate) {
+    VisitCoordination coordination =
+        open(officeId, customerId, managerMembershipId, firstVisitDate, lastVisitDate);
+    coordination.status = CoordinationStatus.VISIT_COMPLETED;
+    coordination.recordOrigin = STAFF_DIRECT;
+    return coordination;
+  }
+
+  public boolean isDirectlyRecorded() {
+    return recordOrigin != null;
+  }
+
+  public VisitCoordinationStatusHistory directRecordHistory(Long actorMembershipId, Instant at) {
+    return VisitCoordinationStatusHistory.record(
+        id, null, status, actorMembershipId, StatusChangeSource.STAFF, "직원 직접 기록", at);
+  }
+
   public VisitCoordinationStatusHistory openingHistory(
       Long actorMembershipId, StatusChangeSource source, Instant at) {
     return VisitCoordinationStatusHistory.record(
@@ -106,7 +133,7 @@ public class VisitCoordination {
     if (next == CoordinationStatus.RESCHEDULE_REQUIRED) {
       throw new IllegalStateException("재조율 필요 전이는 경보 정보와 함께 전용 메서드로만 한다.");
     }
-    if (customerId == null && next != CoordinationStatus.CANCELLED) {
+    if (customerId == null && next != CoordinationStatus.CANCELLED && !isDirectlyRecorded()) {
       throw new IllegalStateException("고객 연결 후에만 조율을 진행할 수 있습니다.");
     }
     if (!status.canMoveTo(next)) {
@@ -168,7 +195,7 @@ public class VisitCoordination {
   public void attachCustomer(Long customerId, Instant at) {
     if (this.customerId != null
         || customerId == null
-        || status != CoordinationStatus.TIME_COLLECTING) {
+        || (status != CoordinationStatus.TIME_COLLECTING && !isDirectlyRecorded())) {
       throw new IllegalStateException("시간 수집 중인 고객 미연결 조율에만 고객을 연결할 수 있습니다.");
     }
     this.customerId = customerId;

@@ -97,7 +97,8 @@ public class CustomerDetailAssembler {
                             row.status(),
                             row.periodStartDate(),
                             row.periodEndDate(),
-                            row.candidatePropertyCount()))
+                            row.candidatePropertyCount(),
+                            row.directlyRecorded()))
                 .toList();
     Long sharedViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
     List<CustomerReadRepository.TaskRow> taskRows =

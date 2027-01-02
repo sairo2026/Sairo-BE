@@ -72,6 +72,8 @@ public class CoordinationDisruptionService {
   private final ScheduleStateService stateService;
   private final CustomerReferenceService customerReferences;
   private final ApplyGrantService grantService;
+  private final StaffCoordinationPolicy staffPolicy;
+  private final VisitScheduleLocks locks;
   private final Clock clock;
 
   public CoordinationDisruptionService(
@@ -88,6 +90,8 @@ public class CoordinationDisruptionService {
       ScheduleStateService stateService,
       CustomerReferenceService customerReferences,
       ApplyGrantService grantService,
+      StaffCoordinationPolicy staffPolicy,
+      VisitScheduleLocks locks,
       Clock clock) {
     this.access = access;
     this.coordinationRepository = coordinationRepository;
@@ -102,6 +106,8 @@ public class CoordinationDisruptionService {
     this.stateService = stateService;
     this.customerReferences = customerReferences;
     this.grantService = grantService;
+    this.staffPolicy = staffPolicy;
+    this.locks = locks;
     this.clock = clock;
   }
 
@@ -243,15 +249,21 @@ public class CoordinationDisruptionService {
     if (revokedAt.toInstant().isAfter(now)) {
       throw CustomerInput.invalid("revokedAt", FieldErrorCode.OUT_OF_RANGE, "미래 시각은 입력할 수 없습니다.");
     }
+    boolean unchanged = true;
+    if (staffPolicy.enabled()) {
+      access.view(principal, coordinationId);
+      Set<Long> viewed = ownProperties(principal, coordinationId);
+      approvalRepository
+          .findById(approvalId)
+          .filter(found -> viewed.contains(found.getPropertyId()))
+          .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+      unchanged = locks.forConfirmation(coordinationId, approvalId);
+    }
     VisitCoordination coordination = locked(principal, coordinationId, expectedVersion);
-    Set<Long> ownProperties =
-        new java.util.HashSet<>(
-            candidateRepository
-                .findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId)
-                .stream()
-                .filter(candidate -> candidate.getPropertyOfficeId().equals(principal.officeId()))
-                .map(VisitCandidateProperty::getPropertyId)
-                .toList());
+    if (!unchanged) {
+      throw BusinessException.versionConflict(coordination.getVersion());
+    }
+    Set<Long> ownProperties = ownProperties(principal, coordinationId);
     PropertyAccessApproval approval =
         approvalRepository
             .findForUpdateById(approvalId)
@@ -285,6 +297,14 @@ public class CoordinationDisruptionService {
         approval.getRevokedByUserId(),
         coordination.getStatus().name(),
         coordination.getVersion());
+  }
+
+  private Set<Long> ownProperties(StaffPrincipal principal, Long coordinationId) {
+    return new java.util.HashSet<>(
+        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId).stream()
+            .filter(candidate -> candidate.getPropertyOfficeId().equals(principal.officeId()))
+            .map(VisitCandidateProperty::getPropertyId)
+            .toList());
   }
 
   private boolean usesApproval(Long coordinationId, Long approvalId, Instant now) {

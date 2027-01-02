@@ -47,12 +47,16 @@ public class ScheduleBusyRepository {
         .list();
   }
 
-  public List<BusyVisit> forCustomers(Collection<Long> customerIds) {
+  public List<BusyVisit> forCustomersAndCompanions(Collection<Long> customerIds) {
     if (customerIds.isEmpty()) {
       return List.of();
     }
     return jdbcClient
-        .sql(SELECT + " AND vc.customer_id IN (:customers) ORDER BY si.scheduled_start_at")
+        .sql(
+            SELECT
+                + " AND vc.id IN (SELECT c.id FROM visit_coordination c WHERE c.customer_id IN"
+                + " (:customers) UNION SELECT m.coordination_id FROM visit_coordination_companion"
+                + " m WHERE m.customer_id IN (:customers)) ORDER BY si.scheduled_start_at")
         .param("customers", customerIds)
         .query((rs, rowNum) -> row(rs))
         .list();
@@ -62,6 +66,42 @@ public class ScheduleBusyRepository {
     return jdbcClient
         .sql(SELECT + " AND cp.property_id = :property ORDER BY si.scheduled_start_at")
         .param("property", propertyId)
+        .query((rs, rowNum) -> row(rs))
+        .list();
+  }
+
+  public List<BusyVisit> forManagerWithin(Long managerMembershipId, Instant from, Instant to) {
+    return within(" AND vc.manager_membership_id = :target", managerMembershipId, from, to);
+  }
+
+  public List<BusyVisit> forCustomersWithin(
+      Collection<Long> customerIds, Instant from, Instant to) {
+    return customerIds.isEmpty()
+        ? List.of()
+        : within(
+            " AND vc.id IN (SELECT c.id FROM visit_coordination c WHERE c.customer_id IN (:target)"
+                + " UNION SELECT m.coordination_id FROM visit_coordination_companion m WHERE"
+                + " m.customer_id IN (:target))",
+            customerIds,
+            from,
+            to);
+  }
+
+  public List<BusyVisit> forPropertiesWithin(
+      Collection<Long> propertyIds, Instant from, Instant to) {
+    return within(" AND cp.property_id IN (:target)", propertyIds, from, to);
+  }
+
+  private List<BusyVisit> within(String condition, Object target, Instant from, Instant to) {
+    return jdbcClient
+        .sql(
+            SELECT
+                + condition
+                + " AND si.scheduled_start_at < :to AND si.scheduled_end_at > :from ORDER BY"
+                + " si.scheduled_start_at, si.id")
+        .param("target", target)
+        .param("from", java.sql.Timestamp.from(from))
+        .param("to", java.sql.Timestamp.from(to))
         .query((rs, rowNum) -> row(rs))
         .list();
   }

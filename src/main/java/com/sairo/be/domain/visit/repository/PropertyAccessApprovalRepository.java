@@ -3,6 +3,7 @@ package com.sairo.be.domain.visit.repository;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -44,4 +45,14 @@ public interface PropertyAccessApprovalRepository
           + " order by a.id desc")
   List<PropertyAccessApproval> findUsablePrimaries(
       @Param("propertyId") Long propertyId, @Param("now") Instant now);
+
+  @Query(
+      "select a from PropertyAccessApproval a where a.propertyId in :propertyIds"
+          + " and a.approvalRole = com.sairo.be.domain.visit.entity.ApprovalRole.PRIMARY"
+          + " and a.revokedAt is null and a.validFrom < :until and a.validUntil > :now"
+          + " order by a.id desc")
+  List<PropertyAccessApproval> findOpenPrimariesOf(
+      @Param("propertyIds") Collection<Long> propertyIds,
+      @Param("now") Instant now,
+      @Param("until") Instant until);
 }
