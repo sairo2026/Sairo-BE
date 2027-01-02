@@ -11,12 +11,17 @@ import static org.mockito.Mockito.when;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.support.RequestRateLimiter;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -69,6 +74,94 @@ class PropertyAddressCatalogTest {
   }
 
   @Test
+  void 한도_저장소가_끊기거나_자료_파일이_망가지면_오류_대신_미제공을_돌려준다() throws Exception {
+    var unavailable = new PropertyAddressCatalog.Result(false, java.util.List.of());
+    var catalog = catalog();
+    when(redis.execute(any(RedisScript.class), anyList(), eq("60")))
+        .thenThrow(new QueryTimeoutException("redis"))
+        .thenReturn(1L);
+    assertThat(catalog.search(17L, "한누리대로")).isEqualTo(unavailable);
+    assertThat(catalog.search(17L, "한누리대로").available()).isTrue();
+    Files.write(directory.resolve("catalog.sqlite"), new byte[8192]);
+    for (int i = 0; i < 6; i++) {
+      assertThat(catalog.search(17L, "한누리대로")).isEqualTo(unavailable);
+    }
+  }
+
+  @Test
+  void 조회가_450밀리초에_닿으면_실제로_끊고_없음이_아니라_덜_찾았다고_알린다() throws SQLException {
+    catalog();
+    Path file = directory.resolve("catalog.sqlite");
+    try (var db = DriverManager.getConnection("jdbc:sqlite:" + file);
+        var stmt = db.createStatement()) {
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000)
+          INSERT INTO address_fts
+          SELECT 'x' || i, '세종특별자치시 느린로 77-1', '세종특별자치시 느린동 77-1' FROM n
+          """);
+    }
+    for (long millis : new long[] {449, 450}) {
+      var clock = new AtomicLong();
+      var calls = new AtomicInteger();
+      var catalog =
+          new PropertyAddressCatalog(
+              file.toString(),
+              redis,
+              rateLimiter,
+              () -> {
+                calls.incrementAndGet();
+                return clock.getAndSet(Duration.ofMillis(millis).toNanos());
+              });
+      var result = catalog.search(17L, "느린동 77");
+      assertThat(calls.get()).isGreaterThan(1);
+      assertThat(result.items()).isEmpty();
+      assertThat(result.available()).isEqualTo(millis < 450);
+      assertThat(result.incomplete()).isEqualTo(millis >= 450);
+    }
+  }
+
+  @Test
+  void 스무_건을_넘거나_후보_상한에_닿으면_더_있을_수_있다고_알린다() throws SQLException {
+    var catalog = catalog();
+    try (var db =
+            DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("catalog.sqlite"));
+        var stmt = db.createStatement()) {
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 21)
+          INSERT INTO address_fts SELECT 'many' || i, '세종특별자치시 많은로 ' || i, '세종특별자치시 많은동 ' || i
+          FROM n
+          """);
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20)
+          INSERT INTO address_fts SELECT 'exact' || i, '세종특별자치시 꼭로 ' || i, '세종특별자치시 꼭동 ' || i
+          FROM n
+          """);
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
+          INSERT INTO address_fts
+          SELECT 'one', '세종특별자치시 한채로 1', '세종특별자치시 한채동 ' || i FROM n
+          """);
+      stmt.execute(
+          "INSERT OR IGNORE INTO address SELECT building_id, road_address, jibun_address"
+              + " FROM address_fts");
+    }
+    var many = catalog.search(17L, "많은로");
+    assertThat(many.items()).hasSize(20);
+    assertThat(many.available()).isTrue();
+    assertThat(many.incomplete()).isTrue();
+    var exact = catalog.search(17L, "꼭로");
+    assertThat(exact.items()).hasSize(20);
+    assertThat(exact.incomplete()).isFalse();
+    var repeated = catalog.search(17L, "한채로");
+    assertThat(repeated.items()).hasSize(1);
+    assertThat(repeated.incomplete()).isTrue();
+  }
+
+  @Test
   void 회원별_검색_한도를_지킨다() throws SQLException {
     var catalog = catalog();
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(61L);
@@ -99,7 +192,8 @@ class PropertyAddressCatalogTest {
       stmt.execute("PRAGMA application_id=1396787538");
       stmt.execute("PRAGMA user_version=1");
       stmt.execute(
-          "CREATE TABLE address (building_id TEXT PRIMARY KEY, road_address TEXT NOT NULL, jibun_address TEXT)");
+          "CREATE TABLE address (building_id TEXT PRIMARY KEY, road_address TEXT NOT NULL,"
+              + " jibun_address TEXT)");
       stmt.execute(
           "CREATE VIRTUAL TABLE address_fts USING fts5(building_id UNINDEXED, road_address,"
               + " jibun_address)");
@@ -114,7 +208,8 @@ class PropertyAddressCatalogTest {
             ('5', '세종특별자치시 고운로 지하 12', '세종특별자치시 고운동 산12-34')
           """);
       stmt.execute(
-          "INSERT INTO address SELECT building_id, road_address, jibun_address FROM address_fts WHERE rowid > 1");
+          "INSERT INTO address SELECT building_id, road_address, jibun_address FROM address_fts"
+              + " WHERE rowid > 1");
     }
     when(rateLimiter.bucketKey(any(), eq("17"))).thenReturn("synthetic-address-member");
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(1L);

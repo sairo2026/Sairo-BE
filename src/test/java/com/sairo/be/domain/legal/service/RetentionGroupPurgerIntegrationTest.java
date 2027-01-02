@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 보관 기간 규칙 표의 나머지 데이터군 처리기. 시험 데이터만 만들고 지운다. */
 @IntegrationTest
@@ -24,6 +25,7 @@ class RetentionGroupPurgerIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private RetentionGroupPurger purger;
   @Autowired private LegalRetentionBatchService batchService;
   @Autowired private DeletionTargetService targetService;
+  @Autowired private TransactionTemplate transaction;
   @Autowired private ObjectStorage objectStorage;
   @Autowired private OfficeRepository officeRepository;
 
@@ -133,7 +135,7 @@ class RetentionGroupPurgerIntegrationTest extends AuthIntegrationTestBase {
     assertThat(purger.dueCount(RetentionGroupPurger.SUPPORT_INQUIRY, Instant.now())).isEqualTo(1);
     Instant now = Instant.now();
     var plan = targetService.plan(RetentionGroupPurger.SUPPORT_INQUIRY, 0L, now);
-    var outcome = targetService.execute(RetentionGroupPurger.SUPPORT_INQUIRY, 0L, plan);
+    var outcome = purge().execute(RetentionGroupPurger.SUPPORT_INQUIRY, 0L, plan);
     assertThat(outcome.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
     assertThat(outcome.fileResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
 
@@ -250,9 +252,12 @@ class RetentionGroupPurgerIntegrationTest extends AuthIntegrationTestBase {
         targetService.plan("MARKETING_NOTICE_DELIVERY", 0L, Instant.now());
     assertThat(plan.supported()).isTrue();
     assertThat(plan.targetCount()).isEqualTo(1);
-    DeletionTargetService.Outcome outcome =
-        targetService.execute("MARKETING_NOTICE_DELIVERY", 0L, plan);
+    DeletionTargetService.Outcome outcome = purge().execute("MARKETING_NOTICE_DELIVERY", 0L, plan);
     assertThat(outcome.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
     assertThat(count("consent_notice_delivery")).isZero();
+  }
+
+  private PurgeRun purge() {
+    return new PurgeRun(transaction, targetService);
   }
 }

@@ -24,9 +24,12 @@ public class ContractExpiryPolicyService {
   static final int MAX_STAGES = 6;
 
   private final ContractExpiryNoticeRepository repository;
+  private final ContractNoticeTimingService timings;
 
-  public ContractExpiryPolicyService(ContractExpiryNoticeRepository repository) {
+  public ContractExpiryPolicyService(
+      ContractExpiryNoticeRepository repository, ContractNoticeTimingService timings) {
     this.repository = repository;
+    this.timings = timings;
   }
 
   @Transactional(readOnly = true)
@@ -43,7 +46,7 @@ public class ContractExpiryPolicyService {
       throw CustomerInput.invalid("leadDays", FieldErrorCode.REQUIRED, "필수 항목입니다.");
     }
     List<Integer> days = node.isNull() ? null : parse(node);
-    repository.replaceLeadDays(principal.officeId(), days);
+    timings.replaceLeaseExpiry(principal, days);
     return response(days);
   }
 

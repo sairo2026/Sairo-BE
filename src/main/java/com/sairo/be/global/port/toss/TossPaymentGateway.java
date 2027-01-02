@@ -13,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -46,6 +48,8 @@ public class TossPaymentGateway implements PaymentGateway {
   private static final Set<String> UNDETERMINED_CODES =
       Set.of(
           "IDEMPOTENT_REQUEST_PROCESSING",
+          "DUPLICATED_ORDER_ID",
+          "ALREADY_PROCESSED_PAYMENT",
           "FAILED_INTERNAL_SYSTEM_PROCESSING",
           "UNKNOWN_PAYMENT_ERROR");
 
@@ -185,6 +189,11 @@ public class TossPaymentGateway implements PaymentGateway {
 
   @Override
   public PaymentResult charge(ChargeCommand command) {
+    return charge(command, () -> {});
+  }
+
+  @Override
+  public PaymentResult charge(ChargeCommand command, Runnable beforeSending) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("amount", command.amount());
     body.put("customerKey", command.customerKey());
@@ -195,7 +204,8 @@ public class TossPaymentGateway implements PaymentGateway {
             "/v1/billing/" + encode(command.billingKey()),
             body,
             command.idempotencyKey(),
-            approvalTimeout);
+            approvalTimeout,
+            beforeSending);
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(null);
       if ("DONE".equals(reply.body().path("status").asString(""))) {
@@ -209,7 +219,8 @@ public class TossPaymentGateway implements PaymentGateway {
             paymentKey,
             null,
             receiptUrl(reply.body()),
-            merchantId(reply.body()));
+            merchantId(reply.body()),
+            approvedAt(reply.body()));
       }
       return new PaymentResult(
           PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
@@ -238,7 +249,8 @@ public class TossPaymentGateway implements PaymentGateway {
             paymentKey,
             null,
             receiptUrl(reply.body()),
-            merchantId(reply.body()));
+            merchantId(reply.body()),
+            approvedAt(reply.body()));
       }
       return new PaymentResult(
           PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
@@ -305,7 +317,12 @@ public class TossPaymentGateway implements PaymentGateway {
       return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
     }
     if (reply.status() != 200) {
-      return failureOrVerifying("inquire", reply, null);
+      if (reply.isAccessPolicyDenied()) {
+        logAccessPolicyDenied("inquire", reply);
+      } else {
+        logUndetermined("inquire", reply);
+      }
+      return new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
     String status = reply.body().path("status").asString("");
     String paymentKey = reply.body().path("paymentKey").asString(null);
@@ -316,12 +333,22 @@ public class TossPaymentGateway implements PaymentGateway {
         return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null, null, merchantId);
       }
       return new PaymentResult(
-          PaymentStatus.SUCCEEDED, paymentKey, null, receiptUrl(reply.body()), merchantId);
+          PaymentStatus.SUCCEEDED,
+          paymentKey,
+          null,
+          receiptUrl(reply.body()),
+          merchantId,
+          approvedAt(reply.body()));
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new PaymentResult(PaymentStatus.FAILED, paymentKey, status, null, merchantId);
     }
-    return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null, null, merchantId);
+    return new PaymentResult(
+        PaymentStatus.VERIFYING,
+        paymentKey,
+        PARTIAL_CANCELED.equals(status) ? status : null,
+        null,
+        merchantId);
   }
 
   @Override
@@ -341,9 +368,13 @@ public class TossPaymentGateway implements PaymentGateway {
     String status = reply.body().path("status").asString("");
     if (APPROVED_STATUSES.contains(status)) {
       long total = reply.body().path("totalAmount").asLong(0);
-      long balance = reply.body().path("balanceAmount").asLong(total);
+      JsonNode balance = reply.body().path("balanceAmount");
+      Long cancelled =
+          balance.isNumber()
+              ? Long.valueOf(total - balance.asLong())
+              : "DONE".equals(status) ? Long.valueOf(0) : null;
       return new TransactionSnapshot(
-          PaymentStatus.SUCCEEDED, total, total - balance, cancels(reply.body()));
+          PaymentStatus.SUCCEEDED, total, cancelled, cancels(reply.body()));
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
@@ -452,6 +483,7 @@ public class TossPaymentGateway implements PaymentGateway {
     }
     boolean undetermined =
         reply.status() >= 500
+            || reply.status() == 408
             || reply.status() == 429
             || UNDETERMINED_CODES.contains(reply.code(""));
     if (undetermined) {
@@ -479,6 +511,11 @@ public class TossPaymentGateway implements PaymentGateway {
   }
 
   private Reply post(String path, Object body, String idempotencyKey, Duration timeout) {
+    return post(path, body, idempotencyKey, timeout, () -> {});
+  }
+
+  private Reply post(
+      String path, Object body, String idempotencyKey, Duration timeout, Runnable beforeSending) {
     String json = objectMapper.writeValueAsString(body);
     HttpRequest.Builder builder =
         newRequest(path, timeout)
@@ -487,7 +524,7 @@ public class TossPaymentGateway implements PaymentGateway {
     if (idempotencyKey != null && !idempotencyKey.isBlank()) {
       builder.header("Idempotency-Key", idempotencyKey);
     }
-    return send(builder);
+    return send(builder, beforeSending);
   }
 
   private HttpRequest.Builder newRequest(String path, Duration timeout) {
@@ -503,8 +540,13 @@ public class TossPaymentGateway implements PaymentGateway {
    * 묶인다.
    */
   private Reply send(HttpRequest.Builder builder) {
+    return send(builder, () -> {});
+  }
+
+  private Reply send(HttpRequest.Builder builder, Runnable beforeSending) {
     HttpRequest request = builder.build();
     Duration total = connectTimeout.plus(request.timeout().orElse(requestTimeout));
+    beforeSending.run();
     CompletableFuture<HttpResponse<String>> pending =
         httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
     try {
@@ -535,6 +577,19 @@ public class TossPaymentGateway implements PaymentGateway {
 
   private static String encode(String segment) {
     return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
+  }
+
+  // 요청 또는 재조회 시각으로 승인 시각을 추정하지 않는다.
+  private static Instant approvedAt(JsonNode body) {
+    String value = body.path("approvedAt").asString(null);
+    if (value == null) {
+      return null;
+    }
+    try {
+      return OffsetDateTime.parse(value).toInstant();
+    } catch (DateTimeParseException ignored) {
+      return null;
+    }
   }
 
   private static String merchantId(JsonNode body) {

@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +30,10 @@ class OfficeSubprocessingGateProviderTest {
     SubprocessingConsentPolicy policy = openPolicy();
     var gate =
         new OfficeSubprocessingGate(
-            mock(OfficeSubprocessingConsentRepository.class), policy, "resend");
+            mock(OfficeSubprocessingConsentRepository.class),
+            policy,
+            mock(AdvisoryLock.class),
+            "resend");
 
     assertThat(gate.customerEmailAllowed(1L)).isFalse();
     assertThatThrownBy(() -> gate.requireCustomerEmail(1L))
@@ -45,14 +49,20 @@ class OfficeSubprocessingGateProviderTest {
       SubprocessingConsentPolicy policy = openPolicy();
       var gate =
           new OfficeSubprocessingGate(
-              mock(OfficeSubprocessingConsentRepository.class), policy, provider);
+              mock(OfficeSubprocessingConsentRepository.class),
+              policy,
+              mock(AdvisoryLock.class),
+              provider);
 
       assertThat(gate.customerEmailAllowed(1L)).isFalse();
       verify(policy).current();
     }
     assertThat(
             new OfficeSubprocessingGate(
-                    mock(OfficeSubprocessingConsentRepository.class), openPolicy(), "RESEND")
+                    mock(OfficeSubprocessingConsentRepository.class),
+                    openPolicy(),
+                    mock(AdvisoryLock.class),
+                    "RESEND")
                 .customerEmailAllowed(1L))
         .isFalse();
   }
@@ -62,7 +72,10 @@ class OfficeSubprocessingGateProviderTest {
     SubprocessingConsentPolicy policy = openPolicy();
     var gate =
         new OfficeSubprocessingGate(
-            mock(OfficeSubprocessingConsentRepository.class), policy, "ses");
+            mock(OfficeSubprocessingConsentRepository.class),
+            policy,
+            mock(AdvisoryLock.class),
+            "ses");
 
     assertThat(gate.customerEmailAllowed(1L)).isFalse();
     verify(policy).current();

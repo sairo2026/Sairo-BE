@@ -27,7 +27,16 @@ import org.springframework.test.context.TestPropertySource;
       "kakao.admin-key=test-admin-key",
       "kakao.app-id=1234567",
       "sairo.migration.import-executor=sync",
+      "sairo.billing.held-order-release-enabled=true",
+      "sairo.billing.held-auto-charge-release-enabled=true",
+      "sairo.migration.new-fields-enabled=true",
+      "sairo.migration.sessions-enabled=true",
+      "sairo.import.large-upload-enabled=true",
+      "sairo.import.activation-undo-enabled=true",
       "sairo.support.scan-dispatch=manual",
-      "sairo.count-job.office-interval-seconds=0"
+      "sairo.auth.background-dispatch=sync",
+      "sairo.auth.login-failure-floor=0ms",
+      "sairo.count-job.office-interval-seconds=0",
+      "sairo.task.site-visit-kind-enabled=true"
     })
 public @interface IntegrationTest {}

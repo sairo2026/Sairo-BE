@@ -90,7 +90,9 @@ public final class BuildingLookup {
       String roadAddress,
       String jibunAddress,
       AreaValue landArea,
-      AreaValue grossFloorArea) {}
+      AreaValue grossFloorArea,
+      @Schema(description = "공식 자료의 생성일자(yyyy-MM-dd). 알 수 없으면 null이다.", nullable = true)
+          String sourceDate) {}
 
   @Schema(name = "BuildingRegisterResponse")
   public record Register(
@@ -184,7 +186,9 @@ public final class BuildingLookup {
       String unitName,
       AreaValue exclusiveArea,
       AreaValue supplyArea,
-      List<AreaRow> rows) {}
+      List<AreaRow> rows,
+      @Schema(description = "공식 자료의 생성일자(yyyy-MM-dd). 알 수 없으면 null이다.", nullable = true)
+          String sourceDate) {}
 
   @Schema(name = "BuildingUnitAreaResponse")
   public record UnitAreas(

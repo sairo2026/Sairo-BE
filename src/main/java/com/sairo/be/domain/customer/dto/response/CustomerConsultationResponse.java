@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.dto.response;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 
 public record CustomerConsultationResponse(
@@ -12,4 +13,8 @@ public record CustomerConsultationResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Long version,
-    Long officeId) {}
+    Long officeId,
+    @Schema(
+            nullable = true,
+            allowableValues = {"PHONE", "SMS", "MESSENGER", "IN_PERSON"})
+        String contactMethod) {}

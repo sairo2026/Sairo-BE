@@ -49,9 +49,17 @@ public class TermsCatalogService {
   }
 
   private Optional<TermsCatalog> publishedVersion(TermsCatalog terms) {
-    return publicationApproved(terms)
-        ? Optional.of(terms)
-        : termsCatalogRepository.findById(new TermsCatalogId("TOS", "1.1"));
+    if (publicationApproved(terms)) {
+      return Optional.of(terms);
+    }
+    Instant now = clock.instant();
+    return termsCatalogRepository
+        .findByTermsCodeOrderByEffectiveAtAsc(terms.getTermsCode())
+        .reversed()
+        .stream()
+        .filter(version -> !version.getEffectiveAt().isAfter(now))
+        .filter(this::publicationApproved)
+        .findFirst();
   }
 
   private boolean publicationApproved(TermsCatalog terms) {
@@ -97,6 +105,15 @@ public class TermsCatalogService {
         .filter(version -> version.getEffectiveAt().isAfter(agreedEffectiveAt))
         .filter(version -> !version.getEffectiveAt().isAfter(now))
         .noneMatch(TermsCatalog::isReconsentRequired);
+  }
+
+  public Optional<Instant> nextReconsentRequiredAt(String termsCode) {
+    Instant now = clock.instant();
+    return termsCatalogRepository.findByTermsCodeOrderByEffectiveAtAsc(termsCode).stream()
+        .filter(TermsCatalog::isReconsentRequired)
+        .map(TermsCatalog::getEffectiveAt)
+        .filter(effectiveAt -> effectiveAt.isAfter(now))
+        .findFirst();
   }
 
   public List<TermsVersionView> findReconsentCandidates() {

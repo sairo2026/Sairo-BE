@@ -2,7 +2,9 @@ package com.sairo.be.domain.ops.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.service.InternalTestOffices;
+import com.sairo.be.domain.migration.repository.ImportSupportPaymentRepository;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestAnnotationRequest;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestOfficeRequest;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
@@ -10,8 +12,11 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.PaymentSendLock;
 import jakarta.servlet.http.HttpSession;
+import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +37,8 @@ public class OpsInternalTestService {
 
   private final JdbcClient jdbcClient;
   private final InternalTestOffices internalTestOffices;
+  private final HeldChargeOrders heldOrders;
+  private final ImportSupportPaymentRepository importSupportPayments;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
   private final AdvisoryLock advisoryLock;
@@ -41,6 +48,8 @@ public class OpsInternalTestService {
   public OpsInternalTestService(
       JdbcClient jdbcClient,
       InternalTestOffices internalTestOffices,
+      HeldChargeOrders heldOrders,
+      ImportSupportPaymentRepository importSupportPayments,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
       AdvisoryLock advisoryLock,
@@ -49,6 +58,8 @@ public class OpsInternalTestService {
           List<Long> classifiableOfficeIds) {
     this.jdbcClient = jdbcClient;
     this.internalTestOffices = internalTestOffices;
+    this.heldOrders = heldOrders;
+    this.importSupportPayments = importSupportPayments;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
     this.advisoryLock = advisoryLock;
@@ -104,11 +115,16 @@ public class OpsInternalTestService {
     if ("CLASSIFY".equals(action) && !classifiableOfficeIds.contains(officeId)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    advisoryLock.lockForTransaction("billing:internal-test-office:" + officeId);
+    lockSubscription(officeId);
+    requireSettledPayments(officeId);
+    requireInvoicesIdle(officeId);
+    requireSendersFinished(officeId);
+    advisoryLock.lockForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
     boolean classified = internalTestOffices.isInternalTest(officeId);
     if (classified == "CLASSIFY".equals(action)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    requireSettledPayments(officeId);
     jdbcClient
         .sql(
             """
@@ -177,6 +193,98 @@ public class OpsInternalTestService {
         body.targetId(),
         body.note().strip(),
         toDisplayOffset(clock.instant()));
+  }
+
+  private void lockSubscription(long officeId) {
+    jdbcClient
+        .sql("SELECT id FROM subscription WHERE office_id = :office")
+        .param("office", officeId)
+        .query(Long.class)
+        .optional()
+        .ifPresent(id -> advisoryLock.lockForTransaction("billing:subscription:" + id));
+  }
+
+  private void requireInvoicesIdle(long officeId) {
+    for (Long invoiceId : ids("billing_invoice", officeId)) {
+      if (!advisoryLock.tryLockForTransaction("billing:invoice:" + invoiceId)) {
+        throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
+      }
+    }
+  }
+
+  private void requireSendersFinished(long officeId) {
+    Instant since = clock.instant().minus(PaymentSendLock.SEND_ENDS_WITHIN);
+    boolean recentlySent =
+        Boolean.TRUE.equals(
+            jdbcClient
+                .sql(
+                    """
+                    SELECT EXISTS (
+                        SELECT FROM billing_charge_attempt a
+                          JOIN billing_invoice i ON i.id = a.invoice_id
+                         WHERE i.office_id = :office AND a.attempted_at > :since)
+                    """)
+                .param("office", officeId)
+                .param("since", Timestamp.from(since))
+                .query(Boolean.class)
+                .single());
+    if (recentlySent || importSupportPayments.hasSentSince(officeId, since)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    for (Long invoiceId : ids("billing_invoice", officeId)) {
+      requireNoSender(PaymentSendLock.billingInvoice(invoiceId));
+    }
+    for (Long requestId : ids("import_support_request", officeId)) {
+      requireNoSender(PaymentSendLock.importSupport(requestId));
+    }
+  }
+
+  private void requireNoSender(String sendLockKey) {
+    if (!advisoryLock.tryLockForTransaction(sendLockKey)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+  }
+
+  private List<Long> ids(String table, long officeId) {
+    return jdbcClient
+        .sql("SELECT id FROM " + table + " WHERE office_id = :office ORDER BY id")
+        .param("office", officeId)
+        .query(Long.class)
+        .list();
+  }
+
+  private void requireSettledPayments(long officeId) {
+    boolean charging =
+        exists(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_invoice i
+                 WHERE i.office_id = :office
+                   AND (i.status IN ('PROCESSING', 'VERIFYING')
+                        OR EXISTS (SELECT FROM billing_charge_attempt a
+                                    WHERE a.invoice_id = i.id
+                                      AND a.result IN ('PROCESSING', 'VERIFYING'))))
+            """,
+            officeId);
+    if (charging || heldOrders.onOffice(officeId) || importSupportPayments.hasUnsettled(officeId)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    boolean refunding =
+        exists(
+            """
+            SELECT EXISTS (
+                SELECT FROM refund_request
+                 WHERE office_id = :office AND status IN ('PROCESSING', 'VERIFYING'))
+            """,
+            officeId);
+    if (refunding) {
+      throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
+    }
+  }
+
+  private boolean exists(String sql, long officeId) {
+    return Boolean.TRUE.equals(
+        jdbcClient.sql(sql).param("office", officeId).query(Boolean.class).single());
   }
 
   private void requireOffice(long officeId) {

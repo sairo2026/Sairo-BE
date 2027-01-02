@@ -37,7 +37,12 @@ public record ImportPreviewResponse(
       double confidence) {}
 
   public record Warning(
-      String code, @Schema(nullable = true) String field, String message, String severity) {}
+      String code,
+      @Schema(nullable = true) String field,
+      String message,
+      String severity,
+      @Schema(nullable = true, description = "앞자리 0을 되살린 번호처럼 확실할 때만 주는 제안값. 저장하지 않는다.")
+          String suggestedValue) {}
 
   public record DuplicateWarning(
       int sourceRowNumber,
@@ -57,5 +62,7 @@ public record ImportPreviewResponse(
       @Schema(description = "오류 없이 새로 만들 줄 수다.") int newCount,
       int alreadyImportedCount,
       int duplicateInFileCount,
-      int duplicateExistingCount) {}
+      int duplicateExistingCount,
+      @Schema(description = "전체 페이지의 신규 반입 가능 행 중 담당자 직접 지정이 필요한 매물이 있는지 여부")
+          boolean recoveryManagerRequired) {}
 }

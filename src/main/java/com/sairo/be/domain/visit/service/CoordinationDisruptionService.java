@@ -267,7 +267,7 @@ public class CoordinationDisruptionService {
         outcomeService.revokeCustomerLink(coordinationId, now);
         if (coordination.getStatus() == CoordinationStatus.CONFIRMED) {
           statusService.raiseAccessRevoked(
-              coordination, approvalId, principal.membershipId(), reason);
+              coordination, approvalId, StatusChangeSource.STAFF, principal.membershipId(), reason);
         }
         List<ItemRow> rows = itemRepository.listByCoordination(coordinationId);
         Plan plan = stateService.plan(coordination, rows, stateService.states(coordination, rows));

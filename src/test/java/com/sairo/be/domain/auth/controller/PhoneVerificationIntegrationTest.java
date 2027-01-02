@@ -54,9 +54,12 @@ class PhoneVerificationIntegrationTest extends AuthIntegrationTestBase {
         .perform(jsonPost("/api/auth/phone-verification", sendBody(PHONE, "SIGNUP")))
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.accepted").value(true))
-        .andExpect(jsonPath("$.resendAfterSeconds").value(60));
+        .andExpect(jsonPath("$.resendAfterSeconds").value(60))
+        .andExpect(jsonPath("$.maskedEmail").doesNotExist());
 
     assertThat(flow.lastSmsCode(PHONE)).matches("\\d{6}");
+    assertThat(smsSender.sent().getLast().body())
+        .containsPattern("입니다\\. \\d{2}:\\d{2}까지 입력해 주세요\\.$");
   }
 
   @Test

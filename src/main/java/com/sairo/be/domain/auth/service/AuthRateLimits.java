@@ -16,6 +16,9 @@ public final class AuthRateLimits {
   public static final RateLimitRule EMAIL_VERIFY_IP =
       RateLimitRule.of("auth-email-verify-ip", 30, Duration.ofSeconds(60));
 
+  public static final RateLimitRule EMAIL_STATUS_IP =
+      RateLimitRule.of("auth-email-status-ip", 120, Duration.ofSeconds(60));
+
   public static final RateLimitRule PHONE_SEND_INTERVAL =
       RateLimitRule.of("auth-phone-send-interval", 1, RESEND_INTERVAL);
   public static final RateLimitRule PHONE_SEND_HOURLY =

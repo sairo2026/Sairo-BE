@@ -56,16 +56,25 @@ public class RequestRateLimiter {
     hitAndCount(rule, identifier);
   }
 
+  public void hit(RateLimitRule rule, String identifier, Duration lockWait) {
+    hitAndCount(rule, identifier, lockWait);
+  }
+
   public Result hitAndCount(RateLimitRule rule, String identifier) {
-    return independent.call(
-        jdbcClient -> {
-          Result result = increment(jdbcClient, rule, identifier);
-          if (result.count() > rule.limit()) {
-            SecurityEventLog.of(SecurityEventLog.Type.RATE_LIMIT_BLOCKED).rule(rule.name()).log();
-            throw BusinessException.rateLimited(result.retryAfterSeconds());
-          }
-          return result;
-        });
+    return independent.call(jdbcClient -> countWithinLimit(jdbcClient, rule, identifier));
+  }
+
+  public Result hitAndCount(RateLimitRule rule, String identifier, Duration lockWait) {
+    return independent.call(lockWait, jdbcClient -> countWithinLimit(jdbcClient, rule, identifier));
+  }
+
+  private Result countWithinLimit(JdbcClient jdbcClient, RateLimitRule rule, String identifier) {
+    Result result = increment(jdbcClient, rule, identifier);
+    if (result.count() > rule.limit()) {
+      SecurityEventLog.of(SecurityEventLog.Type.RATE_LIMIT_BLOCKED).rule(rule.name()).log();
+      throw BusinessException.rateLimited(result.retryAfterSeconds());
+    }
+    return result;
   }
 
   public Result increment(RateLimitRule rule, String identifier) {

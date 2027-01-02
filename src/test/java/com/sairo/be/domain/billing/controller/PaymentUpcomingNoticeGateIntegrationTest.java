@@ -56,6 +56,32 @@ class PaymentUpcomingNoticeGateIntegrationTest extends PaymentTestBase {
     List<String> notices = payments(userId);
     assertThat(notices).hasSize(1);
     assertThat(notices.getFirst()).contains("결제됩니다");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT d.email_body FROM notification n JOIN notification_delivery d"
+                    + " ON d.notification_id = n.id WHERE n.recipient_user_id = ?"
+                    + " AND d.email_body IS NOT NULL",
+                String.class,
+                userId))
+        .singleElement()
+        .asString()
+        .contains("39,900원");
+  }
+
+  @Test
+  void 끝_네_자리를_모르는_카드의_결제_예정_안내에는_가려진_번호를_쓰지_않는다() {
+    Ready ready = dueInThreeDays(true, true);
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?",
+        ready.owner().office().getId());
+    planNoticeJobs.runPaymentUpcomingNotices(Instant.now());
+
+    assertThat(payments(ready.owner().user().getId()))
+        .singleElement()
+        .asString()
+        .contains("결제됩니다")
+        .doesNotContain("159")
+        .doesNotContain("끝자리");
   }
 
   @Test

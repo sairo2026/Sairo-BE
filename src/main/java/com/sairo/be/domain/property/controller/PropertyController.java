@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.controller;
 
+import com.sairo.be.domain.property.dto.request.PropertyCoverPhotoRequest;
 import com.sairo.be.domain.property.dto.request.PropertyListRequest;
 import com.sairo.be.domain.property.dto.response.PropertyCreateResponse;
 import com.sairo.be.domain.property.dto.response.PropertyDetailResponse;
@@ -7,12 +8,14 @@ import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyFieldValueResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
+import com.sairo.be.domain.property.dto.response.PropertyPhotoOrderResponse;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.service.PropertyCommandService;
 import com.sairo.be.domain.property.service.PropertyCountService;
 import com.sairo.be.domain.property.service.PropertyFieldValueService;
 import com.sairo.be.domain.property.service.PropertyPhotoService;
+import com.sairo.be.domain.property.service.PropertyPhotoThumbnailService;
 import com.sairo.be.domain.property.service.PropertyQueryService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -36,6 +39,7 @@ import java.time.OffsetDateTime;
 import org.springframework.context.annotation.Profile;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -65,6 +69,7 @@ public class PropertyController {
   private final PropertyQueryService queryService;
   private final PropertyCommandService commandService;
   private final PropertyPhotoService photoService;
+  private final PropertyPhotoThumbnailService thumbnailService;
   private final PropertyFieldValueService fieldValueService;
   private final PropertyCountService countService;
 
@@ -72,11 +77,13 @@ public class PropertyController {
       PropertyQueryService queryService,
       PropertyCommandService commandService,
       PropertyPhotoService photoService,
+      PropertyPhotoThumbnailService thumbnailService,
       PropertyFieldValueService fieldValueService,
       PropertyCountService countService) {
     this.queryService = queryService;
     this.commandService = commandService;
     this.photoService = photoService;
+    this.thumbnailService = thumbnailService;
     this.fieldValueService = fieldValueService;
     this.countService = countService;
   }
@@ -84,9 +91,10 @@ public class PropertyController {
   @Operation(
       summary = "매물 목록",
       description =
-          "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거른다. "
-              + "sort(updatedAt, name, createdAt 뒤에 ,asc 또는 ,desc)로 정렬한다. "
-              + "searchScope=VISIT는 같은 사무소의 미마감 활성 매물을 조회한다. searchScope=AVAILABLE에서는 활성 거래 제안과 region, moveInType, moveInBy를 사용할 수 있다.")
+          "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거른다. sort(updatedAt, name, createdAt 뒤에"
+              + " ,asc 또는 ,desc)로 정렬한다. searchScope=VISIT는 같은 사무소의 미마감 활성 매물을 조회한다."
+              + " searchScope=AVAILABLE에서는 활성 거래 제안과 region, moveInType, moveInBy를 사용할 수 있다."
+              + " dealStatus(AVAILABLE, NEGOTIATING, COMPLETED, WITHDRAWN)로 거래 상태를 거른다.")
   @GetMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public CappedPageResponse<PropertyListItemResponse> list(
@@ -107,6 +115,7 @@ public class PropertyController {
       @RequestParam(required = false) String moveInType,
       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
           LocalDate moveInBy,
+      @RequestParam(required = false) String dealStatus,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
@@ -128,7 +137,8 @@ public class PropertyController {
             searchScope,
             region,
             moveInType,
-            moveInBy),
+            moveInBy,
+            dealStatus),
         PageQuery.of(page, size));
   }
 
@@ -291,6 +301,33 @@ public class PropertyController {
     return photoService.upload(principal, propertyId, file, description, sortOrder);
   }
 
+  @Operation(
+      summary = "매물 사진 작은 그림",
+      description =
+          "긴 변 320픽셀 이하의 그림을 돌려준다. 512KB, 긴 변 1,280픽셀 이하인 WebP는 원본을 그대로 준다."
+              + " ETag를 If-None-Match로 보내면 바뀌지 않은 그림은 304로 응답한다."
+              + " 작은 그림을 만들 수 없는 사진은 404, 만드는 요청이 몰리면 429이다.")
+  @GetMapping("/{propertyId}/photos/{photoId}/thumbnail")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<byte[]> photoThumbnail(
+      @PathVariable Long propertyId,
+      @PathVariable Long photoId,
+      @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String knownEtag,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    var thumbnail = thumbnailService.read(principal, propertyId, photoId, knownEtag);
+    var response =
+        ResponseEntity.status(thumbnail.isPresent() ? HttpStatus.OK : HttpStatus.NOT_MODIFIED)
+            .eTag(PropertyPhotoThumbnailService.etag(photoId))
+            .header(HttpHeaders.CACHE_CONTROL, "private, no-cache");
+    return thumbnail
+        .map(
+            image ->
+                response
+                    .contentType(MediaType.parseMediaType(image.contentType()))
+                    .body(image.content()))
+        .orElseGet(response::build);
+  }
+
   @Operation(summary = "매물 사진 설명·정렬 순서 수정", description = "If-Match에 현재 매물 version을 보낸다.")
   @PatchMapping("/{propertyId}/photos/{photoId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
@@ -301,6 +338,22 @@ public class PropertyController {
       @RequestBody JsonNode body,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return photoService.update(principal, propertyId, photoId, IfMatchVersion.parse(ifMatch), body);
+  }
+
+  @Operation(
+      summary = "매물 대표 사진 지정",
+      description =
+          "사진 하나를 맨 앞으로 옮기고 나머지는 지금 순서를 지킨다. If-Match에 현재 매물 version을 보낸다."
+              + " 이미 맨 앞이면 version과 관계없이 바꾸지 않고 지금 순서를 돌려준다.")
+  @PutMapping("/{propertyId}/cover-photo")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public PropertyPhotoOrderResponse setCoverPhoto(
+      @PathVariable Long propertyId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @Valid @RequestBody PropertyCoverPhotoRequest body,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return photoService.makeCover(
+        principal, propertyId, body.photoId(), IfMatchVersion.parse(ifMatch));
   }
 
   @Operation(summary = "매물 사진 삭제")

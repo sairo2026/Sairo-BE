@@ -3,15 +3,20 @@ package com.sairo.be.domain.ops.service;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
 import com.sairo.be.domain.legal.service.StoredFileRetentionService;
+import com.sairo.be.domain.legal.service.StoredFileRetentionService.OriginalCheck;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
+import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Item;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -19,6 +24,7 @@ import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Service
@@ -35,6 +41,9 @@ public class OpsFileRetentionService {
   private final StoredFileRetentionRepository repository;
   private final StoredFileRetentionService retentionService;
   private final OpsAuditLogRepository auditLogRepository;
+  private final OperatorDecisionGuard decisions;
+  private final OperatorStepUpState stepUp;
+  private final TransactionTemplate transaction;
   private final Clock clock;
 
   public OpsFileRetentionService(
@@ -42,11 +51,17 @@ public class OpsFileRetentionService {
       StoredFileRetentionRepository repository,
       StoredFileRetentionService retentionService,
       OpsAuditLogRepository auditLogRepository,
+      OperatorDecisionGuard decisions,
+      OperatorStepUpState stepUp,
+      TransactionTemplate transaction,
       Clock clock) {
     this.holds = holds;
     this.repository = repository;
     this.retentionService = retentionService;
     this.auditLogRepository = auditLogRepository;
+    this.decisions = decisions;
+    this.stepUp = stepUp;
+    this.transaction = transaction;
     this.clock = clock;
   }
 
@@ -79,44 +94,116 @@ public class OpsFileRetentionService {
         repository.count(type, filter, now));
   }
 
-  @Transactional
-  public Item hold(long operatorId, long id, HoldRequest request) {
-    holds.lock();
+  public Item hold(long operatorId, long id, HoldRequest request, HttpSession session) {
+    stepUp.require(session);
+    long seenVersion = seenVersion(id, request.holdVersion());
+    OriginalCheck check = retentionService.checkOriginals(id);
+    return LockedChange.execute(
+        transaction,
+        "FILE_RETENTION_LOCK_DISCONNECTED",
+        () -> lockUnchanged(operatorId, id, seenVersion, session),
+        current -> hold(operatorId, id, request, current, check));
+  }
+
+  private Item hold(
+      long operatorId, long id, HoldRequest request, Row current, OriginalCheck check) {
+    if (check.refusal() != null) {
+      throw new BusinessException(check.refusal());
+    }
     Instant now = clock.instant();
     if (repository.hold(
             id,
             now.plus(Duration.ofDays(request.days())),
             request.reason().strip(),
             operatorId,
-            now)
+            now,
+            check.claim(),
+            check.attempts())
         == 0) {
-      throw new BusinessException(
-          repository.find(id).isPresent()
-              ? ErrorCode.INVALID_TRANSITION
-              : ErrorCode.RESOURCE_NOT_FOUND);
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Item held = find(id);
     auditLogRepository.insert(
-        operatorId, "FILE_RETENTION_HELD", "FILE_RETENTION", id, "days=" + request.days(), now);
-    return find(id);
+        operatorId,
+        "FILE_RETENTION_HELD",
+        "FILE_RETENTION",
+        id,
+        holdNumber(held.holdVersion())
+            + "; days="
+            + request.days()
+            + "; "
+            + reasonPresence(request.reason())
+            + (current.holdReason() == null ? "" : "; 이전 " + holdNumber(current.holdVersion())),
+        now);
+    return held;
   }
 
-  @Transactional
-  public Item release(long operatorId, long id) {
-    holds.lock();
+  public Item release(long operatorId, long id, ReleaseRequest request, HttpSession session) {
+    stepUp.require(session);
+    return LockedChange.execute(
+        transaction,
+        "FILE_RETENTION_LOCK_DISCONNECTED",
+        () ->
+            lockUnchanged(
+                operatorId,
+                id,
+                seenVersion(id, request == null ? null : request.holdVersion()),
+                session),
+        current -> release(operatorId, id, request, current));
+  }
+
+  private Item release(long operatorId, long id, ReleaseRequest request, Row current) {
     Instant now = clock.instant();
     if (repository.release(id, operatorId, now) == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     auditLogRepository.insert(
-        operatorId, "FILE_RETENTION_RELEASED", "FILE_RETENTION", id, null, now);
+        operatorId,
+        "FILE_RETENTION_RELEASED",
+        "FILE_RETENTION",
+        id,
+        holdNumber(current.holdVersion())
+            + "; "
+            + reasonPresence(request == null ? null : request.reason()),
+        now);
     return find(id);
   }
 
-  private Item find(long id) {
+  private static String holdNumber(long version) {
+    return "보류 기록=" + (version == 0 ? "없음" : version);
+  }
+
+  private static String reasonPresence(String reason) {
+    String text = blankToNull(reason);
+    return text == null ? "사유 없음" : "사유 있음(" + text.codePointCount(0, text.length()) + "자)";
+  }
+
+  private long seenVersion(long id, Long requested) {
+    return requested != null ? requested : row(id).holdVersion();
+  }
+
+  private Row lockUnchanged(long operatorId, long id, long seenVersion, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
+    holds.lock();
+    repository.lockRow(id);
+    Row row = row(id);
+    if (seenVersion != row.holdVersion()) {
+      throw BusinessException.versionConflict(row.holdVersion());
+    }
+    if (holds.storedFileDeletionInFlight(id)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return row;
+  }
+
+  private Row row(long id) {
     return repository
         .find(id)
-        .map(OpsFileRetentionService::toItem)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private Item find(long id) {
+    return toItem(row(id));
   }
 
   private static String blankToNull(String value) {
@@ -139,6 +226,7 @@ public class OpsFileRetentionService {
         row.lastErrorCode(),
         TimeRules.toDisplayOffset(row.deletedAt()),
         TimeRules.toDisplayOffset(row.holdUntil()),
-        row.holdReason());
+        row.holdReason(),
+        row.holdVersion());
   }
 }

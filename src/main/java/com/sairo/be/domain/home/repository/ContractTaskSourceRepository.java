@@ -21,7 +21,8 @@ public class ContractTaskSourceRepository {
       String contractStatus,
       boolean excluded,
       LocalDate balanceDueDate,
-      LocalDate leaseEndDate) {}
+      LocalDate leaseEndDate,
+      boolean imported) {}
 
   private final JdbcClient jdbcClient;
 
@@ -34,7 +35,8 @@ public class ContractTaskSourceRepository {
         .sql(
             "SELECT c.id, c.office_id, c.property_id, p.name, c.managing_membership_id,"
                 + " c.deal_type, c.contract_status, c.duplicate_excluded_at IS NOT NULL AS"
-                + " excluded, c.balance_due_date, c.lease_end_date FROM contract c JOIN property"
+                + " excluded, c.balance_due_date, c.lease_end_date,"
+                + " coalesce(c.imported, false) AS imported FROM contract c JOIN property"
                 + " p ON p.id = c.property_id WHERE c.id = :id")
         .param("id", contractId)
         .query(
@@ -49,7 +51,8 @@ public class ContractTaskSourceRepository {
                     rs.getString("contract_status"),
                     rs.getBoolean("excluded"),
                     rs.getObject("balance_due_date", LocalDate.class),
-                    rs.getObject("lease_end_date", LocalDate.class)))
+                    rs.getObject("lease_end_date", LocalDate.class),
+                    rs.getBoolean("imported")))
         .optional();
   }
 }

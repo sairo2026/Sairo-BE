@@ -62,9 +62,7 @@ public class LaunchPromotionEnrollmentService {
       return Optional.of(activateIfReady(officeId, existing.get(), verifiedLegacyEndsAt));
     }
 
-    jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))")
-        .query()
-        .listOfRows();
+    lockPolicy();
 
     Optional<VerifiedOffice> verified = findVerifiedOffice(officeId);
     if (verified.isEmpty()) {
@@ -72,21 +70,88 @@ public class LaunchPromotionEnrollmentService {
     }
     VerifiedOffice office = verified.get();
     var revision = policies.effectiveAt(office.joinedAt()).orElse(null);
+    insert(officeId, office, offerFor(office, revision), revision, verifiedLegacyEndsAt);
+    return findStored(officeId)
+        .map(stored -> activateIfReady(officeId, stored, verifiedLegacyEndsAt));
+  }
+
+  @Transactional(readOnly = true)
+  public boolean hasNoBenefit(long officeId) {
+    return findVerifiedOffice(officeId)
+        .filter(office -> offerWithoutRecord(office) == Offer.NONE)
+        .isPresent();
+  }
+
+  @Transactional
+  public boolean recordWithoutBenefit(long officeId) {
+    lockPolicy();
+    if (findStored(officeId).isEmpty()) {
+      Optional<VerifiedOffice> office =
+          findVerifiedOffice(officeId).filter(found -> offerWithoutRecord(found) == Offer.NONE);
+      if (office.isEmpty()) {
+        return false;
+      }
+      insert(officeId, office.get(), Offer.NONE, null, null);
+    }
+    return findStored(officeId)
+        .map(StoredEnrollment::enrollment)
+        .filter(recorded -> recorded.status() == Status.INELIGIBLE)
+        .filter(recorded -> POLICY_VERSION.equals(recorded.policyVersion()))
+        .isPresent();
+  }
+
+  void lockRecordedIdentity(long officeId) {
+    jdbc.sql(
+            "SELECT registration_authority, real_estate_license_number"
+                + " FROM billing_launch_promotion_enrollment WHERE office_id = :office")
+        .param("office", officeId)
+        .query((rs, row) -> List.of(rs.getString(1), rs.getString(2)))
+        .optional()
+        .ifPresent(identity -> lockIdentity(jdbc, identity.get(0), identity.get(1)));
+  }
+
+  public static void lockIdentity(JdbcClient jdbc, String authority, String license) {
+    jdbc.sql(
+            """
+            SELECT pg_advisory_xact_lock(hashtextextended(
+                jsonb_build_array('launch-promotion', CAST(:policy AS text),
+                    CAST(:authority AS text), CAST(:license AS text))::text, 0))
+            """)
+        .param("policy", POLICY_VERSION)
+        .param("authority", authority)
+        .param("license", license)
+        .query()
+        .listOfRows();
+  }
+
+  private void lockPolicy() {
+    jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))")
+        .query()
+        .listOfRows();
+  }
+
+  private Offer offerWithoutRecord(VerifiedOffice office) {
+    return offerFor(office, policies.effectiveAt(office.joinedAt()).orElse(null));
+  }
+
+  private Offer offerFor(VerifiedOffice office, LaunchPromotionPolicyService.Revision revision) {
     var generalWindow =
         revision != null
                 && revision.isActive()
                 && (revision.capacity() == null || policies.remainingCapacity(revision) > 0)
             ? revision.window()
             : null;
-    Offer offer =
-        LaunchPromotionPolicy.evaluate(
-                generalWindow,
-                office.joinedAt(),
-                office.interview(),
-                office.outreach(),
-                null,
-                verifiedLegacyEndsAt)
-            .offer();
+    return LaunchPromotionPolicy.evaluate(
+            generalWindow, office.joinedAt(), office.interview(), office.outreach(), null, null)
+        .offer();
+  }
+
+  private void insert(
+      long officeId,
+      VerifiedOffice office,
+      Offer offer,
+      LaunchPromotionPolicyService.Revision revision,
+      Instant verifiedLegacyEndsAt) {
     int freeMonths = offer == Offer.GENERAL ? revision.freeMonths() : offer.freeMonths();
     jdbc.sql(
             """
@@ -110,8 +175,6 @@ public class LaunchPromotionEnrollmentService {
         .param("policyRevisionId", offer == Offer.GENERAL ? revision.id() : null)
         .param("freeMonths", freeMonths)
         .update();
-    return findStored(officeId)
-        .map(stored -> activateIfReady(officeId, stored, verifiedLegacyEndsAt));
   }
 
   /** Looks up the recorded decision for a caller-authorized office. */

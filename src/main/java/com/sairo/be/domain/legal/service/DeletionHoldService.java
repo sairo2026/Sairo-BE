@@ -3,6 +3,7 @@ package com.sairo.be.domain.legal.service;
 import com.sairo.be.global.support.AdvisoryLock;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -37,10 +38,42 @@ public class DeletionHoldService {
             .param("office", officeId)
             .query(Boolean.class)
             .single();
-    return Boolean.TRUE.equals(inFlight);
+    return Boolean.TRUE.equals(inFlight)
+        || !advisoryLock.tryLockForTransaction(StoredFileDeletionLease.OFFICE_KEY + officeId);
   }
 
+  public boolean registrationEvidenceDeletionInFlight(long registrationId) {
+    return jdbcClient
+        .sql(
+            "SELECT id FROM stored_file_retention WHERE target_type = 'REGISTRATION_EVIDENCE' AND"
+                + " target_id = :id")
+        .param("id", registrationId)
+        .query(Long.class)
+        .optional()
+        .map(this::storedFileDeletionInFlight)
+        .orElse(false);
+  }
+
+  public boolean storedFileDeletionInFlight(long retentionId) {
+    return !advisoryLock.tryLockSharedForTransaction(StoredFileDeletionLease.FILE_KEY + retentionId)
+        || jdbcClient
+                .sql(
+                    "SELECT count(*) FROM stored_file_retention WHERE id = :id AND status = 'PENDING'"
+                        + " AND claimed_at > clock_timestamp() - interval '30 minutes'")
+                .param("id", retentionId)
+                .query(Long.class)
+                .single()
+            > 0;
+  }
+
+  public record ActiveHold(long queueId, String reason, Instant expiresAt) {}
+
   public boolean hasActiveHold(
+      String targetType, long targetId, Long officeId, long currentQueueId, Instant now) {
+    return !activeHolds(targetType, targetId, officeId, currentQueueId, now).isEmpty();
+  }
+
+  public List<ActiveHold> activeHolds(
       String targetType, long targetId, Long officeId, long currentQueueId, Instant now) {
     return jdbcClient
         .sql(
@@ -57,31 +90,35 @@ public class DeletionHoldService {
                 JOIN visit_request_selection v ON v.id = s.selection_id
                 JOIN visit_request r ON r.id = v.request_id OR r.id = s.compared_request_id
             )
-            SELECT EXISTS (
-              SELECT 1 FROM deletion_queue h
-              WHERE h.id <> :queueId AND h.cancelled_at IS NULL
-                AND (h.result = 'EXCLUDED' OR (h.result IS NULL AND h.executed_at IS NULL
-                  AND h.hold_request_version IS NOT NULL))
-                AND h.hold_expires_at > :now
-                AND (
-                  (h.target_type = :type AND h.target_id = :target)
-                  OR (:type = 'OFFICE_DATA' AND h.office_id = :office)
-                  OR (h.target_type = 'OFFICE_DATA' AND h.target_id = :office)
-                  OR (:type = 'OFFICE_DATA' AND h.target_type = 'REVIEW_RECORD' AND h.target_id = 0
-                    AND EXISTS (
-                      SELECT 1 FROM review_offices WHERE office_id = :office))
-                  OR (:type = 'REVIEW_RECORD' AND h.target_type = 'OFFICE_DATA'
-                    AND EXISTS (
-                      SELECT 1 FROM review_offices WHERE office_id = h.target_id))
-                )
-            )
+            SELECT h.id, h.exclusion_reason, h.hold_expires_at FROM deletion_queue h
+            WHERE h.id <> :queueId AND h.cancelled_at IS NULL
+              AND (h.result = 'EXCLUDED' OR (h.result IS NULL AND h.executed_at IS NULL
+                AND h.hold_request_version IS NOT NULL))
+              AND h.hold_expires_at > :now
+              AND (
+                (h.target_type = :type AND h.target_id = :target)
+                OR (:type = 'OFFICE_DATA' AND h.office_id = :office)
+                OR (h.target_type = 'OFFICE_DATA' AND h.target_id = :office)
+                OR (:type = 'OFFICE_DATA' AND h.target_type = 'REVIEW_RECORD' AND h.target_id = 0
+                  AND EXISTS (
+                    SELECT 1 FROM review_offices WHERE office_id = :office))
+                OR (:type = 'REVIEW_RECORD' AND h.target_type = 'OFFICE_DATA'
+                  AND EXISTS (
+                    SELECT 1 FROM review_offices WHERE office_id = h.target_id))
+              )
+            ORDER BY h.id
             """)
         .param("type", targetType)
         .param("target", targetId)
         .param("office", officeId, java.sql.Types.BIGINT)
         .param("queueId", currentQueueId)
         .param("now", Timestamp.from(now))
-        .query(Boolean.class)
-        .single();
+        .query(
+            (rs, row) ->
+                new ActiveHold(
+                    rs.getLong("id"),
+                    rs.getString("exclusion_reason"),
+                    rs.getTimestamp("hold_expires_at").toInstant()))
+        .list();
   }
 }

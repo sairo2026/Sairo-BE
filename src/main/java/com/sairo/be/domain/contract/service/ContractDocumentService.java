@@ -20,9 +20,11 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeReturnPeriod;
 import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -33,9 +35,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -52,6 +56,7 @@ public class ContractDocumentService {
   private static final int REASON_MAX = 2_000;
   private static final Set<String> KEYS =
       Set.of(
+          "uploadId",
           "contractRevisionId",
           "documentType",
           "writtenDate",
@@ -69,6 +74,8 @@ public class ContractDocumentService {
   private final ContractSupport support;
   private final ObjectStorage storage;
   private final OfficeReturnPeriod returnPeriod;
+  private final PartUploads partUploads;
+  private final TransactionTemplate transaction;
 
   private final OfficeConsentRestriction consentRestriction;
 
@@ -79,6 +86,8 @@ public class ContractDocumentService {
       ContractSupport support,
       ObjectStorage storage,
       OfficeReturnPeriod returnPeriod,
+      PartUploads partUploads,
+      TransactionTemplate transaction,
       OfficeConsentRestriction consentRestriction) {
     this.consentRestriction = consentRestriction;
     this.contracts = contracts;
@@ -87,42 +96,145 @@ public class ContractDocumentService {
     this.support = support;
     this.storage = storage;
     this.returnPeriod = returnPeriod;
+    this.partUploads = partUploads;
+    this.transaction = transaction;
   }
 
-  @Transactional
   public ContractDocumentResponse upload(
       StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
+    return save(params, () -> create(principal, contractId, params, file));
+  }
+
+  private ContractDocumentResponse save(
+      Map<String, String> params, Supplier<ContractDocumentResponse> work) {
+    ContractDocumentResponse response = transaction.execute(status -> work.get());
+    if (blankToNull(params.get("uploadId")) != null) {
+      partUploads.clearParts(requiredLong(params, "uploadId"));
+    }
+    return response;
+  }
+
+  private ContractDocumentResponse create(
+      StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
+    requireAssembling(params);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ContractRow row = support.lock(principal.officeId(), contractId);
-    Upload upload = parse(params, file, null);
+    ContractRow row = support.lockRow(principal.officeId(), contractId);
+    Long uploadId = uploadId(params, file);
+    Upload upload = parse(params, content(principal, contractId, uploadId, file), null);
     String type = upload.documentType();
     requireLatestRevision(row, upload.contractRevisionId());
     if (documents.versionExists(contractId, type, 1)) {
       throw new BusinessException(ErrorCode.DOCUMENT_VERSION_CONFLICT);
     }
-    return store(principal, row, upload, 1, null);
+    ContractDocumentResponse response = store(principal, row, upload, 1, null);
+    finish(principal, contractId, uploadId);
+    return response;
   }
 
-  @Transactional
   public ContractDocumentResponse revise(
       StaffPrincipal principal,
       Long contractId,
       Long documentId,
       Map<String, String> params,
       MultipartFile file) {
+    return save(params, () -> replace(principal, contractId, documentId, params, file));
+  }
+
+  private ContractDocumentResponse replace(
+      StaffPrincipal principal,
+      Long contractId,
+      Long documentId,
+      Map<String, String> params,
+      MultipartFile file) {
+    requireAssembling(params);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ContractRow row = support.lock(principal.officeId(), contractId);
+    ContractRow row = support.lockRow(principal.officeId(), contractId);
     DocumentRow previous =
         documents
             .find(contractId, documentId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Upload upload = parse(params, file, previous.documentType());
+    Long uploadId = uploadId(params, file);
+    Upload upload =
+        parse(params, content(principal, contractId, uploadId, file), previous.documentType());
     requireLatestRevision(row, upload.contractRevisionId());
     int versionNo = previous.versionNo() + 1;
     if (documents.versionExists(contractId, previous.documentType(), versionNo)) {
       throw new BusinessException(ErrorCode.DOCUMENT_VERSION_CONFLICT);
     }
-    return store(principal, row, upload, versionNo, previous.id());
+    ContractDocumentResponse response = store(principal, row, upload, versionNo, previous.id());
+    finish(principal, contractId, uploadId);
+    return response;
+  }
+
+  public PartUploads.Progress startUpload(
+      StaffPrincipal principal, Long contractId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.CONTRACT_DOCUMENT);
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    return partUploads.start(visibleTarget(principal, contractId), request);
+  }
+
+  public PartUploads.Progress uploadProgress(
+      StaffPrincipal principal, Long contractId, Long uploadId) {
+    return partUploads.progress(visibleTarget(principal, contractId), uploadId);
+  }
+
+  public void uploadPart(
+      StaffPrincipal principal,
+      Long contractId,
+      Long uploadId,
+      int index,
+      InputStream body,
+      long length) {
+    partUploads.requireReceiving(PartUploads.Kind.CONTRACT_DOCUMENT);
+    partUploads.receive(visibleTarget(principal, contractId), uploadId, index, body, length);
+  }
+
+  public void cancelUpload(StaffPrincipal principal, Long contractId, Long uploadId) {
+    partUploads.cancel(visibleTarget(principal, contractId), uploadId);
+  }
+
+  private PartUploads.Target visibleTarget(StaffPrincipal principal, Long contractId) {
+    contracts
+        .find(principal.officeId(), contractId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    return target(principal, contractId);
+  }
+
+  private static PartUploads.Target target(StaffPrincipal principal, Long contractId) {
+    return new PartUploads.Target(
+        PartUploads.Kind.CONTRACT_DOCUMENT,
+        contractId,
+        principal.userId(),
+        principal.officeId(),
+        principal.membershipId());
+  }
+
+  private void requireAssembling(Map<String, String> params) {
+    if (blankToNull(params.get("uploadId")) != null) {
+      partUploads.requireAssembling(PartUploads.Kind.CONTRACT_DOCUMENT);
+    }
+  }
+
+  private static Long uploadId(Map<String, String> params, MultipartFile file) {
+    if (blankToNull(params.get("uploadId")) == null) {
+      return null;
+    }
+    if (file != null) {
+      throw CustomerInput.invalid(
+          "uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
+    }
+    return requiredLong(params, "uploadId");
+  }
+
+  private MultipartFile content(
+      StaffPrincipal principal, Long contractId, Long uploadId, MultipartFile file) {
+    return uploadId == null ? file : partUploads.read(target(principal, contractId), uploadId);
+  }
+
+  private void finish(StaffPrincipal principal, Long contractId, Long uploadId) {
+    if (uploadId != null) {
+      partUploads.finish(target(principal, contractId), uploadId);
+    }
   }
 
   @Transactional(readOnly = true)
@@ -140,7 +252,7 @@ public class ContractDocumentService {
         returnPeriod.downloadWindow(principal.officeId(), support.now(), DOWNLOAD_TTL);
     return new ContractDocumentResponse.DocumentDownload(
         document.id(),
-        window.issueUrl(storage, document.objectKey()),
+        window.issueNoStoreUrl(storage, document.objectKey()),
         TimeRules.toDisplayOffset(window.expiresAt()),
         row.officeId(),
         row.version());
@@ -162,7 +274,7 @@ public class ContractDocumentService {
     LocalDate retentionEnd = retentionEnd(upload.writtenDate(), upload.deliveredDate(), years);
     String key =
         "contracts/" + row.id() + "/documents/" + UUID.randomUUID() + "." + upload.extension();
-    storage.put(key, upload.content(), upload.contentType());
+    storage.put(key, upload.content(), upload.contentType(), ObjectStorage.PUT_LIMIT);
     Long id =
         documents.insert(
             new NewDocument(

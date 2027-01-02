@@ -47,6 +47,12 @@ public class BusinessException extends RuntimeException {
     return withDetails(ErrorCode.RATE_LIMITED, Map.of("retryAfterSeconds", retryAfterSeconds));
   }
 
+  public static BusinessException consentNotSaved(long retryAfterSeconds) {
+    return withDetails(
+        ErrorCode.RATE_LIMITED,
+        Map.of("retryAfterSeconds", retryAfterSeconds, "reason", "CONSENT_NOT_SAVED"));
+  }
+
   public static BusinessException countJobRateLimited(String reason, long retryAfterSeconds) {
     Map<String, Object> details = new LinkedHashMap<>();
     details.put("retryAfterSeconds", retryAfterSeconds);

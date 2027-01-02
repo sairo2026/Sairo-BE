@@ -18,6 +18,8 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -34,6 +36,8 @@ import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
+import java.util.function.UnaryOperator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -60,6 +64,7 @@ public class MembershipDecisionService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
   private final String frontendBaseUrl;
+  private final boolean resultNoticeEnabled;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -76,7 +81,9 @@ public class MembershipDecisionService {
       ContractAssignments contractAssignments,
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
-      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
+      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
+      @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
+    this.resultNoticeEnabled = resultNoticeEnabled;
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.quotaService = quotaService;
@@ -113,7 +120,7 @@ public class MembershipDecisionService {
       LegalNoticeConfirmationInput legalNoticeConfirmation) {
     MemberLegalIdentity legalIdentity = LegalIdentityRules.parseApprovalStatus(legalStatus);
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
-    officeLock.lockExclusive(owner.officeId());
+    lockForOwner(owner);
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
@@ -172,11 +179,18 @@ public class MembershipDecisionService {
         now);
     legalNoticeService.record(owner.userId(), legalNotice, owner.officeId());
     sessionRefreshService.refreshAfterCommit(row.userId());
+    publishResult(
+        row.userId(),
+        owner.officeId(),
+        MembershipNotices::approved,
+        "MEMBERSHIP_APPROVED",
+        "[사이로] 사무소 참여가 승인되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
   @Transactional
   public MembershipResultResponse reject(StaffPrincipal owner, Long membershipId, String reason) {
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
@@ -189,14 +203,19 @@ public class MembershipDecisionService {
         owner.membershipId(),
         reason.strip(),
         now);
+    publishResult(
+        row.userId(),
+        owner.officeId(),
+        MembershipNotices::rejected,
+        "MEMBERSHIP_REJECTED",
+        "[사이로] 사무소 참여 요청이 거절되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
   @Transactional
   public MembershipInvitationResponse invite(
       StaffPrincipal owner, MembershipInviteRequest request) {
-    officeLock.lockExclusive(owner.officeId());
-    requireApprovedOwner(owner);
+    lockForOwner(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
@@ -208,11 +227,11 @@ public class MembershipDecisionService {
             .param("email", request.email().strip())
             .query(Long.class)
             .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+            .orElseThrow(MembershipDecisionService::inviteeNotFound);
     if (internalTestOffice(owner.officeId())
         && (!MembershipRules.isGenericStaff(request.role())
             || !designatedInternalTestStaff(owner.officeId(), targetUserId))) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+      throw inviteeNotFound();
     }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
     Long open =
@@ -253,6 +272,17 @@ public class MembershipDecisionService {
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
   }
 
+  private static BusinessException inviteeNotFound() {
+    return BusinessException.withFieldErrors(
+        ErrorCode.RESOURCE_NOT_FOUND,
+        List.of(
+            new FieldErrorItem(
+                "email",
+                FieldErrorCode.INVALID_VALUE,
+                "이 주소로는 초대할 수 없습니다. 상대방이 가입할 때 인증한 이메일인지 확인하거나, "
+                    + "상대방에게 사무소를 검색해 참여를 요청해 달라고 알려 주세요.")));
+  }
+
   private boolean internalTestOffice(long officeId) {
     return jdbcClient
         .sql(
@@ -277,14 +307,9 @@ public class MembershipDecisionService {
         .single();
   }
 
-  private void requireApprovedOwner(StaffPrincipal owner) {
-    Row caller = repository.find(owner.membershipId()).orElse(null);
-    if (caller == null
-        || caller.officeId() != owner.officeId()
-        || caller.status() != OfficeMembershipStatus.APPROVED
-        || caller.role() != OfficeMembershipRole.OWNER) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
+  private void lockForOwner(StaffPrincipal owner) {
+    officeLock.lockExclusive(owner.officeId());
+    MembershipRules.requireApprovedOwner(owner, repository.find(owner.membershipId()).orElse(null));
   }
 
   private void requireWritable(StaffPrincipal owner) {
@@ -295,6 +320,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse cancelInvitation(StaffPrincipal owner, Long membershipId) {
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
     Instant now = clock.instant();
@@ -313,6 +339,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipInvitationResponse resendInvitation(StaffPrincipal owner, Long membershipId) {
+    lockForOwner(owner);
     requireWritable(owner);
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
@@ -403,13 +430,38 @@ public class MembershipDecisionService {
             membershipId));
   }
 
+  private void publishResult(
+      long userId,
+      long officeId,
+      UnaryOperator<String> message,
+      String eventCode,
+      String emailSubject) {
+    if (!resultNoticeEnabled) {
+      return;
+    }
+    notificationPublisher.publishWithoutFailingCaller(
+        new Notice(
+            null,
+            userId,
+            "MEMBERSHIP_RESULT",
+            message.apply(officeName(officeId)),
+            "NONE",
+            null,
+            eventCode,
+            emailSubject,
+            null));
+  }
+
+  private String officeName(long officeId) {
+    return jdbcClient
+        .sql("SELECT name FROM office WHERE id = :id")
+        .param("id", officeId)
+        .query(String.class)
+        .single();
+  }
+
   private void sendInvitationMail(String email, Long officeId) {
-    String officeName =
-        jdbcClient
-            .sql("SELECT name FROM office WHERE id = :id")
-            .param("id", officeId)
-            .query(String.class)
-            .single();
+    String officeName = officeName(officeId);
     MailMessage message =
         new MailMessage(
                 email,

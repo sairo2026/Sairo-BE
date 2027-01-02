@@ -5,6 +5,7 @@ import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.Requirement;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -20,16 +21,19 @@ public class OfficeSubprocessingRestriction implements OfficeConsentRestriction 
 
   private final OfficeSubprocessingConsentRepository repository;
   private final SubprocessingConsentPolicy policy;
+  private final OfficeMembershipLock officeLock;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public OfficeSubprocessingRestriction(
       OfficeSubprocessingConsentRepository repository,
       SubprocessingConsentPolicy policy,
+      OfficeMembershipLock officeLock,
       AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
     this.policy = policy;
+    this.officeLock = officeLock;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
@@ -37,6 +41,7 @@ public class OfficeSubprocessingRestriction implements OfficeConsentRestriction 
   @Override
   public void requireWriteAllowed(Long officeId, String restrictedKind) {
     if (policy.launchGuard() && TransactionSynchronizationManager.isActualTransactionActive()) {
+      officeLock.lockShared(officeId);
       advisoryLock.lockSharedForTransaction(
           OfficeSubprocessingConsentService.consentLockKey(
               officeId, SubprocessingPurpose.SERVICE_INFRA));
@@ -54,6 +59,14 @@ public class OfficeSubprocessingRestriction implements OfficeConsentRestriction 
       return true;
     }
     Optional<Event> latest = repository.latest(officeId, SubprocessingPurpose.SERVICE_INFRA.name());
+    return customerDataWriteBlocked(officeId, requirement, latest);
+  }
+
+  boolean customerDataWriteBlocked(
+      Long officeId, Optional<Requirement> requirement, Optional<Event> latest) {
+    if (!policy.restrictsCustomerDataWrites()) {
+      return policy.launchGuard();
+    }
     if (requirement.isPresent()
         && OfficeSubprocessingConsentService.isEffectiveConsent(latest, requirement.get())) {
       return false;

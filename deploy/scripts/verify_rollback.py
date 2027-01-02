@@ -4,9 +4,9 @@ import json
 import sys
 
 # 새 복귀 기준은 main 배포가 처음 게시한다. 게시 뒤 MANIFEST와 CONFIG를 함께 고정한다.
-REVISION = "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528"
-MANIFEST = "sha256:d33e7ecd55178b94e3f3d54b64c825a07efe6f89bfe041ebab3ef74402fa0c1a"
-CONFIG = "sha256:7816fceb963aed2c7def1763be5f3d7618dd7594e712971061e809b8adbc7777"
+REVISION = "4b053317ba104830b46d8e101f9ad20a5d9555dc"
+MANIFEST = ""
+CONFIG = ""
 
 
 def verify(result, revision, reviewed_config=""):
@@ -30,6 +30,32 @@ def verify(result, revision, reviewed_config=""):
     return identity["imageDigest"]
 
 
-if __name__ == "__main__":
-    digest = verify(json.load(sys.stdin), *sys.argv[1:3])
+def lookup(result, revision):
+    if revision != REVISION or bool(MANIFEST) != bool(CONFIG):
+        raise ValueError("Inconsistent rollback pins")
+    images, failures = result["images"], result["failures"]
+    if images == [] and len(failures) == 1:
+        failure = failures[0]
+        if failure["failureCode"] != "ImageNotFound" or failure["imageId"] != {"imageTag": revision}:
+            raise ValueError("Rollback image lookup failed")
+        if MANIFEST:
+            raise ValueError("The reviewed rollback image is missing from the registry")
+        return "missing"
+    if MANIFEST:
+        verify(result, revision)
+        return "pinned"
+    if len(images) != 1:
+        raise ValueError("Missing or ambiguous rollback image")
+    return verify(result, revision, json.loads(images[0]["imageManifest"])["config"]["digest"])
+
+
+def main(arguments):
+    if arguments[:1] == ["lookup"]:
+        print(lookup(json.load(sys.stdin), arguments[1]))
+        return
+    digest = verify(json.load(sys.stdin), *arguments[:2])
     print(f"Verified rollback image {REVISION} digest {digest}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -13,11 +14,16 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.work.assigned-edit-only=true")
 class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
 
   private Map<String, Function<Cookie, RequestBuilder>> endpoints(long propertyId, long photoId) {
@@ -58,10 +64,21 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
                 "image/png",
                 null));
     map.put(
+        "GET /api/properties/{id}/photos/{photoId}/thumbnail",
+        c -> authedGet("/api/properties/" + propertyId + "/photos/" + photoId + "/thumbnail", c));
+    map.put(
         "PATCH /api/properties/{id}/photos/{photoId}",
         c ->
             jsonPatchAs(
                 "/api/properties/" + propertyId + "/photos/" + photoId, "{\"sortOrder\":2}", c, 2));
+    map.put(
+        "PUT /api/properties/{id}/cover-photo",
+        c ->
+            jsonPutAs(
+                "/api/properties/" + propertyId + "/cover-photo",
+                "{\"photoId\":" + photoId + "}",
+                c,
+                2));
     map.put(
         "DELETE /api/properties/{id}/photos/{photoId}",
         c -> deleteAs("/api/properties/" + propertyId + "/photos/" + photoId, c));
@@ -183,19 +200,62 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
     }
   }
 
+  boolean assignedEditOnly() {
+    return true;
+  }
+
   @Test
-  void 대표와_소속공인중개사는_모든_엔드포인트를_호출할_수_있다() throws Exception {
+  void 기능_조회는_담당자만_고치는지를_설정대로_알려_준다() throws Exception {
+    for (var role : OfficeMembershipRole.values()) {
+      mockMvc
+          .perform(authedGet("/api/work/features", cookieOf(newStaff(role))))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.assignedEditOnly").value(assignedEditOnly()));
+    }
+  }
+
+  private enum Actor {
+    OWNER,
+    MANAGER,
+    UNASSIGNED
+  }
+
+  @ParameterizedTest
+  @EnumSource(Actor.class)
+  void 매물_엔드포인트는_대표와_담당자와_미담당자의_권한을_구분한다(Actor actor) throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     long[] ids = fixture(cookieOf(owner));
-    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
-    for (var entry : endpoints(ids[0], ids[1]).entrySet()) {
-      String body =
-          mockMvc
-              .perform(entry.getValue().apply(agent))
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-      assertThat(body).as(entry.getKey()).doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+    if (actor != Actor.UNASSIGNED) {
+      jdbcTemplate.update(
+          "UPDATE property SET managing_membership_id = ? WHERE office_id = ? AND id = ?",
+          agent.membership().getId(),
+          owner.office().getId(),
+          ids[0]);
+    }
+    Set<String> restricted =
+        Set.of(
+            "PATCH /api/properties/{id}",
+            "PATCH /api/properties/{id}/category",
+            "POST /api/properties/{id}/restore",
+            "DELETE /api/properties/{id}");
+    Cookie caller = cookieOf(actor == Actor.OWNER ? owner : agent);
+    var requests = endpoints(ids[0], ids[1]);
+    assertThat(requests.keySet()).containsAll(restricted);
+    for (var entry : requests.entrySet()) {
+      var result = mockMvc.perform(entry.getValue().apply(caller));
+      if (assignedEditOnly() && actor == Actor.UNASSIGNED && restricted.contains(entry.getKey())) {
+        assertError(result, ErrorCode.FORBIDDEN);
+      } else if ("PATCH /api/property-categories/{id}".equals(entry.getKey())
+          || "PATCH /api/property-categories/{id}/fields/{fieldId}".equals(entry.getKey())) {
+        assertError(result, ErrorCode.SYSTEM_CATEGORY_IMMUTABLE);
+      } else {
+        var response = result.andReturn().getResponse();
+        assertThat(response.getStatus()).as(entry.getKey()).isBetween(200, 499).isNotIn(401, 403);
+        assertThat(response.getContentAsString())
+            .as(entry.getKey())
+            .doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+      }
     }
   }
 
@@ -216,10 +276,11 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
 
   private String rowsOf(long propertyId) {
     return jdbcTemplate.queryForObject(
-        "SELECT (SELECT p.version || ':' || p.updated_at::text || ':'"
-            + " || coalesce(p.deleted_at::text, '-') || ':' || p.occupancy_status FROM property p"
-            + " WHERE p.id = ?) || '|' || (SELECT coalesce(string_agg(ph.id || ':' || ph.sort_order,"
-            + " ',' ORDER BY ph.id), '-') FROM property_photo ph WHERE ph.property_id = ?)",
+        "SELECT (SELECT p.version || ':' || p.updated_at::text || ':' ||"
+            + " coalesce(p.deleted_at::text, '-') || ':' || p.occupancy_status FROM property p"
+            + " WHERE p.id = ?) || '|' || (SELECT coalesce(string_agg(ph.id || ':' ||"
+            + " ph.sort_order, ',' ORDER BY ph.id), '-') FROM property_photo ph WHERE"
+            + " ph.property_id = ?)",
         String.class,
         propertyId,
         propertyId);

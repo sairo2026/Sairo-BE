@@ -33,5 +33,6 @@ public final class OpsFileRetentionResponses {
       @Schema(description = "마지막 실패 사유 분류. 원문 메시지는 담지 않는다") String lastErrorCode,
       OffsetDateTime deletedAt,
       OffsetDateTime holdUntil,
-      String holdReason) {}
+      String holdReason,
+      @Schema(description = "보류 상태 비교값. 보류·해제 요청에 그대로 돌려보낸다. 보류 이력이 없으면 0") long holdVersion) {}
 }

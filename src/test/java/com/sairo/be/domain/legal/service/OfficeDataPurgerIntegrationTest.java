@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 종료된 사무소의 업무 데이터 파기. 시험 데이터만 만들고 지운다. */
 @IntegrationTest
@@ -26,6 +27,7 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
 
   @Autowired private OfficeDataPurger purger;
   @Autowired private DeletionTargetService targetService;
+  @Autowired private TransactionTemplate transaction;
   @Autowired private ObjectStorage objectStorage;
   @MockitoSpyBean private InMemoryObjectStorage storage;
 
@@ -61,6 +63,24 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
         officeId,
         visit.base().owner().user().getId());
     assertThat(purger.holdReasons(officeId, Instant.now())).containsExactly("반환권한 유효 기간 중");
+  }
+
+  @Test
+  void 결과를_모르는_도입_지원_결제가_있으면_확정될_때까지_파기를_보류한다() {
+    closeOffice();
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status)"
+            + " VALUES ('import-support-payment', ?, 'import-support-payment:order:m:k',"
+            + " 'RUNNING')",
+        officeId);
+
+    assertThat(purger.holdReasons(officeId, Instant.now()))
+        .containsExactly("결과를 확인 중인 도입 지원 결제 있음");
+
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET status = 'FAILED'"
+            + " WHERE idempotency_key = 'import-support-payment:order:m:k'");
+    assertThat(purger.holdReasons(officeId, Instant.now())).isEmpty();
   }
 
   @Test
@@ -134,8 +154,9 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
     closeOffice();
     assertThat(targetService.plan("OFFICE_DATA", officeId, Instant.now()).fileTargets())
         .containsExactly("photos/a");
-    targetService.execute(
-        "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
+    purge()
+        .execute(
+            "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
 
     assertThat(count("property_photo", "property_id = " + property)).isZero();
     assertThat(objectStorage.find("photos/a")).isEmpty();
@@ -156,8 +177,11 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
         .delete("photos/pending");
 
     Outcome first =
-        targetService.execute(
-            "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
+        purge()
+            .execute(
+                "OFFICE_DATA",
+                officeId,
+                targetService.plan("OFFICE_DATA", officeId, Instant.now()));
     assertThat(first.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
     assertThat(first.fileResult()).isEqualTo(DeletionTargetService.RESULT_FAILED);
     assertThat(count("property_photo", "property_id = " + property)).isZero();
@@ -165,8 +189,11 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
     assertThat(objectStorage.find("photos/pending")).isPresent();
 
     Outcome retry =
-        targetService.execute(
-            "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
+        purge()
+            .execute(
+                "OFFICE_DATA",
+                officeId,
+                targetService.plan("OFFICE_DATA", officeId, Instant.now()));
     assertThat(retry.fileResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
     assertThat(purger.pendingFiles(officeId)).isEmpty();
     assertThat(objectStorage.find("photos/pending")).isEmpty();
@@ -180,7 +207,7 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
     assertThat(plan.holdReasons()).isEmpty();
     assertThat(plan.targetCount()).isPositive();
 
-    Outcome outcome = targetService.execute("OFFICE_DATA", officeId, plan);
+    Outcome outcome = purge().execute("OFFICE_DATA", officeId, plan);
 
     assertThat(outcome.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
     assertThat(count("customer", "office_id = " + officeId)).isZero();
@@ -218,5 +245,9 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
   void 모든_삭제_문은_빈_사무소에서도_오류_없이_실행된다() {
     long empty = officeId + 100_000;
     assertThat(purger.execute(empty, Instant.now())).isZero();
+  }
+
+  private PurgeRun purge() {
+    return new PurgeRun(transaction, targetService);
   }
 }

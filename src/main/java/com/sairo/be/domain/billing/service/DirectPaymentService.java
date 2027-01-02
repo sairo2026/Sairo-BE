@@ -5,7 +5,6 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.response.SubscriptionStateResponse;
-import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.Subscription;
@@ -13,6 +12,7 @@ import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService.ChargeOutcome;
 import com.sairo.be.domain.billing.service.BillingChargeService.ConfirmedFirstPayment;
@@ -45,6 +45,7 @@ public class DirectPaymentService {
   private final InvoiceIssuer invoiceIssuer;
   private final ConsentChecker consentChecker;
   private final BillingChargeService chargeService;
+  private final HeldChargeOrders heldOrders;
   private final LiveChargingGuard liveChargingGuard;
   private final AdvisoryLock advisoryLock;
   private final TransactionTemplate transactionTemplate;
@@ -59,6 +60,7 @@ public class DirectPaymentService {
       InvoiceIssuer invoiceIssuer,
       ConsentChecker consentChecker,
       BillingChargeService chargeService,
+      HeldChargeOrders heldOrders,
       LiveChargingGuard liveChargingGuard,
       AdvisoryLock advisoryLock,
       TransactionTemplate transactionTemplate,
@@ -71,6 +73,7 @@ public class DirectPaymentService {
     this.invoiceIssuer = invoiceIssuer;
     this.consentChecker = consentChecker;
     this.chargeService = chargeService;
+    this.heldOrders = heldOrders;
     this.liveChargingGuard = liveChargingGuard;
     this.advisoryLock = advisoryLock;
     this.transactionTemplate = transactionTemplate;
@@ -167,6 +170,9 @@ public class DirectPaymentService {
 
   private BillingInvoice prepareInvoice(
       Subscription subscription, boolean firstPayment, FirstPaymentRequest request) {
+    if (queryRepository.chargeRefusedByUnapprovedOffice(subscription.getId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     context.requirePaidRouteAvailable(subscription);
     if (!invoiceRepository
         .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)
@@ -176,7 +182,7 @@ public class DirectPaymentService {
     boolean hasKey =
         customerRepository
             .findByOfficeId(subscription.getOfficeId())
-            .map(BillingCustomer::hasBillingKey)
+            .map(context::cardUsable)
             .orElse(false);
     if (!hasKey) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
@@ -187,8 +193,14 @@ public class DirectPaymentService {
             : Optional.empty();
     List<BillingInvoice> unpaid =
         invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
-
+    if ((firstPayment || subscription.getStatus() == SubscriptionStatus.ENDED)
+        && heldOrders.onSubscription(subscription.getId())) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     if (confirmed.isPresent()) {
+      if (chargeService.cardReplacedAfterPromotionConsent(confirmed.get())) {
+        throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+      }
       cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get());
     }
     Optional<BillingInvoice> reusable =
@@ -213,7 +225,7 @@ public class DirectPaymentService {
       List<BillingInvoice> unpaid, ConfirmedFirstPayment terms) {
     for (BillingInvoice invoice : unpaid) {
       if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
-          && !chargeService.matchesFirstPaymentInvoice(terms, invoice)) {
+          && chargeService.replacesFirstPaymentInvoice(terms, invoice)) {
         invoice.markCancelled();
       }
     }

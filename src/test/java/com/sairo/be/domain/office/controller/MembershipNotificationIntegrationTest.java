@@ -2,9 +2,12 @@ package com.sairo.be.domain.office.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.home.service.NotificationDeliveryService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
@@ -20,9 +23,11 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.membership.result-notice.enabled=true")
 class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
 
   private static final String AGENT_BODY =
@@ -33,6 +38,7 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
+  @Autowired private NotificationDeliveryService deliveryService;
 
   private TestData.Staff owner;
   private TestData.Staff otherOwner;
@@ -148,6 +154,119 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
     post(url, AGENT_BODY, cookie).andExpect(status().isCreated());
     post(url, AGENT_BODY, cookie).andExpect(status().isConflict());
     assertThat(notificationsOf("MEMBERSHIP_APPROVAL_NEEDED")).hasSize(1);
+  }
+
+  private long requestedMembership(AppUser applicant) throws Exception {
+    post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookieOf(applicant))
+        .andExpect(status().isCreated());
+    return pendingMembershipOf(applicant.getId());
+  }
+
+  private String deliveryStatusOf(Map<String, Object> row) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM notification_delivery WHERE notification_id = ? AND channel = 'EMAIL'",
+        String.class,
+        ((Number) row.get("id")).longValue());
+  }
+
+  @Test
+  void 참여_승인은_신청자에게_알림과_메일을_한_번만_보내고_다시_눌러도_늘지_않는다() throws Exception {
+    AppUser applicant = plainUser();
+    long membershipId = requestedMembership(applicant);
+    post("/api/memberships/" + membershipId + "/approve", "", ownerCookie)
+        .andExpect(status().isOk());
+    post("/api/memberships/" + membershipId + "/approve", "", ownerCookie)
+        .andExpect(status().isConflict());
+
+    List<Map<String, Object>> rows = notificationsOf("MEMBERSHIP_RESULT");
+    assertThat(rows).extracting(this::recipientOf).containsExactly(applicant.getId());
+    Map<String, Object> row = rows.getFirst();
+    assertThat(row)
+        .containsEntry("office_id", null)
+        .containsEntry("target_type", "NONE")
+        .containsEntry("target_id", null);
+    assertThat((String) row.get("message")).contains(office.getName()).contains("승인");
+    assertThat(pendingEmailDeliveries(row)).isEqualTo(1L);
+
+    deliveryService.deliverDue();
+    deliveryService.deliverDue();
+    assertThat(deliveryStatusOf(row)).isEqualTo("DELIVERED");
+    assertThat(mailSender.sent())
+        .filteredOn(mail -> mail.to().equals(applicant.getEmail()))
+        .hasSize(1);
+  }
+
+  @Test
+  void 참여_거절은_소속이_없는_신청자의_알림함과_메일에_남고_사유는_문구에_넣지_않는다() throws Exception {
+    AppUser applicant = plainUser();
+    long membershipId = requestedMembership(applicant);
+    String url = "/api/memberships/" + membershipId + "/reject";
+    post(url, "{\"reason\":\"재직을 확인할 수 없습니다\"}", ownerCookie).andExpect(status().isOk());
+    post(url, "{\"reason\":\"다시 누름\"}", ownerCookie).andExpect(status().isConflict());
+
+    List<Map<String, Object>> rows = notificationsOf("MEMBERSHIP_RESULT");
+    assertThat(rows).extracting(this::recipientOf).containsExactly(applicant.getId());
+    Map<String, Object> row = rows.getFirst();
+    assertThat(row).containsEntry("office_id", null).containsEntry("target_type", "NONE");
+    assertThat((String) row.get("message"))
+        .contains(office.getName())
+        .contains("거절")
+        .doesNotContain("재직을 확인할 수 없습니다");
+    Cookie applicantCookie = cookieOf(applicant);
+    mockMvc
+        .perform(get("/api/notifications").cookie(applicantCookie))
+        .andExpect(status().isForbidden());
+    mockMvc
+        .perform(get("/api/me/notifications").cookie(applicantCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("MEMBERSHIP_RESULT"))
+        .andExpect(jsonPath("$.items[0].read").value(false));
+    long notificationId = ((Number) row.get("id")).longValue();
+    post("/api/me/notifications/" + notificationId + "/read", "", ownerCookie)
+        .andExpect(status().isNotFound());
+    post("/api/me/notifications/" + notificationId + "/read", "", applicantCookie)
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(get("/api/me/notifications").param("unreadOnly", "true").cookie(applicantCookie))
+        .andExpect(jsonPath("$.items.length()").value(0));
+    mockMvc
+        .perform(get("/api/me/notifications").cookie(ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
+
+    deliveryService.deliverDue();
+    assertThat(deliveryStatusOf(row)).isEqualTo("DELIVERED");
+  }
+
+  @Test
+  void 결과_알림_저장이_실패해도_승인과_거절_결정과_이력은_남는다() throws Exception {
+    long approved = requestedMembership(plainUser());
+    long rejected = requestedMembership(plainUser());
+    jdbcTemplate.execute(
+        "CREATE FUNCTION fail_result_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+            + " EXCEPTION 'synthetic'; END $$");
+    jdbcTemplate.execute(
+        "CREATE TRIGGER fail_result_notice BEFORE INSERT ON notification_delivery FOR EACH ROW"
+            + " EXECUTE FUNCTION fail_result_notice()");
+    try {
+      post("/api/memberships/" + approved + "/approve", "", ownerCookie).andExpect(status().isOk());
+      post("/api/memberships/" + rejected + "/reject", "{\"reason\":\"사유\"}", ownerCookie)
+          .andExpect(status().isOk());
+    } finally {
+      jdbcTemplate.execute("DROP TRIGGER fail_result_notice ON notification_delivery");
+      jdbcTemplate.execute("DROP FUNCTION fail_result_notice()");
+    }
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT m.status || '/' || h.to_status FROM office_membership m JOIN"
+                    + " office_membership_status_history h ON h.membership_id = m.id AND h.from_status ="
+                    + " 'PENDING' WHERE m.id IN (?, ?) ORDER BY m.id",
+                String.class,
+                approved,
+                rejected))
+        .containsExactly("APPROVED/APPROVED", "REJECTED/REJECTED");
+    assertThat(notificationsOf("MEMBERSHIP_RESULT")).isEmpty();
   }
 
   @Test

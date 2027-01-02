@@ -78,8 +78,13 @@ class RuleBasedHeaderMappingSuggesterTest {
   }
 
   @Test
-  void 계약은_매핑할_수_있는_항목이_없어_제안하지_않는다() {
-    assertThat(suggester.suggest(ImportTargetType.CONTRACT, List.of("계약번호", "성명"))).isEmpty();
+  void 계약은_계약_항목으로_제안한다() {
+    assertThat(
+            suggester.suggest(
+                ImportTargetType.CONTRACT, List.of("계약번호", "거래유형", "보증금(만원)", "임차인", "성명")))
+        .extracting(Suggestion::targetField)
+        .containsExactly(
+            "contractSourceId", "contractDealType", "contractDepositAmount", "contractBuyerName");
   }
 
   @Test

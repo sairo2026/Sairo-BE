@@ -41,7 +41,13 @@ public class CustomerGuard {
 
   public Customer lockFinal(Long officeId, Long customerId) {
     find(officeId, customerId);
-    return lock(officeId, readRepository.finalCustomerId(officeId, customerId));
+    return lock(officeId, finalId(officeId, customerId));
+  }
+
+  public long finalId(Long officeId, Long customerId) {
+    return readRepository
+        .findFinalCustomerId(officeId, customerId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   public void requireNotMerged(Long customerId) {

@@ -11,9 +11,14 @@ public record MeResponse(
     @Schema(description = "표시 이름") String displayName,
     @Schema(description = "로그인용 이메일") String email,
     @Schema(description = "이메일 인증 여부") boolean emailVerified,
+    @Schema(description = "이메일 로그인수단 연결 여부") boolean emailLinked,
+    @Schema(description = "이메일 로그인수단을 연결한 일시. 연결하지 않았거나 기록이 없던 때의 계정이면 null", nullable = true)
+        OffsetDateTime emailLinkedAt,
     @Schema(description = "휴대폰 번호") String phone,
     @Schema(description = "휴대폰 본인확인 여부") boolean phoneVerified,
     @Schema(description = "카카오 로그인수단 연결 여부") boolean kakaoLinked,
+    @Schema(description = "카카오 로그인수단을 연결한 일시. 연결하지 않았거나 기록이 없던 때의 계정이면 null", nullable = true)
+        OffsetDateTime kakaoLinkedAt,
     @Schema(description = "현재 연결된 로그인수단") List<String> loginMethods,
     @Schema(description = "계정 상태") String accountStatus,
     @Schema(description = "알림 수신 설정의 현재 값") NotificationPreferencesResponse notificationPreferences,

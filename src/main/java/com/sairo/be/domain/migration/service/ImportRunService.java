@@ -1,17 +1,18 @@
 package com.sairo.be.domain.migration.service;
 
-import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
-
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportBatchStatus;
+import com.sairo.be.domain.migration.entity.ImportRowOutcome;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -21,7 +22,10 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Profile("!migrate")
@@ -29,6 +33,7 @@ import org.springframework.stereotype.Service;
 public class ImportRunService {
 
   private static final int REASON_MAX = 1_000;
+  private static final int MATCH_ATTEMPTS = 3;
 
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
@@ -37,7 +42,9 @@ public class ImportRunService {
   private final ImportRunTransactions transactions;
   private final ImportDuplicateClassifier classifier;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
-  private final OfficeConsentRestriction consentRestriction;
+  private final OfficeMembershipLock officeLock;
+  private final TransactionTemplate transaction;
+  private final ContractImportLinker contractLinker;
 
   public ImportRunService(
       ImportBatchRepository batchRepository,
@@ -47,7 +54,9 @@ public class ImportRunService {
       ImportRunTransactions transactions,
       ImportDuplicateClassifier classifier,
       ImportRowCorrectionJdbcRepository correctionRepository,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeMembershipLock officeLock,
+      PlatformTransactionManager transactionManager,
+      ContractImportLinker contractLinker) {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.fileReader = fileReader;
@@ -55,7 +64,9 @@ public class ImportRunService {
     this.transactions = transactions;
     this.classifier = classifier;
     this.correctionRepository = correctionRepository;
-    this.consentRestriction = consentRestriction;
+    this.officeLock = officeLock;
+    this.transaction = new TransactionTemplate(transactionManager);
+    this.contractLinker = contractLinker;
   }
 
   private ImportLoadedData loadData(ImportBatch batch, Long mappingVersionId) {
@@ -95,10 +106,10 @@ public class ImportRunService {
       if (generation == null) {
         generation = batch.getUpdatedAt();
       }
-      consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
+      transactions.requireWritable(principal, batch);
       Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
       ImportLoadedData data = loadData(batch, mappingVersionId);
-      if (fileReader.completeMappingItems(data)) {
+      if (completeMapping(principal, data, generation)) {
         data = loadData(batch, mappingVersionId);
       }
       data = data.withSensitiveColumnsExcluded();
@@ -120,9 +131,31 @@ public class ImportRunService {
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
                 data.extras(row, rowCorrections)));
       }
+      normalizedRows = contractLinker.link(batch.getOfficeId(), data, normalizedRows);
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
+      boolean freshCustomers =
+          batch.getTargetType() == ImportTargetType.CUSTOMER
+              && !retryOnly
+              && recorded.isEmpty()
+              && managingMembershipId == null;
+      int nextGroup = 0;
       for (int index = 0; index < rows.size(); index++) {
+        int end = index + ImportRunTransactions.CUSTOMER_GROUP_SIZE;
+        if (freshCustomers && index >= nextGroup && end <= rows.size()) {
+          nextGroup = end;
+          if (tryCustomers(
+              principal,
+              batch,
+              sourceSystem,
+              rows.subList(index, end),
+              normalizedRows.subList(index, end),
+              session,
+              generation)) {
+            index = end - 1;
+            continue;
+          }
+        }
         ParsedRow row = rows.get(index);
         if (skip.contains(row.rowNumber())) {
           continue;
@@ -147,8 +180,167 @@ public class ImportRunService {
           batchId,
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactions.markFailed(batchId, generation);
+      transactions.markFailed(batchId, generation, stopReason(e));
     }
+  }
+
+  private boolean completeMapping(
+      StaffPrincipal principal, ImportLoadedData data, Instant generation) {
+    long batchId = data.batch().getId();
+    return Boolean.TRUE.equals(
+        transaction.execute(
+            status -> {
+              ImportBatch current = batchRepository.findForUpdateById(batchId).orElseThrow();
+              if (current.getStatus() != ImportBatchStatus.EXECUTING
+                  || generation == null
+                  || !generation.equals(current.getUpdatedAt())) {
+                throw new ImportRunTransactions.StaleExecutionException();
+              }
+              officeLock.lockShared(current.getOfficeId());
+              transactions.requireWritable(principal, current);
+              boolean changed = fileReader.completeMappingItems(data);
+              if (changed) {
+                transactions.requireWritable(principal, current);
+              }
+              return changed;
+            }));
+  }
+
+  private boolean tryCustomers(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      List<ParsedRow> rows,
+      List<NormalizedRow> normalized,
+      ImportDuplicateClassifier.Session session,
+      Instant generation) {
+    if (!session.allNewCustomers(normalized)) return false;
+    List<ImportRunTransactions.CustomerRow> group = new ArrayList<>(rows.size());
+    for (int i = 0; i < rows.size(); i++) {
+      group.add(new ImportRunTransactions.CustomerRow(rows.get(i).rowNumber(), normalized.get(i)));
+    }
+    try {
+      if (!transactions.writeNewCustomers(principal, batch, sourceSystem, group, generation))
+        return false;
+    } catch (BusinessException e) {
+      if (stopsRun(e)) throw e;
+      return false;
+    } catch (ImportRowRejectedException
+        | DataIntegrityViolationException
+        | ImportRunTransactions.MatchChangedException e) {
+      // 묶음이 롤백된 뒤 줄별로 다시 판정한다. 커밋 여부를 모르는 장애는 재시도하지 않는다.
+      return false;
+    } catch (ImportRunTransactions.StaleExecutionException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      requireAlreadyFinished(
+          batch,
+          group.stream().map(ImportRunTransactions.CustomerRow::number).toList(),
+          generation,
+          e);
+    }
+    // 트랜잭션이 커밋되기 전에는 중복 판정에 반영하지 않는다.
+    normalized.forEach(session::markCreated);
+    return true;
+  }
+
+  private boolean recordSkipped(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      int rowNumber,
+      NormalizedRow normalized,
+      ImportDuplicateClassifier.Judgement judgement,
+      boolean resultRecorded,
+      Instant generation) {
+    try {
+      return transactions.recordSkipped(
+          principal,
+          batch,
+          normalized,
+          rowNumber,
+          judgement.reason(),
+          judgement.matchedEntityId(),
+          resultRecorded,
+          generation);
+    } catch (ImportRunTransactions.StaleExecutionException | BusinessException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      requireAlreadyFinished(batch, List.of(rowNumber), generation, e);
+      return true;
+    }
+  }
+
+  private void requireAlreadyFinished(
+      ImportBatch batch, List<Integer> rowNumbers, Instant generation, RuntimeException cause) {
+    if (!transactions.alreadyFinished(batch.getId(), rowNumbers, generation)) {
+      throw cause;
+    }
+    logRecovered(batch, rowNumbers.size(), cause);
+  }
+
+  private static void logRecovered(ImportBatch batch, int rows, RuntimeException cause) {
+    log.warn(
+        "저장한 뒤 응답을 받지 못해 저장 결과를 확인하고 이어갑니다. batchId={} rows={} failureType={} sqlState={}",
+        batch.getId(),
+        rows,
+        cause.getClass().getSimpleName(),
+        LogMasking.sqlState(cause));
+  }
+
+  private ImportRowOutcome recordFailure(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      int rowNumber,
+      String reason,
+      boolean resultRecorded,
+      Instant generation) {
+    try {
+      return transactions.recordFailure(
+          principal, batch, rowNumber, reason, resultRecorded, generation);
+    } catch (ImportRunTransactions.StaleExecutionException | BusinessException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      ImportRowOutcome saved =
+          transactions
+              .recordedOutcome(batch.getId(), rowNumber, reason, generation)
+              .orElseThrow(() -> e);
+      logRecovered(batch, 1, e);
+      return saved;
+    }
+  }
+
+  private ImportRunTransactions.RowDisposition writeRow(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      NormalizedRow normalized,
+      int rowNumber,
+      boolean resultRecorded,
+      Long managingMembershipId,
+      Instant generation) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return transactions.writeRow(
+            principal,
+            batch,
+            sourceSystem,
+            normalized,
+            rowNumber,
+            resultRecorded,
+            managingMembershipId,
+            generation);
+      } catch (ImportRunTransactions.MatchChangedException e) {
+        if (attempt == MATCH_ATTEMPTS) {
+          throw e;
+        }
+      }
+    }
+  }
+
+  private static boolean stopsRun(BusinessException e) {
+    return e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
+        || e.getErrorCode() == ErrorCode.FORBIDDEN
+        || e.getErrorCode() == ErrorCode.OFFICE_WRITE_RESTRICTED;
   }
 
   private void processRow(
@@ -162,7 +354,7 @@ public class ImportRunService {
       Long managingMembershipId,
       Instant generation) {
     if (normalized.hasError()) {
-      transactions.recordFailure(
+      recordFailure(
           principal,
           batch,
           row.rowNumber(),
@@ -172,20 +364,14 @@ public class ImportRunService {
       return;
     }
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
-    if (judgement.skipped()) {
-      transactions.recordSkipped(
-          principal,
-          batch,
-          row.rowNumber(),
-          judgement.reason(),
-          judgement.matchedEntityId(),
-          resultRecorded,
-          generation);
+    if (judgement.skipped()
+        && recordSkipped(
+            principal, batch, row.rowNumber(), normalized, judgement, resultRecorded, generation)) {
       return;
     }
     try {
       ImportRunTransactions.RowDisposition disposition =
-          transactions.writeRow(
+          writeRow(
               principal,
               batch,
               sourceSystem,
@@ -199,13 +385,14 @@ public class ImportRunService {
       }
     } catch (ImportRunTransactions.StaleExecutionException e) {
       throw e;
+    } catch (ImportRowRejectedException e) {
+      recordFailure(
+          principal, batch, row.rowNumber(), truncate(e.getMessage()), resultRecorded, generation);
     } catch (BusinessException e) {
-      if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
-          || e.getErrorCode() == ErrorCode.FORBIDDEN
-          || e.getErrorCode() == ErrorCode.OFFICE_WRITE_RESTRICTED) {
+      if (stopsRun(e)) {
         throw e;
       }
-      transactions.recordFailure(
+      recordFailure(
           principal, batch, row.rowNumber(), truncate(describe(e)), resultRecorded, generation);
     } catch (RuntimeException e) {
       log.warn(
@@ -214,14 +401,30 @@ public class ImportRunService {
           row.rowNumber(),
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactions.recordFailure(
-          principal,
-          batch,
-          row.rowNumber(),
-          "SAVE_ERROR: 저장 중 오류가 발생했습니다.",
-          resultRecorded,
-          generation);
+      ImportRowOutcome saved =
+          recordFailure(
+              principal,
+              batch,
+              row.rowNumber(),
+              "SAVE_ERROR: 저장 중 오류가 발생했습니다.",
+              resultRecorded,
+              generation);
+      if (saved == ImportRowOutcome.SUCCEEDED) {
+        session.markCreated(normalized);
+      }
     }
+  }
+
+  private static String stopReason(RuntimeException exception) {
+    if (!(exception instanceof BusinessException blocked)) {
+      return ImportRunTransactions.INTERRUPTED;
+    }
+    return switch (blocked.getErrorCode()) {
+      case FORBIDDEN -> ImportRunTransactions.PERMISSION_REVOKED;
+      case OFFICE_WRITE_RESTRICTED -> ImportRunTransactions.WRITE_RESTRICTED;
+      case SUBPROCESSING_CONSENT_REQUIRED -> ImportRunTransactions.CONSENT_REQUIRED;
+      default -> ImportRunTransactions.INTERRUPTED;
+    };
   }
 
   private static String describe(BusinessException exception) {

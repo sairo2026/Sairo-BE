@@ -61,6 +61,11 @@ class SupportAttachmentIntegrationTest extends DeskIntegrationTestBase {
     }
 
     @Override
+    public URI issueNoStoreDownloadUrl(String key, Duration timeToLive) {
+      return delegate.issueNoStoreDownloadUrl(key, timeToLive);
+    }
+
+    @Override
     public void delete(String key) {
       throw new IllegalStateException("저장소 장애");
     }

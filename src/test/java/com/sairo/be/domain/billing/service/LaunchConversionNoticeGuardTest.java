@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionCancellation;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
@@ -22,6 +23,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenew
 import com.sairo.be.domain.billing.repository.PriceChangeNoticeRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSubscriptions;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
@@ -30,7 +32,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -136,6 +140,12 @@ class LaunchConversionNoticeGuardTest {
     return true;
   }
 
+  @BeforeEach
+  void noOfficeIsStopped() {
+    when(invoiceIssuer.stoppedByUnapprovedOffice(any(Instant.class)))
+        .thenReturn(new StoppedSubscriptions(Set.of(), Set.of()));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "CLOSED,false,false",
@@ -212,13 +222,27 @@ class LaunchConversionNoticeGuardTest {
 
     assertThat(noticeScheduled()).isTrue();
     verifyNoInteractions(invoiceRepository, chargeService, consentChecker, promotions);
-    verify(customerRepository).findRegisteredCardLast4(OFFICE_ID);
+    verify(customerRepository)
+        .findRegisteredCardLast4(OFFICE_ID, BillingCustomer.LAST_FOUR_TRUSTED_SINCE);
     verifyNoMoreInteractions(customerRepository);
     verify(invoiceIssuer).launchRenewalNotices(any(), any());
+    verify(invoiceIssuer).renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID);
     verify(invoiceIssuer).launchRenewalConsentMissing(OFFICE_ID, EFFECTIVE_AT);
     verify(subscriptionRepository).findById(SUBSCRIPTION_ID);
     verify(subscriptionRepository, never()).save(any());
     verifyNoMoreInteractions(invoiceIssuer);
+  }
+
+  @Test
+  void aSubscriptionWhoseRenewalIsStoppedIsNotNoticedEvenWithTheFlagOn() {
+    arrangeOneEligibleNotice();
+    when(invoiceIssuer.renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID)).thenReturn(true);
+
+    jobService(guard(false, false, List.of()), true).runLaunchRenewalNotices(NOW);
+
+    verify(invoiceIssuer).launchRenewalNotices(any(), any());
+    verify(invoiceIssuer).renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID);
+    verifyNoInteractions(jobRunService, noticeDispatcher, transactionTemplate);
   }
 
   @Test

@@ -34,6 +34,7 @@ SELECT EXISTS (
     ) AND NOT EXISTS (
         SELECT FROM public.customer c
         WHERE c.has_role_relation IS DISTINCT FROM (
-            EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+            EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id
+                    AND to_jsonb(d) ->> 'deleted_at' IS NULL)
             OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id))
     );

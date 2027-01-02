@@ -4,6 +4,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -14,12 +15,17 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.work.assigned-edit-only=true")
 class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
 
   private record Ids(long customer, long property, long link, long interest, long condition) {}
@@ -203,8 +209,61 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         "PATCH /api/demand-conditions/{id}",
         c -> jsonPatchAs("/api/demand-conditions/" + ids.condition(), "{\"rentMax\":1}", c, 9));
     map.put(
+        "POST /api/demand-conditions/{id}/end",
+        c ->
+            jsonPostAs(
+                    "/api/demand-conditions/" + ids.condition() + "/end",
+                    "{\"reason\":\"FAILED\"}",
+                    c)
+                .header("If-Match", 9));
+    map.put(
+        "POST /api/demand-conditions/{id}/reopen",
+        c ->
+            jsonPostAs("/api/demand-conditions/" + ids.condition() + "/reopen", "{}", c)
+                .header("If-Match", 9));
+    map.put(
+        "DELETE /api/demand-conditions/{id}",
+        c -> deleteAs("/api/demand-conditions/" + ids.condition(), c).header("If-Match", 9));
+    map.put(
         "GET /api/demand-conditions/{id}/candidate-properties",
         c -> authedGet("/api/demand-conditions/" + ids.condition() + "/candidate-properties", c));
+    map.put(
+        "GET /api/demand-conditions/{id}/matching-properties",
+        c -> authedGet("/api/demand-conditions/" + ids.condition() + "/matching-properties", c));
+    map.put(
+        "GET /api/properties/{id}/matching-customers",
+        c -> authedGet("/api/properties/" + ids.property() + "/matching-customers", c));
+    map.put(
+        "GET /api/demand-conditions/{id}/excluded-properties",
+        c -> authedGet("/api/demand-conditions/" + ids.condition() + "/excluded-properties", c));
+    map.put(
+        "PUT /api/demand-conditions/{id}/excluded-properties/{propertyId}",
+        c ->
+            jsonPutAs(
+                "/api/demand-conditions/"
+                    + ids.condition()
+                    + "/excluded-properties/"
+                    + ids.property(),
+                "{}",
+                c,
+                null));
+    map.put(
+        "DELETE /api/demand-conditions/{id}/excluded-properties/{propertyId}",
+        c ->
+            deleteAs(
+                "/api/demand-conditions/"
+                    + ids.condition()
+                    + "/excluded-properties/"
+                    + ids.property(),
+                c));
+    map.put(
+        "POST /api/field-search", c -> jsonPostAs("/api/field-search", "{\"query\":\"없는 검색\"}", c));
+    map.put(
+        "POST /api/property-buildings/slice",
+        c -> jsonPostAs("/api/property-buildings/slice", "{}", c));
+    map.put(
+        "POST /api/property-buildings/units",
+        c -> jsonPostAs("/api/property-buildings/units", "{\"address\":\"없는 주소\"}", c));
     map.put("DELETE /api/customers/{id}", c -> deleteAs("/api/customers/" + ids.customer(), c));
     return map;
   }
@@ -255,16 +314,15 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
 
   private String rowsOf(Ids ids) {
     return jdbcTemplate.queryForObject(
-        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':'"
-            + " || coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':'"
-            + " || coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-')"
-            + " FROM property_owner_occupant o WHERE o.customer_id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ','"
-            + " ORDER BY i.id), '-') FROM customer_property_interest i WHERE i.customer_id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text,"
-            + " '-'), ',' ORDER BY d.id), '-') FROM customer_demand_condition d"
-            + " WHERE d.customer_id = ?)",
+        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':' ||"
+            + " coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':' ||"
+            + " coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-') FROM"
+            + " property_owner_occupant o WHERE o.customer_id = ?) || '|' || (SELECT"
+            + " coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ',' ORDER BY i.id), '-')"
+            + " FROM customer_property_interest i WHERE i.customer_id = ?) || '|' || (SELECT"
+            + " coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text, '-'), ',' ORDER BY"
+            + " d.id), '-') FROM customer_demand_condition d WHERE d.customer_id = ?)",
         String.class,
         ids.customer(),
         ids.customer(),
@@ -315,19 +373,64 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         .isEqualTo(version);
   }
 
+  boolean assignedEditOnly() {
+    return true;
+  }
+
   @Test
-  void 대표와_소속공인중개사는_고객_엔드포인트를_호출할_수_있다() throws Exception {
+  void 기능_조회는_담당자만_고치는지를_설정대로_알려_준다() throws Exception {
+    for (var role : OfficeMembershipRole.values()) {
+      mockMvc
+          .perform(authedGet("/api/work/features", cookieOf(newStaff(role))))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.assignedEditOnly").value(assignedEditOnly()));
+    }
     var owner = newStaff(OfficeMembershipRole.OWNER);
-    Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
-    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
-    for (var entry : endpoints(ids).entrySet()) {
-      String body =
-          mockMvc
-              .perform(entry.getValue().apply(agent))
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-      assertThat(body).as(entry.getKey()).doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "담당 고객");
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/customers/" + customer,
+                "{\"memo\":\"기능 확인\"}",
+                cookieOf(agent),
+                customerVersion(customer)))
+        .andExpect(status().is(assignedEditOnly() ? 403 : 200));
+  }
+
+  private enum Actor {
+    OWNER,
+    MANAGER,
+    UNASSIGNED
+  }
+
+  @ParameterizedTest
+  @EnumSource(Actor.class)
+  void 고객_엔드포인트는_대표와_담당자와_미담당자의_권한을_구분한다(Actor actor) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long manager =
+        actor == Actor.UNASSIGNED ? owner.membership().getId() : agent.membership().getId();
+    Ids ids = fixture(cookieOf(owner), manager, owner.office().getId());
+    Set<String> restricted =
+        Set.of(
+            "PATCH /api/customers/{id}",
+            "POST /api/customers/{id}/restore",
+            "DELETE /api/customers/{id}");
+    Cookie caller = cookieOf(actor == Actor.OWNER ? owner : agent);
+    var requests = endpoints(ids);
+    assertThat(requests.keySet()).containsAll(restricted);
+    for (var entry : requests.entrySet()) {
+      var result = mockMvc.perform(entry.getValue().apply(caller));
+      if (assignedEditOnly() && actor == Actor.UNASSIGNED && restricted.contains(entry.getKey())) {
+        assertError(result, ErrorCode.FORBIDDEN);
+      } else {
+        var response = result.andReturn().getResponse();
+        assertThat(response.getStatus()).as(entry.getKey()).isBetween(200, 499).isNotIn(401, 403);
+        assertThat(response.getContentAsString())
+            .as(entry.getKey())
+            .doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+      }
     }
   }
 }

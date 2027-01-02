@@ -2,5 +2,6 @@ package com.sairo.be.global.security;
 
 public enum TicketType {
   EMAIL,
-  PHONE
+  PHONE,
+  EMAIL_STATUS
 }

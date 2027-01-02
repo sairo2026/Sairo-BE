@@ -9,6 +9,8 @@ import com.sairo.be.global.support.SecurityEventLog;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Predicate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -87,6 +89,16 @@ public class PaymentGatewayRouter {
         Decision.MATCHED,
         gateway,
         new PgProvenance(provenance.environment(), merchant, credential.credentialRef()));
+  }
+
+  public Optional<PgProvenance> findProvenance(Predicate<PgProvenance> sentWith) {
+    List<PgProvenance> matching =
+        gateways.stream()
+            .map(PaymentGatewayRouter::provenanceOf)
+            .filter(PgProvenance::isKnown)
+            .filter(sentWith)
+            .toList();
+    return matching.size() == 1 ? Optional.of(matching.getFirst()) : Optional.empty();
   }
 
   public PaymentResult inquire(String orderId, PgProvenance recorded) {

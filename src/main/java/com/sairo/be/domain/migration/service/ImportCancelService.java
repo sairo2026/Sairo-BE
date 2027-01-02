@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.dto.response.ImportCancelResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
@@ -9,11 +10,13 @@ import com.sairo.be.domain.migration.entity.ImportRecordLink;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.ImportedRecordState;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
@@ -21,6 +24,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -30,27 +34,36 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ImportCancelService {
 
+  private static final ImportLinkJdbcRepository.SavedCustomer UNTOUCHED =
+      new ImportLinkJdbcRepository.SavedCustomer(1, List.of());
+
   private final ImportGuard guard;
   private final ImportRecordLinkRepository linkRepository;
+  private final ImportLinkJdbcRepository linkJdbcRepository;
   private final ImportBatchJdbcRepository jdbcRepository;
   private final CustomerImportService customerImportService;
   private final PropertyImportService propertyImportService;
+  private final ContractImportService contractImportService;
   private final EntityManager entityManager;
   private final Clock clock;
 
   public ImportCancelService(
       ImportGuard guard,
       ImportRecordLinkRepository linkRepository,
+      ImportLinkJdbcRepository linkJdbcRepository,
       ImportBatchJdbcRepository jdbcRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
+      ContractImportService contractImportService,
       EntityManager entityManager,
       Clock clock) {
     this.guard = guard;
     this.linkRepository = linkRepository;
+    this.linkJdbcRepository = linkJdbcRepository;
     this.jdbcRepository = jdbcRepository;
     this.customerImportService = customerImportService;
     this.propertyImportService = propertyImportService;
+    this.contractImportService = contractImportService;
     this.entityManager = entityManager;
     this.clock = clock;
   }
@@ -59,6 +72,9 @@ public class ImportCancelService {
   public ImportCancelResponse cancel(StaffPrincipal principal, Long batchId, Long expectedVersion) {
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     guard.requirePermission(principal, batchId);
+    if (principal.role() != StaffRole.OWNER) {
+      guard.requireNotManagedBySupport(batchId);
+    }
     guard.requireVersionIfPresent(batch, expectedVersion);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean finished =
@@ -73,9 +89,7 @@ public class ImportCancelService {
     List<ImportRecordLink> links = linkRepository.findByBatchIdOrderByIdDesc(batchId);
     for (ImportRecordLink link : links) {
       if (!batch.getOfficeId().equals(link.getOfficeId())
-          || batch.getTargetType() != link.getTargetEntityType()
-          || (link.getTargetEntityType() != ImportTargetType.CUSTOMER
-              && link.getTargetEntityType() != ImportTargetType.PROPERTY)) {
+          || batch.getTargetType() != link.getTargetEntityType()) {
         throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
       }
     }
@@ -84,8 +98,16 @@ public class ImportCancelService {
     List<Long> ids = links.stream().map(ImportRecordLink::getTargetEntityId).toList();
     Set<Long> locked =
         jdbcRepository.lockCancellationTargets(principal.officeId(), batch.getTargetType(), ids);
+    if (batch.getTargetType() == ImportTargetType.CONTRACT) {
+      contractImportService.lockTasks(principal.officeId(), ids);
+    }
+    Map<Long, ImportLinkJdbcRepository.SavedCustomer> customers =
+        batch.getTargetType() == ImportTargetType.CUSTOMER
+            ? linkJdbcRepository.findImportedCustomers(batchId)
+            : Map.of();
     for (ImportRecordLink link : links) {
-      ImportedRecordState state = inspect(principal.officeId(), link);
+      ImportedRecordState state =
+          inspect(principal.officeId(), link, customers.getOrDefault(link.getId(), UNTOUCHED));
       if (state.exists() != locked.contains(link.getTargetEntityId())) {
         throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
       }
@@ -104,29 +126,49 @@ public class ImportCancelService {
     if (removable.isEmpty()) {
       throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
     }
+    List<Instant> settledTimes = new ArrayList<>();
     for (ImportRecordLink link : removable) {
-      remove(link);
+      settledTimes.addAll(remove(link));
+    }
+    if (!settledTimes.isEmpty()) {
+      contractImportService.recalculate(principal.officeId(), settledTimes);
     }
     linkRepository.deleteAll(removable);
     linkRepository.deleteAll(orphaned);
     linkRepository.flush();
     entityManager.flush();
-    jdbcRepository.markCancelled(batchId, now, removable.size(), notCancelled);
+    jdbcRepository.markCancelled(
+        batchId, clock.instant().truncatedTo(ChronoUnit.MICROS), removable.size(), notCancelled);
     entityManager.refresh(batch);
     return ImportBatchMapper.toCancel(batch, removable.size(), notCancelled);
   }
 
-  private ImportedRecordState inspect(Long officeId, ImportRecordLink link) {
-    return link.getTargetEntityType() == ImportTargetType.CUSTOMER
-        ? customerImportService.inspect(officeId, link.getTargetEntityId())
-        : propertyImportService.inspect(officeId, link.getTargetEntityId());
+  private ImportedRecordState inspect(
+      Long officeId, ImportRecordLink link, ImportLinkJdbcRepository.SavedCustomer saved) {
+    return switch (link.getTargetEntityType()) {
+      case CUSTOMER ->
+          customerImportService.inspect(
+              officeId, link.getTargetEntityId(), saved.version(), saved.demandIds());
+      case PROPERTY ->
+          propertyImportService.inspect(
+              officeId,
+              link.getTargetEntityId(),
+              linkJdbcRepository.findImportedOffer(link.getId()));
+      case CONTRACT -> contractImportService.inspect(officeId, link.getTargetEntityId());
+    };
   }
 
-  private void remove(ImportRecordLink link) {
-    if (link.getTargetEntityType() == ImportTargetType.CUSTOMER) {
-      customerImportService.remove(link.getTargetEntityId());
-    } else {
-      propertyImportService.remove(link.getTargetEntityId());
-    }
+  private List<Instant> remove(ImportRecordLink link) {
+    return switch (link.getTargetEntityType()) {
+      case CUSTOMER -> {
+        customerImportService.remove(link.getTargetEntityId());
+        yield List.of();
+      }
+      case PROPERTY -> {
+        propertyImportService.remove(link.getTargetEntityId());
+        yield List.of();
+      }
+      case CONTRACT -> contractImportService.remove(link.getOfficeId(), link.getTargetEntityId());
+    };
   }
 }

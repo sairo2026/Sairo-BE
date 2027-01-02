@@ -1,14 +1,19 @@
 package com.sairo.be.domain.legal.service;
 
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.DeletionTrace;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Item;
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.LogMasking;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -22,10 +27,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class StoredFileRetentionService {
 
   static final String LOG_TOKEN = "FILE_RETENTION";
-  private static final Duration DELETE_TIME_BUDGET = Duration.ofMinutes(15);
+  private static final Duration DELETE_SEND_LIMIT = Duration.ofMinutes(15);
   static final String INCIDENT_PREFIX = "[파일보관] ";
   static final String FAILURE_TITLE = INCIDENT_PREFIX + "삭제 실패";
   static final String BACKLOG_TITLE = INCIDENT_PREFIX + "삭제 적체";
+  static final String LEASE_TITLE = INCIDENT_PREFIX + "삭제 연결 확보 실패";
+  static final int LEASE_MISS_ALERT_AFTER = 3;
   static final Duration BACKLOG_GRACE = Duration.ofDays(2);
   static final int BATCH_LIMIT = 100;
 
@@ -82,10 +89,21 @@ public class StoredFileRetentionService {
     int deleted = 0;
     int failed = 0;
     int dryRun = 0;
+    int tried = 0;
+    boolean leaseUnavailable = false;
+    AtomicBoolean leaseConnected = new AtomicBoolean();
     for (Long id : ids) {
       Outcome outcome;
       try {
-        outcome = process(id, now);
+        outcome = process(id, now, leaseConnected);
+      } catch (StoredFileDeletionLease.UnavailableException e) {
+        log.warn(
+            "{}_LEASE_UNAVAILABLE waiting={} sqlState={}",
+            LOG_TOKEN,
+            ids.size() - tried,
+            LogMasking.sqlState(e));
+        leaseUnavailable = true;
+        break;
       } catch (RuntimeException e) {
         log.error(
             "{}_RECORD_FAILED retentionId={} reason={}",
@@ -94,6 +112,7 @@ public class StoredFileRetentionService {
             e.getClass().getSimpleName());
         outcome = recordFailure(id, e, now);
       }
+      tried++;
       if (outcome == Outcome.DELETED) {
         deleted++;
       } else if (outcome == Outcome.FAILED) {
@@ -102,15 +121,26 @@ public class StoredFileRetentionService {
         dryRun++;
       }
     }
-    transaction.executeWithoutResult(status -> raiseOrClearAlerts(now));
+    boolean leaseMissed = leaseUnavailable && !leaseConnected.get();
+    transaction.executeWithoutResult(
+        status -> {
+          raiseOrClearAlerts(now);
+          if (leaseMissed) {
+            raiseLeaseAlert(now);
+          } else if (leaseConnected.get()) {
+            clearLeaseAlert(now);
+          }
+        });
     log.info(
-        "{}_SWEEP inserted={} due={} deleted={} failed={} dryRun={} deleteEnabled={}",
+        "{}_SWEEP inserted={} due={} deleted={} failed={} dryRun={} leaseUnavailable={}"
+            + " deleteEnabled={}",
         LOG_TOKEN,
         inserted,
         ids.size(),
         deleted,
         failed,
         dryRun,
+        leaseUnavailable,
         deleteEnabled);
     return new SweepResult(inserted, ids.size(), deleted, failed, dryRun, deleteEnabled);
   }
@@ -136,6 +166,28 @@ public class StoredFileRetentionService {
       Item item, List<String> keys, int totalKeys, boolean dryRun, Timestamp claimToken) {}
 
   Outcome process(long id, Instant now) {
+    return process(id, now, new AtomicBoolean());
+  }
+
+  private Outcome process(long id, Instant now, AtomicBoolean leaseConnected) {
+    if (!deleteEnabled) {
+      return process(id, now, (StoredFileDeletionLease) null);
+    }
+    StoredFileDeletionLease.Attempt attempt = repository.tryDeletionLease(id);
+    if (attempt.connected()) {
+      leaseConnected.set(true);
+    }
+    StoredFileDeletionLease lease = attempt.lease();
+    if (lease == null) {
+      return Outcome.SKIPPED;
+    }
+    try (lease) {
+      return process(id, now, lease);
+    }
+  }
+
+  private Outcome process(long id, Instant now, StoredFileDeletionLease lease) {
+    Instant startedAt = clock.instant();
     Prepared prepared = transaction.execute(status -> prepare(id, now));
     if (prepared == null) {
       return Outcome.SKIPPED;
@@ -152,17 +204,19 @@ public class StoredFileRetentionService {
     }
     String error = null;
     boolean storageCallStarted = false;
-    long startedAt = System.nanoTime();
     try {
+      if (!lease.tryShareOffice(item.officeId())) {
+        throw new IllegalStateException("OFFICE_HOLD_IN_PROGRESS");
+      }
       for (String key : prepared.keys()) {
-        if (System.nanoTime() - startedAt > DELETE_TIME_BUDGET.toNanos()) {
-          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
-        }
-        if (!repository.claimStillValid(item.id(), prepared.claimToken())) {
-          throw new IllegalStateException("CLAIM_NOT_VALID");
-        }
         if (!repository.sourceStillDue(item, now) || repository.officeHoldActive(item.officeId())) {
           throw new IllegalStateException("SOURCE_NO_LONGER_DUE");
+        }
+        if (!repository.claimStillValid(lease.client(), item.id(), prepared.claimToken())) {
+          throw new IllegalStateException("CLAIM_NOT_VALID");
+        }
+        if (clock.instant().isAfter(startedAt.plus(DELETE_SEND_LIMIT))) {
+          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
         }
         storageCallStarted = true;
         objectStorage.delete(key);
@@ -238,6 +292,32 @@ public class StoredFileRetentionService {
     return new Prepared(item, keys, total, false, claimToken);
   }
 
+  public record OriginalCheck(ErrorCode refusal, Timestamp claim, Integer attempts) {}
+
+  public OriginalCheck checkOriginals(long id) {
+    DeletionTrace trace = repository.deletionTrace(id).orElse(null);
+    Row row = repository.find(id).orElse(null);
+    if (trace == null || row == null || !trace.claimSettled()) {
+      return refused(ErrorCode.INVALID_TRANSITION);
+    }
+    OriginalCheck allowed = new OriginalCheck(null, trace.claim(), trace.attempts());
+    if (trace.claim() == null && trace.attempts() == 0) {
+      return allowed;
+    }
+    List<String> keys = repository.allObjectKeys(row.targetType(), row.targetId());
+    try {
+      boolean present = !keys.isEmpty() && keys.stream().allMatch(objectStorage::exists);
+      return present ? allowed : refused(ErrorCode.INVALID_TRANSITION);
+    } catch (RuntimeException e) {
+      log.warn("{}_ORIGINAL_CHECK_FAILED retentionId={} reason={}", LOG_TOKEN, id, errorCode(e));
+      return refused(ErrorCode.SERVICE_UNAVAILABLE);
+    }
+  }
+
+  private static OriginalCheck refused(ErrorCode refusal) {
+    return new OriginalCheck(refusal, null, null);
+  }
+
   private static String errorCode(RuntimeException e) {
     String name = e.getClass().getSimpleName();
     if (e instanceof IllegalStateException && e.getMessage() != null) {
@@ -263,6 +343,22 @@ public class StoredFileRetentionService {
             + overdue
             + "건. 자동 삭제 스위치와 실패 항목을 확인한다.",
         now);
+  }
+
+  private void raiseLeaseAlert(Instant now) {
+    int misses = repository.recordLeaseMiss(now);
+    if (misses >= LEASE_MISS_ALERT_AFTER) {
+      reconcileIncident(
+          LEASE_TITLE,
+          true,
+          "파일 삭제에 쓰는 DB 연결을 " + misses + "회 연속 얻지 못해 삭제를 시작하지 못했다. DB 접속 한도와 사용 중인 접속 수를 확인한다.",
+          now);
+    }
+  }
+
+  private void clearLeaseAlert(Instant now) {
+    repository.clearLeaseMisses(now);
+    reconcileIncident(LEASE_TITLE, false, null, now);
   }
 
   private void reconcileIncident(String title, boolean active, String summary, Instant now) {

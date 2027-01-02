@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.migration.dto.request.ImportContractEndDatesRequest;
+import com.sairo.be.domain.migration.dto.response.ImportContractEndDatesResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.FieldValue;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.Issue;
@@ -13,17 +15,24 @@ import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.PhoneNumbers;
+import com.sairo.be.global.support.TimeRules;
+import jakarta.persistence.EntityManager;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -37,6 +46,8 @@ import tools.jackson.databind.JsonNode;
 @Profile("!migrate")
 @Service
 public class ImportRowResultService {
+
+  private static final String TERM = "TERM";
 
   public static final int DEFAULT_SIZE = 50;
   public static final int MAX_SIZE = 100;
@@ -55,6 +66,8 @@ public class ImportRowResultService {
   private final ImportRowCorrectionJdbcRepository correctionRepository;
   private final ImportFileReader fileReader;
   private final ImportRowNormalizer normalizer;
+  private final EntityManager entityManager;
+  private final Clock clock;
 
   public ImportRowResultService(
       ImportGuard guard,
@@ -62,16 +75,20 @@ public class ImportRowResultService {
       ImportRecordLinkRepository linkRepository,
       ImportRowCorrectionJdbcRepository correctionRepository,
       ImportFileReader fileReader,
-      ImportRowNormalizer normalizer) {
+      ImportRowNormalizer normalizer,
+      EntityManager entityManager,
+      Clock clock) {
+    this.clock = clock;
     this.guard = guard;
     this.rowResultRepository = rowResultRepository;
     this.linkRepository = linkRepository;
     this.correctionRepository = correctionRepository;
     this.fileReader = fileReader;
     this.normalizer = normalizer;
+    this.entityManager = entityManager;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public ImportRowResultsResponse list(
       StaffPrincipal principal, Long batchId, String outcomeInput, Integer page, Integer size) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
@@ -105,15 +122,14 @@ public class ImportRowResultService {
               byNumber.get(result.getSourceRowNumber()),
               corrections.getOrDefault(result.getSourceRowNumber(), Map.of())));
     }
-    return new ImportRowResultsResponse(
-        rows,
+    var summary =
         new ImportRowResultsResponse.Summary(
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
-            rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED)),
-        pageIndex,
-        pageSize,
-        found.getTotalElements());
+            rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED));
+    recheckSource(principal, batch);
+    return new ImportRowResultsResponse(
+        rows, summary, pageIndex, pageSize, found.getTotalElements());
   }
 
   @Transactional
@@ -159,8 +175,7 @@ public class ImportRowResultService {
       }
       if (!identityOnly
           && ((column != null && ImportSensitiveColumns.blocksExtra(column, entry.getValue()))
-              || (!ImportTargetFields.CUSTOMER_PHONE.equals(field)
-                  && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)
+              || (!ImportTargetFields.isPhone(field)
                   && ImportSensitiveColumns.holdsStrayNumber(entry.getValue())))) {
         throw ImportRequestParser.invalid(
             "values." + field,
@@ -172,7 +187,9 @@ public class ImportRowResultService {
           throw ImportRequestParser.invalid(
               "values." + field, FieldErrorCode.NOT_ALLOWED, "고칠 수 있는 열이 아닙니다.");
         }
-      } else if (!mapped.contains(field) || data.columnsOf(field).size() > 1) {
+      } else if (!mapped.contains(field)
+              && !ImportTargetFields.isConfirmable(batch.getTargetType(), field)
+          || data.columnsOf(field).size() > 1) {
         throw ImportRequestParser.invalid(
             "values." + field, FieldErrorCode.NOT_ALLOWED, "이 이전에서 연결하지 않은 항목입니다.");
       }
@@ -192,14 +209,13 @@ public class ImportRowResultService {
                 return false;
               }
               if (existingColumn == null) {
-                return true;
+                return !ImportTargetFields.isConfirmable(batch.getTargetType(), key);
               }
               if (ImportTargetFields.isIdentityChecked(key)) {
                 return ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value);
               }
               return ImportSensitiveColumns.blocksExtra(existingColumn, value)
-                  || (!ImportTargetFields.CUSTOMER_PHONE.equals(key)
-                      && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(key)
+                  || (!ImportTargetFields.isPhone(key)
                       && ImportSensitiveColumns.holdsStrayNumber(value));
             });
     merged.putAll(input);
@@ -208,8 +224,69 @@ public class ImportRowResultService {
   }
 
   @Transactional
-  public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId, boolean retry) {
+  public ImportContractEndDatesResponse useTermAsEndDate(
+      StaffPrincipal principal, Long batchId, ImportContractEndDatesRequest request) {
+    if (request == null || !TERM.equals(request.source())) {
+      throw ImportRequestParser.invalid("source", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
+    }
+    List<Integer> rowNumbers = request.rowNumbers();
+    if (rowNumbers == null
+        || rowNumbers.isEmpty()
+        || rowNumbers.stream().anyMatch(Objects::isNull)) {
+      throw ImportRequestParser.invalid(
+          "rowNumbers", FieldErrorCode.REQUIRED, "종료일을 적을 줄을 하나 이상 골라 주세요.");
+    }
+    if (rowNumbers.size() > SpreadsheetParser.MAX_ROWS) {
+      throw ImportRequestParser.invalid(
+          "rowNumbers",
+          FieldErrorCode.OUT_OF_RANGE,
+          "줄은 1개 이상 " + SpreadsheetParser.MAX_ROWS + "개 이하로 골라 주세요.");
+    }
+    ImportBatch batch = guard.lock(principal.officeId(), batchId);
     guard.requirePermission(principal, batchId);
+    guard.requireNotManagedBySupport(batchId);
+    guard.requireFileAvailable(batch);
+    if (batch.getTargetType() != ImportTargetType.CONTRACT
+        || (batch.getStatus() != ImportBatchStatus.COMPLETED
+            && batch.getStatus() != ImportBatchStatus.FAILED)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    ImportLoadedData data =
+        fileReader.loadWithCompletedMapping(batch).withSensitiveColumnsExcluded();
+    Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
+    Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
+    LocalDate today = TimeRules.displayDate(clock.instant());
+    Set<Integer> chosen = new HashSet<>(rowNumbers);
+    Map<Integer, Map<String, String>> changed = new LinkedHashMap<>();
+    for (ImportRowResult result : rowResultRepository.findFailed(batchId)) {
+      int rowNumber = result.getSourceRowNumber();
+      ParsedRow parsed = byNumber.get(rowNumber);
+      if (parsed == null || !chosen.contains(rowNumber)) {
+        continue;
+      }
+      Map<String, String> before = corrections.getOrDefault(rowNumber, Map.of());
+      NormalizedRow normalized =
+          normalizer.normalize(
+              ImportTargetType.CONTRACT,
+              data.rawByField(parsed, before),
+              data.columnByFieldMarked(),
+              ImportTargetFields.autoSourceId(batchId, rowNumber),
+              data.extras(parsed, before));
+      ContractImportLinker.usableTermEnd(normalized, today)
+          .ifPresent(
+              day -> {
+                Map<String, String> merged = new LinkedHashMap<>(before);
+                merged.put(ImportTargetFields.CONTRACT_ENDED, "예");
+                merged.put(ImportTargetFields.CONTRACT_ENDED_DATE, day.toString());
+                changed.put(rowNumber, merged);
+              });
+    }
+    correctionRepository.saveAll(batchId, changed);
+    return new ImportContractEndDatesResponse(changed.size(), chosen.size() - changed.size());
+  }
+
+  @Transactional
+  public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId, boolean retry) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     requireReadable(batch);
     ImportLoadedData data =
@@ -251,7 +328,20 @@ public class ImportRowResultService {
       }
       appendLine(out, cells);
     }
-    return out.toString().getBytes(StandardCharsets.UTF_8);
+    byte[] csv = out.toString().getBytes(StandardCharsets.UTF_8);
+    ImportBatch current = recheckSource(principal, batch);
+    guard.requireVersion(current, batch.getVersion());
+    return csv;
+  }
+
+  private ImportBatch recheckSource(StaffPrincipal principal, ImportBatch batch) {
+    // 보존 기한이 지나면 버전 변경 없이 원본이 가려진다. 파일 처리 후 캐시된 배치를 빼고 다시 읽는다.
+    entityManager.detach(batch);
+    ImportBatch current = guard.lock(principal.officeId(), batch.getId());
+    guard.requirePermission(principal, current.getId());
+    guard.requireFileAvailable(current);
+    requireReadable(current);
+    return current;
   }
 
   private Row toRow(
@@ -305,6 +395,7 @@ public class ImportRowResultService {
           linkRepository
               .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
                   batch.getOfficeId(), data.mapping().getSourceSystem(), type, linkSourceId)
+              .filter(link -> batch.getId().equals(link.getBatchId()))
               .map(link -> link.getTargetEntityId())
               .orElse(null);
     }
@@ -341,17 +432,26 @@ public class ImportRowResultService {
       return fields;
     }
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
+      if (data.columnsOf(target.field()).isEmpty()
+          && ImportTargetFields.isConfirmable(type, target.field())) {
+        String value = corrections.get(target.field());
+        fields.add(new FieldValue(target.field(), target.label(), value, value != null, null));
+        continue;
+      }
       if (data.columnByField().containsKey(target.field())
           && data.columnsOf(target.field()).size() == 1) {
+        String value =
+            ImportLoadedData.shown(
+                data.columnByFieldMarked().get(target.field()),
+                target.field(),
+                raw.get(target.field()));
         fields.add(
             new FieldValue(
                 target.field(),
                 target.label(),
-                ImportLoadedData.shown(
-                    data.columnByFieldMarked().get(target.field()),
-                    target.field(),
-                    raw.get(target.field())),
-                corrections.containsKey(target.field())));
+                value,
+                corrections.containsKey(target.field()),
+                suggestion(target.field(), value)));
       }
     }
     ParsedRow shown = parsed == null ? null : data.corrected(parsed, corrections);
@@ -366,9 +466,16 @@ public class ImportRowResultService {
                   ? null
                   : ImportLoadedData.shown(
                       column, ImportTargetFields.EXTRA_INFO, shown.cell(index)),
-              corrections.containsKey(key)));
+              corrections.containsKey(key),
+              null));
     }
     return fields;
+  }
+
+  static String suggestion(String field, Object value) {
+    return field != null && ImportTargetFields.isPhone(field) && value instanceof String text
+        ? PhoneNumbers.restoreMobileLeadingZero(text).orElse(null)
+        : null;
   }
 
   private static String exportCell(ImportLoadedData data, int index, String value) {

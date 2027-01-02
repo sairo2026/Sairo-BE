@@ -72,7 +72,11 @@ public class OpsLaunchPaidPromotionPolicyController {
     return service.issuance(principal.operatorId(), id);
   }
 
-  @Operation(summary = "출시 유료 프로모션 정책 개정 제안")
+  @Operation(
+      summary = "출시 유료 프로모션 정책 개정 제안",
+      description =
+          "첫 구매 동의 V2로 새 혜택을 접수할 때 무료 기간은 1개월 또는 3개월입니다. 지원하지 않는 기간은 제안·승인 시 400"
+              + " UNSUPPORTED_PROMOTION_FREE_MONTHS로 거절합니다. 중지·종료는 기존 조건을 유지합니다.")
   @PostMapping
   @RequiresOperatorRole(OperatorRole.OPS)
   @ResponseStatus(HttpStatus.CREATED)

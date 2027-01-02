@@ -23,8 +23,9 @@ public final class AuthMapper {
 
   private AuthMapper() {}
 
-  public static AccessConditionResponse toAccessCondition(AccessJudgement judgement) {
+  public static AccessConditionResponse toAccessCondition(Long userId, AccessJudgement judgement) {
     return new AccessConditionResponse(
+        userId,
         judgement.accessCondition().name(),
         judgement.officeId(),
         judgement.role(),
@@ -34,16 +35,19 @@ public final class AuthMapper {
         rejection(judgement),
         display(judgement.graceUntil()),
         display(judgement.returnPeriodEndsAt()),
+        overdueReason(judgement),
         judgement.restrictionReason(),
         judgement.removalReason());
   }
 
   public static AuthContextResponse toAuthContext(
+      Long userId,
       AccessJudgement judgement,
       String officeName,
       boolean reconsentRequired,
       boolean legalNoticePending) {
     return new AuthContextResponse(
+        userId,
         judgement.accessCondition().name(),
         judgement.officeId(),
         officeName,
@@ -54,6 +58,7 @@ public final class AuthMapper {
         rejection(judgement),
         display(judgement.graceUntil()),
         display(judgement.returnPeriodEndsAt()),
+        overdueReason(judgement),
         judgement.restrictionReason(),
         judgement.removalReason(),
         reconsentRequired,
@@ -119,6 +124,10 @@ public final class AuthMapper {
         ? null
         : new UnresolvedRejectionResponse(
             judgement.unresolvedRejection().type(), judgement.unresolvedRejection().reason());
+  }
+
+  private static String overdueReason(AccessJudgement judgement) {
+    return judgement.overdueReason() == null ? null : judgement.overdueReason().name();
   }
 
   private static OffsetDateTime display(Instant instant) {

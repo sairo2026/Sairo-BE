@@ -55,7 +55,7 @@ class JdbcPlanPolicyIntegrationTest {
       var request =
           new PropertyListRequest(
               keyword, null, null, null, null, null, null, null, null, null, false, null, null,
-              null, null, null);
+              null, null, null, null);
       String inside =
           transactionTemplate.execute(
               status -> {
@@ -121,7 +121,7 @@ class JdbcPlanPolicyIntegrationTest {
       var request =
           new PropertyListRequest(
               keyword, null, null, null, null, null, null, null, null, null, false, null, null,
-              null, null, null);
+              null, null, null, null);
       String inside =
           transactionTemplate.execute(
               status -> {
@@ -164,7 +164,7 @@ class JdbcPlanPolicyIntegrationTest {
     var request =
         new PropertyListRequest(
             "가", null, null, null, null, null, null, null, null, null, false, null, null, null,
-            null, null);
+            null, null, null);
     String inside =
         transactionTemplate.execute(
             status -> {

@@ -29,6 +29,7 @@ class CountJobConditionKeyTest {
         null,
         null,
         null,
+        null,
         null);
   }
 
@@ -66,8 +67,8 @@ class CountJobConditionKeyTest {
   @Test
   void 매물_조건_키는_검색_규칙_버전을_앞에_붙여_구_규칙_결과를_재사용하지_않는다() {
     String key = PropertyQueryService.countJobCondition(property("101동 1203호", null));
-    assertThat(key).startsWith("detail1#");
+    assertThat(key).startsWith("detail2#");
     assertThat(PropertyQueryService.countJobCondition(property(null, null)))
-        .startsWith("detail1#~#");
+        .startsWith("detail2#~#");
   }
 }

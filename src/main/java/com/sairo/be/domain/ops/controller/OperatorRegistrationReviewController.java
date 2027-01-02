@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.ops.dto.request.OfficeRegistrationReviewChecklistRequest;
 import com.sairo.be.domain.ops.dto.request.OperatorEvidenceDownloadRequest;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeReapproveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
 import com.sairo.be.domain.ops.dto.request.OpsRegistrationRejectRequest;
 import com.sairo.be.domain.ops.dto.request.OpsRegistrationSupplementRequest;
@@ -9,8 +10,10 @@ import com.sairo.be.domain.ops.dto.response.EvidenceDownloadUrlResponse;
 import com.sairo.be.domain.ops.dto.response.OfficeRegistrationReviewChecklistResponse;
 import com.sairo.be.domain.ops.dto.response.OperatorRegistrationDetailResponse;
 import com.sairo.be.domain.ops.dto.response.OperatorRegistrationListItemResponse;
+import com.sairo.be.domain.ops.dto.response.OpsOfficeReapproveResponse;
 import com.sairo.be.domain.ops.dto.response.OpsOfficeRevokeResponse;
 import com.sairo.be.domain.ops.dto.response.OpsRegistrationResponse;
+import com.sairo.be.domain.ops.service.OfficeRevocationService;
 import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
@@ -46,11 +49,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class OperatorRegistrationReviewController {
 
   private final OperatorRegistrationReviewService reviewService;
+  private final OfficeRevocationService revocationService;
   private final OperatorStepUpState stepUp;
 
   public OperatorRegistrationReviewController(
-      OperatorRegistrationReviewService reviewService, OperatorStepUpState stepUp) {
+      OperatorRegistrationReviewService reviewService,
+      OfficeRevocationService revocationService,
+      OperatorStepUpState stepUp) {
     this.reviewService = reviewService;
+    this.revocationService = revocationService;
     this.stepUp = stepUp;
   }
 
@@ -129,6 +136,19 @@ public class OperatorRegistrationReviewController {
       @AuthenticationPrincipal OperatorPrincipal principal,
       HttpSession session) {
     stepUp.require(session);
-    return reviewService.revokeOffice(principal.operatorId(), officeId, request);
+    return revocationService.revoke(principal.operatorId(), officeId, request);
+  }
+
+  @Operation(
+      summary = "인증이 취소된 사무소 재승인",
+      description = "5분 재인증이 필요하다. 인증 중단으로 멈춘 구독은 취소 뒤 30일 안에만 함께 재개한다.")
+  @PostMapping("/offices/{officeId}/reapprove")
+  public OpsOfficeReapproveResponse reapprove(
+      @PathVariable Long officeId,
+      @Valid @RequestBody OpsOfficeReapproveRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
+    return revocationService.reapprove(principal.operatorId(), officeId, request);
   }
 }

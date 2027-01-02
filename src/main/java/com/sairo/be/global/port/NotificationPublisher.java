@@ -11,6 +11,8 @@ public interface NotificationPublisher {
   /** 수신 설정으로 꺼진 종류면 아무것도 남기지 않고 빈 값을 돌려준다. */
   Optional<Long> publish(Notice notice);
 
+  Optional<Long> publishWithoutFailingCaller(Notice notice);
+
   /** 소속 ID의 사용자에게 남긴다. notice의 recipientUserId는 무시한다. */
   Optional<Long> publishToMembership(Long membershipId, Notice notice);
 

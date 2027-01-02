@@ -296,4 +296,63 @@ class ContractExpiryNoticeIntegrationTest extends ContractIntegrationTestBase {
     assertThat(longValue("SELECT count(*) FROM office WHERE expiry_notice_lead_days IS NOT NULL"))
         .isZero();
   }
+
+  @Test
+  void 중개보조원이_되면_받은_계약_알림이_목록과_건수와_읽음_처리에서_함께_빠진다() throws Exception {
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long membership = agent.membership().getId();
+    contractEndingIn(membership, 7);
+    noticeService.publishDue();
+    long notice = notificationItems(cookieOf(agent)).get(0).get("notificationId").longValue();
+    assertThat(unread(agent)).isEqualTo(1);
+
+    grantStepUp(ownerCookie);
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/memberships/" + membership + "/role",
+                "{\"role\":\"DEPUTY\"}",
+                ownerCookie,
+                longValue("SELECT version FROM office_membership WHERE id = ?", membership)))
+        .andExpect(status().isOk());
+
+    long others =
+        longValue(
+            "SELECT count(*) FROM notification WHERE recipient_user_id = ? AND target_type IS"
+                + " DISTINCT FROM 'CONTRACT'",
+            agent.user().getId());
+    assertThat(notificationItems(cookieOf(agent)))
+        .hasSize((int) others)
+        .noneMatch(item -> "CONTRACT".equals(item.get("targetType").asString()));
+    assertThat(getJson("/api/notifications", cookieOf(agent)).get("totalElements").longValue())
+        .isEqualTo(others);
+    assertThat(unread(agent)).isEqualTo(others);
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/notifications/" + notice + "/read", "", cookieOf(agent))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(jsonPostAs("/api/notifications/read-all", "", cookieOf(agent)))
+        .andExpect(status().isNoContent());
+    assertThat(unread(agent)).isZero();
+    assertThat(
+            longValue("SELECT count(*) FROM notification WHERE read_at IS NULL AND id = ?", notice))
+        .isEqualTo(1);
+
+    jdbcTemplate.update("UPDATE office_membership SET role = 'AGENT' WHERE id = ?", membership);
+    assertThat(unread(agent)).isEqualTo(1);
+    mockMvc
+        .perform(jsonPostAs("/api/notifications/" + notice + "/read", "", cookieOf(agent)))
+        .andExpect(status().isNoContent());
+    assertThat(unread(agent)).isZero();
+  }
+
+  private long unread(TestData.Staff staff) throws Exception {
+    long count =
+        getJson("/api/notifications?unreadOnly=true", cookieOf(staff))
+            .get("totalElements")
+            .longValue();
+    assertThat(getJson("/api/home", cookieOf(staff)).get("unreadNotificationCount").longValue())
+        .isEqualTo(count);
+    return count;
+  }
 }

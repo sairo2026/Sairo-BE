@@ -3,23 +3,42 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.service.ExportGenerationService;
+import com.sairo.be.domain.migration.service.ImportStoredFiles;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -27,7 +46,47 @@ import tools.jackson.databind.json.JsonMapper;
 class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
 
   @Autowired private ExportGenerationService generationService;
+  @Autowired private ImportStoredFiles storedFiles;
+  @Autowired private EntityManagerFactory entityManagerFactory;
   @MockitoSpyBean private InMemoryObjectStorage spiedStorage;
+  @MockitoSpyBean private ExportJobJdbcRepository jobs;
+
+  @Test
+  void revocationDuringUploadPreventsCompletionAndRemovesStoredFile() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    jdbcTemplate.update(
+        "INSERT INTO office_export_table_policy (office_id, table_code) VALUES (?, 'TASK')",
+        officeId);
+    AtomicReference<String> uploaded = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              uploaded.set(invocation.getArgument(0, String.class));
+              assertThat(
+                      jdbcTemplate.update(
+                          "DELETE FROM office_export_table_policy WHERE office_id = ?", officeId))
+                  .isOne();
+              return null;
+            })
+        .when(spiedStorage)
+        .put(anyString(), any(), anyString());
+
+    long id = createExport(cookieOf(agent), tablesBody("TASK"));
+
+    assertThat(uploaded.get()).isNotBlank();
+    assertThat(exportStatus(id)).isEqualTo("FAILED");
+    assertThat(exportKey(id)).isNull();
+    assertThat(spiedStorage.find(uploaded.get())).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT action FROM export_audit_event WHERE export_job_id = ? ORDER BY id",
+                String.class,
+                id))
+        .containsOnlyOnce("PERMISSION_REVOKED")
+        .doesNotContain("COMPLETED");
+  }
 
   private static String text(Map<String, byte[]> entries, String name) {
     return new String(entries.get(name), StandardCharsets.UTF_8);
@@ -78,7 +137,8 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
         .contains("내보낼 매물", "id", "common_area_sqm", "12.34");
     assertThat(text(entries, "data/customer.csv")).contains("홍길동");
     assertThat(text(entries, "field_dictionary.csv"))
-        .contains("property", "office_id", "common_area_sqm");
+        .contains("property", "managing_membership_id", "common_area_sqm")
+        .doesNotContain("office_id", "object_key");
     assertThat(text(entries, "relations.csv")).contains("property_photo,property_id,property,id");
     JsonNode manifest = JsonMapper.builder().build().readTree(entries.get("manifest.json"));
     assertThat(manifest.get("exportId").longValue()).isEqualTo(exportId);
@@ -325,5 +385,89 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
     assertThat(exportKey(exportId)).isNull();
     assertError(getExport(cookie, exportId), ErrorCode.EXPORT_EXPIRED);
     assertThat(generationService.purgeExpired()).isZero();
+  }
+
+  private PlatformTransactionManager losingCommit(AtomicBoolean lose, boolean saved) {
+    return new JpaTransactionManager(entityManagerFactory) {
+      @Override
+      protected void doCommit(DefaultTransactionStatus status) {
+        if (!lose.getAndSet(false)) {
+          super.doCommit(status);
+          return;
+        }
+        if (saved) {
+          super.doCommit(status);
+        } else {
+          super.doRollback(status);
+        }
+        throw new TransactionSystemException("시험용 응답 유실");
+      }
+    };
+  }
+
+  private AtomicReference<String> uploadedKey(AtomicBoolean uploaded) {
+    AtomicReference<String> key = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              key.set(invocation.getArgument(0, String.class));
+              uploaded.set(true);
+              return null;
+            })
+        .when(spiedStorage)
+        .put(anyString(), any(), anyString());
+    return key;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void 완료를_저장한_응답을_잃으면_완료된_파일은_남기고_되돌려진_파일만_지운다(boolean saved) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    AtomicBoolean lose = new AtomicBoolean();
+    AtomicReference<String> uploaded = uploadedKey(lose);
+    TransactionTemplate writes =
+        (TransactionTemplate)
+            ReflectionTestUtils.getField(
+                AopTestUtils.<Object>getUltimateTargetObject(generationService), "writes");
+    PlatformTransactionManager original = writes.getTransactionManager();
+    long exportId;
+    writes.setTransactionManager(losingCommit(lose, saved));
+    try {
+      exportId = createExport(cookie, tablesBody("TASK"));
+    } finally {
+      writes.setTransactionManager(original);
+    }
+    ReflectionTestUtils.invokeMethod(storedFiles, "recheck");
+
+    assertThat(uploaded.get()).isNotBlank();
+    assertThat(lose).isFalse();
+    if (saved) {
+      assertThat(exportStatus(exportId)).isEqualTo("COMPLETED");
+      assertThat(exportKey(exportId)).isEqualTo(uploaded.get());
+      assertThat(unzipExport(exportId)).containsKey("data/task.csv");
+      getExport(cookie, exportId)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.downloadUrl").isNotEmpty());
+    } else {
+      assertThat(exportStatus(exportId)).isEqualTo("FAILED");
+      assertThat(exportKey(exportId)).isNull();
+      assertThat(spiedStorage.find(uploaded.get())).isEmpty();
+    }
+  }
+
+  @Test
+  void 완료를_저장하다_오류로_되돌려지면_올린_파일을_바로_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    AtomicReference<String> uploaded = uploadedKey(new AtomicBoolean());
+    doThrow(new DataAccessResourceFailureException("시험용 저장 실패"))
+        .when(jobs)
+        .recordEvent(anyLong(), anyLong(), isNull(), eq("COMPLETED"), any());
+
+    long exportId = createExport(cookie, tablesBody("TASK"));
+
+    assertThat(uploaded.get()).isNotBlank();
+    assertThat(exportStatus(exportId)).isEqualTo("FAILED");
+    assertThat(exportKey(exportId)).isNull();
+    assertThat(spiedStorage.find(uploaded.get())).isEmpty();
   }
 }

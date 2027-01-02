@@ -364,7 +364,7 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
     String url = "/api/import-batches/" + batchId + "/preview";
 
     assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
     assertError(
         mockMvc.perform(authedGet("/api/import-batches/99999/preview", cookieOf(owner))),

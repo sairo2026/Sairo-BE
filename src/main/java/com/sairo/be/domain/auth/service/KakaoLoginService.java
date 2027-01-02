@@ -68,7 +68,7 @@ public class KakaoLoginService {
         launchAccess.require(Feature.MEMBER_SIGNUP);
       }
       if (user.getKakaoUnlinkedAt() != null) {
-        user.reconnectKakao();
+        user.reconnectKakao(clock.instant());
       }
     } else {
       launchAccess.require(Feature.MEMBER_SIGNUP);

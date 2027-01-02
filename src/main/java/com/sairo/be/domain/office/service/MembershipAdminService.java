@@ -91,14 +91,12 @@ public class MembershipAdminService {
       throw MembershipRules.invalid("role", FieldErrorCode.NOT_ALLOWED, "대표 변경은 대표 이전 절차를 써야 합니다.");
     }
     stepUpState.require(session);
-    officeLock.lockExclusive(owner.officeId());
+    lockForOwner(owner);
     if (role == OfficeMembershipRole.DEPUTY) {
       advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     }
     Row row = lockInOffice(owner, membershipId);
-    if (row.version() != expectedVersion) {
-      throw BusinessException.versionConflict(row.version());
-    }
+    requireVersion(row, expectedVersion);
     if (row.role() == OfficeMembershipRole.OWNER) {
       throw MembershipRules.invalid("role", FieldErrorCode.NOT_ALLOWED, "대표의 역할은 바꿀 수 없습니다.");
     }
@@ -126,9 +124,20 @@ public class MembershipAdminService {
           now);
     } else {
       repository.changeRole(membershipId, role, now);
+      if (row.role() != role) {
+        historyRepository.insert(
+            membershipId,
+            OfficeMembershipStatus.APPROVED,
+            OfficeMembershipStatus.APPROVED,
+            Actor.OWNER,
+            owner.membershipId(),
+            "ROLE_CHANGED_TO_" + role.name(),
+            now);
+      }
     }
     if (role == OfficeMembershipRole.DEPUTY) {
-      workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
+      workHandoverService.handOverToOwner(
+          owner.officeId(), membershipId, owner.membershipId(), now);
     }
     publishToMember(
         owner.officeId(), membershipId, MembershipNotices.roleChanged(officeName(owner), role));
@@ -149,10 +158,9 @@ public class MembershipAdminService {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     LegalIdentityRules.requireOwnerConfirmed(ownerConfirmed);
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
-    if (row.version() != expectedVersion) {
-      throw BusinessException.versionConflict(row.version());
-    }
+    requireVersion(row, expectedVersion);
     if (row.status() != OfficeMembershipStatus.APPROVED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -175,16 +183,18 @@ public class MembershipAdminService {
   }
 
   @Transactional
-  public MembershipResultResponse suspend(StaffPrincipal owner, Long membershipId, String reason) {
-    officeLock.lockExclusive(owner.officeId());
+  public MembershipResultResponse suspend(
+      StaffPrincipal owner, Long membershipId, String reason, Long expectedVersion) {
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
+    requireVersion(row, expectedVersion);
     requireNotLastOwner(row);
     if (row.status() != OfficeMembershipStatus.APPROVED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant now = clock.instant();
     repository.suspend(membershipId, reason.strip(), now);
-    workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
+    workHandoverService.handOverToOwner(owner.officeId(), membershipId, owner.membershipId(), now);
     historyRepository.insert(
         membershipId,
         OfficeMembershipStatus.APPROVED,
@@ -199,9 +209,11 @@ public class MembershipAdminService {
   }
 
   @Transactional
-  public MembershipResultResponse reinstate(StaffPrincipal owner, Long membershipId) {
-    officeLock.lockExclusive(owner.officeId());
+  public MembershipResultResponse reinstate(
+      StaffPrincipal owner, Long membershipId, Long expectedVersion) {
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
+    requireVersion(row, expectedVersion);
     if (row.status() != OfficeMembershipStatus.SUSPENDED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -225,10 +237,16 @@ public class MembershipAdminService {
   }
 
   @Transactional
-  public void revoke(StaffPrincipal owner, HttpSession session, Long membershipId, String reason) {
+  public void revoke(
+      StaffPrincipal owner,
+      HttpSession session,
+      Long membershipId,
+      String reason,
+      Long expectedVersion) {
     stepUpState.require(session);
-    officeLock.lockExclusive(owner.officeId());
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
+    requireVersion(row, expectedVersion);
     requireNotLastOwner(row);
     if (row.status() != OfficeMembershipStatus.APPROVED
         && row.status() != OfficeMembershipStatus.SUSPENDED) {
@@ -236,7 +254,7 @@ public class MembershipAdminService {
     }
     Instant now = clock.instant();
     repository.revoke(membershipId, "OWNER", reason.strip(), now);
-    workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
+    workHandoverService.handOverToOwner(owner.officeId(), membershipId, owner.membershipId(), now);
     historyRepository.insert(
         membershipId,
         row.status(),
@@ -257,7 +275,9 @@ public class MembershipAdminService {
         repository
             .lock(principal.membershipId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (row.status() != OfficeMembershipStatus.APPROVED) {
+    if (row.officeId() != principal.officeId()
+        || row.userId() != principal.userId()
+        || row.status() != OfficeMembershipStatus.APPROVED) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     requireNotLastOwner(row);
@@ -301,6 +321,17 @@ public class MembershipAdminService {
   private void requireNotLastOwner(Row row) {
     if (row.role() == OfficeMembershipRole.OWNER) {
       throw new BusinessException(ErrorCode.LAST_OWNER);
+    }
+  }
+
+  private void lockForOwner(StaffPrincipal owner) {
+    officeLock.lockExclusive(owner.officeId());
+    MembershipRules.requireApprovedOwner(owner, repository.find(owner.membershipId()).orElse(null));
+  }
+
+  private static void requireVersion(Row row, Long expectedVersion) {
+    if (expectedVersion != null && row.version() != expectedVersion) {
+      throw BusinessException.versionConflict(row.version());
     }
   }
 
