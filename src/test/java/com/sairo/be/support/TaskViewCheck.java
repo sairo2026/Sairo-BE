@@ -1,0 +1,57 @@
+package com.sairo.be.support;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+public final class TaskViewCheck {
+
+  public static final String WRONG_KINDS =
+      """
+      SELECT t.id || ':' || coalesce(t.view_kind, 'NULL') FROM task t
+      LEFT JOIN LATERAL (
+        SELECT x.to_membership_id, x.actor_membership_id FROM work_assignment_event x
+        WHERE x.office_id = t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id
+          AND x.action NOT IN ('SHARE', 'UNSHARE')
+        ORDER BY x.id DESC LIMIT 1) e ON true
+      LEFT JOIN (
+        SELECT DISTINCT s.office_id, s.target_id FROM work_share s WHERE s.target_type = 'TASK'
+      ) s ON s.office_id = t.office_id AND s.target_id = t.id
+      WHERE t.view_kind IS DISTINCT FROM CASE
+        WHEN s.target_id IS NOT NULL AND t.source_type = 'MANUAL' THEN 'SHARED'
+        WHEN s.target_id IS NOT NULL THEN 'SHARED_AUTO'
+        WHEN e.to_membership_id = t.assignee_membership_id
+          AND e.actor_membership_id <> t.assignee_membership_id THEN 'ASSIGNED'
+        ELSE 'PERSONAL' END
+      ORDER BY 1
+      """;
+
+  public static final String WRONG_COUNTS =
+      """
+      SELECT concat_ws(':', office_id, view_kind, status, source_type, assignee_membership_id,
+                       sum(actual), sum(stored))
+      FROM (
+        SELECT office_id, view_kind, status, source_type, assignee_membership_id,
+               1 AS actual, 0 AS stored FROM task WHERE view_kind IS NOT NULL
+        UNION ALL
+        SELECT office_id, view_kind, status, source_type, assignee_membership_id, 0, task_count
+        FROM task_view_count
+        UNION ALL
+        SELECT office_id, view_kind, status, source_type, assignee_membership_id, 0, task_delta
+        FROM task_view_delta
+      ) x
+      GROUP BY office_id, view_kind, status, source_type, assignee_membership_id
+      HAVING sum(actual) <> sum(stored)
+      ORDER BY 1
+      """;
+
+  private TaskViewCheck() {}
+
+  public static void assertConsistent(JdbcTemplate jdbc) {
+    List<String> kinds = jdbc.queryForList(WRONG_KINDS, String.class);
+    List<String> counts = jdbc.queryForList(WRONG_COUNTS, String.class);
+    assertThat(kinds).as("업무 보기 구분이 공유와 배정 이력에 맞아야 한다").isEmpty();
+    assertThat(counts).as("저장된 업무 건수가 실제 건수와 같아야 한다").isEmpty();
+  }
+}

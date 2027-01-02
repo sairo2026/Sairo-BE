@@ -11,6 +11,7 @@ import com.sairo.be.global.port.stub.StubSmsSender;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.TermsFixtures;
 import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -45,6 +46,11 @@ public abstract class AuthIntegrationTestBase {
     TermsFixtures.seedSignupTerms(jdbcTemplate);
     flow = new AuthFlowSupport(mockMvc, mailSender, smsSender);
     sessions = new SessionTestSupport(sessionRepository);
+  }
+
+  @AfterEach
+  void taskViewsStayConsistent() {
+    TaskViewCheck.assertConsistent(jdbcTemplate);
   }
 
   protected AppUser saveEmailUser(String email, String phone) {

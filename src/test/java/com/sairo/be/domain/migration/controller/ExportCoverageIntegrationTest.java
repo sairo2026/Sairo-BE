@@ -168,6 +168,8 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "support_inquiry_attachment",
           "support_inquiry_message",
           "system_job_run",
+          "task_view_count",
+          "task_view_delta",
           "terms_agreement",
           "view_preference",
           "work_assignment_event",

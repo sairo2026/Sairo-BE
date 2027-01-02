@@ -32,7 +32,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class OfficeDataPurgerScopeIntegrationTest extends VisitOutcomeTestBase {
 
   private static final Set<String> SUMMARY =
-      Set.of("customer_summary_count", "customer_summary_delta", "visit_coordination_status_count");
+      Set.of(
+          "customer_summary_count",
+          "customer_summary_delta",
+          "task_view_count",
+          "task_view_delta",
+          "visit_coordination_status_count");
   private static final String NOTHING = "DELETE FROM deletion_pending_object WHERE false";
 
   @Autowired private OfficeDataPurger purger;
