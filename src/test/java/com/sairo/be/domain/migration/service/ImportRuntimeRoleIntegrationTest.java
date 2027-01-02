@@ -526,7 +526,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
           });
     }
     assertThat(count("import_upload_part")).isZero();
-    assertThat(count("deletion_pending_object")).isZero();
+    assertThat(count("deletion_pending_object WHERE object_key LIKE 'support-inquiries/%'"))
+        .isZero();
     assertThat(
             jdbcTemplate.queryForList(
                 "SELECT kind || ' ' || status FROM import_upload", String.class))

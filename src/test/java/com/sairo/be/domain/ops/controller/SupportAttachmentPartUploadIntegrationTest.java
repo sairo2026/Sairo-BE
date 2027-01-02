@@ -2,6 +2,13 @@ package com.sairo.be.domain.ops.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -14,8 +21,10 @@ import com.sairo.be.domain.migration.service.ImportLargeUploadPolicy;
 import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.support.service.AttachmentScanDispatcher;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -31,10 +40,12 @@ import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 
@@ -46,7 +57,8 @@ class SupportAttachmentPartUploadIntegrationTest extends OpsConsoleTestBase {
   private static final String MEMBER = "/api/support-inquiries/";
   private static final String OPS = "/api/ops/support-inquiries/";
 
-  @Autowired private ObjectStorage storage;
+  @MockitoSpyBean private InMemoryObjectStorage storage;
+  @MockitoSpyBean private AttachmentScanDispatcher scans;
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
 
@@ -324,6 +336,29 @@ class SupportAttachmentPartUploadIntegrationTest extends OpsConsoleTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT status FROM support_inquiry WHERE id = ?", String.class, inquiryId))
         .isEqualTo("OPEN");
+  }
+
+  @Test
+  void 등록에_실패하면_최종_파일만_지우고_받은_조각으로_다시_제출할_수_있다() throws Exception {
+    for (String base : List.of(MEMBER, OPS)) {
+      Cookie cookie = base.equals(MEMBER) ? writerCookie : supportCookie;
+      long id = uploaded(base, cookie, pdf(20));
+      clearInvocations(storage);
+      doThrow(new IllegalStateException("합성 실패")).when(scans).dispatch(anyLong());
+      assertError(submit(base, inquiryId, cookie, id, "a.pdf", null), ErrorCode.INTERNAL_ERROR);
+
+      ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+      verify(storage).put(key.capture(), any(), eq("application/pdf"), eq(ObjectStorage.PUT_LIMIT));
+      assertThat(key.getValue()).startsWith("support-inquiries/" + inquiryId + "/");
+      assertThat(storage.find(key.getValue())).isEmpty();
+      assertThat(count("SELECT count(*) FROM support_inquiry_attachment")).isZero();
+      assertThat(count("SELECT count(*) FROM import_upload_part")).isEqualTo(1);
+      assertThat(count("SELECT count(*) FROM deletion_pending_object")).isZero();
+
+      doNothing().when(scans).dispatch(anyLong());
+      submit(base, inquiryId, cookie, id, "a.pdf", null).andExpect(status().isCreated());
+      jdbcTemplate.update("DELETE FROM support_inquiry_attachment");
+    }
   }
 
   @Test
