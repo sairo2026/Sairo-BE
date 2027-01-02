@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import http.server
+import itertools
 import json
 import os
 import re
@@ -41,6 +42,7 @@ SITE = """server {
     ssl_certificate /etc/nginx/ssl/test.pem;
     ssl_certificate_key /etc/nginx/ssl/test.key;
     client_max_body_size 10m;
+    add_header X-Worker $pid always;
     location /api/import-batches {
         client_max_body_size 25m;
         proxy_set_header Host $host;
@@ -693,7 +695,7 @@ class ReleaseTest(Base):
         for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
             (r.stub / f"terms-guard-stub-{service}").touch()
         self.stop = threading.Event()
-        self.failures, self.servers, self.reads, self.holds = [], {"/api/me": [], "/api/ops/me": []}, 0, 0
+        self.failures, self.seen, self.reads, self.holds = [], {"/api/me": {}, "/api/ops/me": {}}, 0, 0
 
     def running(self, *services):
         for service in services:
@@ -701,13 +703,13 @@ class ReleaseTest(Base):
 
     def watch(self):
         while not self.stop.is_set():
-            for path, seen in self.servers.items():
+            for path, seen in self.seen.items():
                 answer = ask("GET", path)
                 self.reads += 1
                 if answer[0] != 200:
                     self.failures.append((path, answer[0], answer[2]))
-                elif not seen or seen[-1] != answer[2]["server"]:
-                    seen.append(answer[2]["server"])
+                elif seen.setdefault(int(answer[1]["X-Worker"]), answer[2]["server"]) != answer[2]["server"]:
+                    self.failures.append((path, "one worker used two routes", answer[2]))
             for path in ("/api/import-batches/7/execute", "/api/ops/import-support-requests/7/execute", "/api/exports"):
                 answer = ask("POST", path)
                 self.holds += 1
@@ -745,6 +747,7 @@ class ReleaseTest(Base):
         finally:
             self.stop.set()
             thread.join()
+        self.servers = {path: [name for name, _ in itertools.groupby(seen[pid] for pid in sorted(seen))] for path, seen in self.seen.items()}
         print(f"--- {self._testMethodName}: deploy.sh -> {result.returncode}\n{result.stdout[-3500:]}\n{result.stderr[-3500:]}\nreads {self.reads}, holds {self.holds}, servers {self.servers}", flush=True)
         self.assertEqual(self.failures, [])
         self.assertGreater(self.reads, 20)
