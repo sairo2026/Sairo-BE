@@ -293,10 +293,12 @@ public class TaskRepository {
     jdbcClient.sql("DELETE FROM task WHERE id = :id").param("id", taskId).update();
   }
 
-  /** 기존 업무의 보기 구분이 모두 채워진 사무소만 저장된 값으로 목록을 좁힌다. */
+  /** 보기 구분을 켜고 기존 업무까지 모두 채운 사무소만 저장된 값으로 목록을 좁힌다. */
   public boolean viewsReady(Long officeId) {
     return jdbcClient
-        .sql("SELECT NOT EXISTS (SELECT FROM task WHERE office_id = :office AND view_kind IS NULL)")
+        .sql(
+            "SELECT EXISTS (SELECT FROM task_view_control WHERE state = 'READY') AND NOT EXISTS"
+                + " (SELECT FROM task WHERE office_id = :office AND view_kind IS NULL)")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
