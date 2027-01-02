@@ -21,6 +21,8 @@ jobs:
           docker pull -q busybox
       - if: always()
         run: shellcheck -S warning .github/import-hold/hold.sh
+      - if: always()
+        run: python3 -B .github/import-hold/test_hold_run.py
       - name: Real nginx and the released deploy.sh
         if: always()
         run: |
@@ -57,3 +59,35 @@ jobs:
           [ "$(grep -c 'sairo-hold.conf' tool/route/test_route.sh)" = 1 ]
           sha256sum tool/route/route_fix.sh
           PART=${{ matrix.part }}/10 bash tool/route/test_route.sh tool/route/deploy.sh
+  reconcile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 874be453fed22beaffab32256d6230c9073591a6
+          path: candidate
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in prod first; do
+            gh run download "53212062046" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+          done
+          rm -rf images
+          python3 -m pip install --quiet --break-system-packages "psycopg[binary]==3.2.13"
+      - run: bash .github/import-hold/reconcile/reconcile.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: reconcile
+          path: ${{ runner.temp }}/rehearsal/out
+          retention-days: 14

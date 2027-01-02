@@ -80,6 +80,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 BACKENDS = {}
+REVISION = iter(range(3, 10**6))
 
 
 def connect():
@@ -153,7 +154,22 @@ def functions(*names):
     return "\n".join(out) + "\n"
 
 
-def write_routes(member, ops, tag, revision=3):
+def serve(member, ops, tag):
+    write_routes(member, ops, tag)
+    subprocess.run(["nginx", "-t"], check=True, capture_output=True)
+    subprocess.run(["systemctl", "reload", "nginx"], check=True)
+    wanted = re.search(r'return 200 "(route-[^"]*)"', UPSTREAM.read_text()).group(1)
+    def settled():
+        seen = [subprocess.run(["curl", "-s", "--max-time", "2", url], capture_output=True, text=True).stdout
+                for url in ("http://127.0.0.1:8099/route", "http://127.0.0.1:8098/")]
+        return seen == [wanted, ""] and old_workers() == 0
+    for _ in range(3):
+        until(settled)
+        time.sleep(0.2)
+
+
+def write_routes(member, ops, tag):
+    revision = next(REVISION)
     code = functions("render_upstream_conf", "render_route_conf") + (
         f'IMAGE_TAG={tag} MAINTENANCE_PORT=8099 OPS_ROUTE_PORT={ops} NGINX_REVISION={revision}\n'
         f'render_upstream_conf {member} > {UPSTREAM}\nrender_route_conf > {ROUTE}\n')
@@ -169,10 +185,7 @@ class Base(unittest.TestCase):
         LOCK.touch()
         (NGINX / "sites-available" / "sairo").write_text(SITE)
         (NGINX / "sites-enabled" / "sairo").symlink_to("../sites-available/sairo")
-        write_routes(8081, 8083, release.OLD_TAG)
-        subprocess.run(["nginx", "-t"], check=True, capture_output=True)
-        subprocess.run(["systemctl", "reload", "nginx"], check=True)
-        until(lambda: old_workers() == 0)
+        serve(8081, 8083, release.OLD_TAG)
         until(lambda: self.server("GET", "/api/me") == "member-2" and self.server("GET", "/api/ops/me") == "ops-2")
         for backend in BACKENDS.values():
             backend.seen.clear()
@@ -351,6 +364,7 @@ class HoldTest(Base):
         conn = self.slow_upload()
         script = self.script()
         process = subprocess.Popen(["bash", script, "on"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(process.kill)
         until(lambda: HOLD.exists() and held(ask("POST", "/api/import-batches")))
         time.sleep(8)
         self.assertIsNone(process.poll())
@@ -563,9 +577,7 @@ class ReleaseTest(Base):
         self.after_a_failed_release(kept, "member-2", "ops-2")
 
     def test_a_member_that_fails_after_the_switch_returns_both_routes(self):
-        write_routes(8080, 8082, release.OLD_TAG)
-        subprocess.run(["systemctl", "reload", "nginx"], check=True)
-        until(lambda: self.server("GET", "/api/me") == "member-1" and old_workers() == 0)
+        serve(8080, 8082, release.OLD_TAG)
         self.running("api", "api-ops")
         self.release.set_healthy(release.NEW_TAG, release.OLD_TAG)
         (self.release.stub / "fail-after-member-switch").write_text(":8081")
