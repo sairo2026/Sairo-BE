@@ -20,6 +20,9 @@ TESTS = HERE.parents[1] / "deploy" / "scripts" / "tests"
 sys.path.insert(0, str(TESTS))
 import test_deploy_script as release
 
+release.OLD_TAG = "c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22"
+release.NEW_TAG = "4b053317ba104830b46d8e101f9ad20a5d9555dc"
+
 NGINX = Path("/etc/nginx")
 HOLD = NGINX / "conf.d" / "sairo-hold.conf"
 ROUTE = NGINX / "conf.d" / "sairo-api-route.conf"
@@ -230,6 +233,19 @@ class Base(unittest.TestCase):
         self.assertEqual(self.server("GET", "/api/me"), member)
         self.assertEqual(self.server("GET", "/api/ops/me"), ops)
         self.assertEqual(self.server("POST", "/api/archive-grants"), ops)
+
+
+    def remove_containers(self):
+        names = subprocess.run(["docker", "ps", "-aq", "--filter", "name=sairo-"], capture_output=True, text=True).stdout.split()
+        if names:
+            subprocess.run(["docker", "rm", "-f", *names], check=True, capture_output=True)
+
+    def start_containers(self, containers):
+        self.addCleanup(self.remove_containers)
+        self.remove_containers()
+        for name, tag in containers.items():
+            subprocess.run(["docker", "tag", "busybox", f"r.x/sairo-be:{tag}"], check=True)
+            subprocess.run(["docker", "run", "-d", "--init", "--name", f"sairo-{name}-1", f"r.x/sairo-be:{tag}", "sleep", "600"], check=True, capture_output=True)
 
 
 class HoldTest(Base):
@@ -460,18 +476,11 @@ class HoldTest(Base):
         self.turn_on()
 
     def test_old_servers(self):
-        image = "r.x/sairo-be"
-        for tag in (release.OLD_TAG, release.NEW_TAG):
-            subprocess.run(["docker", "tag", "busybox", f"{image}:{tag}"], check=True)
         new = {"api": release.NEW_TAG, "api-ops": release.NEW_TAG}
         old = {"api-alt": release.OLD_TAG, "api-ops-alt": release.OLD_TAG}
-        def start(containers):
-            self.remove_containers()
-            for name, tag in containers.items():
-                subprocess.run(["docker", "run", "-d", "--init", "--name", f"sairo-{name}-1", f"{image}:{tag}", "sleep", "600"], check=True, capture_output=True)
+        start = self.start_containers
         def check(code):
             self.assertEqual(self.run_hold("retired", release.OLD_TAG).returncode, code)
-        self.addCleanup(self.remove_containers)
         start({**new, **old})
         check(5)
         subprocess.run(["docker", "stop", "-t", "1", "sairo-api-alt-1"], check=True, capture_output=True)
@@ -487,11 +496,6 @@ class HoldTest(Base):
         check(5)
         self.assertEqual(self.run_hold("retired", "abc").returncode, 1)
 
-    def remove_containers(self):
-        names = subprocess.run(["docker", "ps", "-aq", "--filter", "name=sairo-"], capture_output=True, text=True).stdout.split()
-        if names:
-            subprocess.run(["docker", "rm", "-f", *names], check=True, capture_output=True)
-
 
 class ReleaseTest(Base):
     def setUp(self):
@@ -503,13 +507,22 @@ class ReleaseTest(Base):
         r.nginx_dir = NGINX
         (r.bin / "nginx").unlink()
         (r.bin / "systemctl").unlink()
+        (r.bin / "ss").rename(r.bin / "ss-stub")
         (r.bin / "curl").rename(r.bin / "curl-stub")
-        for name, body in (("curl", 'case "$*" in *:8099/*) exec /usr/bin/curl "$@" ;; esac\nexec curl-stub "$@"\n'), ("sleep", "exec /usr/bin/sleep 0.3\n")):
+        for name, body in (("curl", 'case "$*" in *:8099/*) exec /usr/bin/curl "$@" ;; esac\nexec curl-stub "$@"\n'), ("sleep", "exec /usr/bin/sleep 0.3\n"),
+                           ("ss", 'if [ -f "$STUB_DIR/ss-fails-for" ] && [[ "$*" == *"$(cat "$STUB_DIR/ss-fails-for")"* ]]; then exit 1; fi\nexec ss-stub "$@"\n'),
+                           ("systemctl", 'if [ -f "$STUB_DIR/refuse-member" ] && grep -q "127.0.0.1:$(cat "$STUB_DIR/refuse-member") max_fails=0;" /etc/nginx/conf.d/sairo-api-upstream.conf; then rm "$STUB_DIR/refuse-member"; exit 1; fi\nexec /usr/bin/systemctl "$@"\n')):
             (r.bin / name).write_text("#!/usr/bin/env bash\n" + body)
             (r.bin / name).chmod(0o755)
         r.set_memory(4000)
         r.mark_verified()
         r.enable_split()
+        (r.stub / f"runtime-schema-{release.NEW_TAG}").write_text("169\n")
+        (r.stub / f"runtime-schema-{release.OLD_TAG}").write_text("132\n")
+        (r.stub / "flyway-version").write_text("132\n")
+        (r.deploy_dir / "minimum-runtime-schema").write_text("132\n")
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            (r.stub / f"terms-guard-stub-{service}").touch()
         self.stop = threading.Event()
         self.failures, self.servers, self.reads, self.holds = [], {"/api/me": [], "/api/ops/me": []}, 0, 0
 
@@ -532,12 +545,26 @@ class ReleaseTest(Base):
                 if not held(answer):
                     self.failures.append((path, answer[0], answer[2]))
 
-    def deploy(self):
+    def left_running(self):
+        found = {}
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            path = self.release.stub / f"running-{service}"
+            if path.exists():
+                found[service] = path.read_text().strip()
+        return found
+
+    def check_retired(self, code):
+        servers = self.left_running()
+        print("servers the release left running", servers)
+        self.start_containers(servers)
+        self.assertEqual(self.run_hold("retired", release.OLD_TAG).returncode, code)
+
+    def deploy(self, migrates=True, **env):
         thread = threading.Thread(target=self.watch)
         thread.start()
         try:
             time.sleep(0.5)
-            result = self.release.run_deploy()
+            result = self.release.run_deploy(release.NEW_TAG, extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1", **env})
             time.sleep(0.5)
         finally:
             self.stop.set()
@@ -545,6 +572,10 @@ class ReleaseTest(Base):
         print(f"--- {self._testMethodName}: deploy.sh -> {result.returncode}\n{result.stdout[-3500:]}\n{result.stderr[-3500:]}\nreads {self.reads}, holds {self.holds}, servers {self.servers}", flush=True)
         self.assertEqual(self.failures, [])
         self.assertGreater(self.reads, 20)
+        migrated = [line for line in self.release.docker_log().splitlines() if " migrate" in line and " run " in line]
+        floor = (self.release.deploy_dir / "minimum-runtime-schema").read_text().strip()
+        print("migration commands", len(migrated), "schema floor", floor)
+        self.assertEqual((bool(migrated), floor), (migrates, "169" if migrates else "132"))
         return result
 
     def test_requests_reach_the_new_servers_while_it_is_on(self):
@@ -565,6 +596,43 @@ class ReleaseTest(Base):
         self.assertEqual({k for k in after if after[k] != self.before.get(k)} | (self.before.keys() - after.keys()), {str(UPSTREAM), str(ROUTE)})
         self.assertIn(b"127.0.0.1:8080 max_fails=0;", UPSTREAM.read_bytes())
         self.assertEqual(self.run_hold("status").returncode, 0)
+        self.check_retired(0)
+
+    def leftover(self, env, left):
+        self.running("api-alt", "api-ops-alt")
+        self.release.set_healthy(release.NEW_TAG, release.OLD_TAG)
+        self.turn_on()
+        kept = HOLD.read_bytes()
+        result = self.deploy(**env)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.servers, {"/api/me": ["member-2", "member-1"], "/api/ops/me": ["ops-2", "ops-1"]})
+        self.assertEqual({k for k, v in self.left_running().items() if v == release.OLD_TAG}, left)
+        self.assertEqual(HOLD.read_bytes(), kept)
+        self.assert_on("member-1", "ops-1")
+        self.assertEqual(self.run_hold("status").returncode, 10)
+        self.check_retired(5)
+
+    def test_both_old_servers_that_are_left_running_are_reported(self):
+        (self.release.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n")
+        self.leftover({"WORK_DRAIN_SECONDS": "10"}, {"api-alt", "api-ops-alt"})
+
+    def test_an_old_operator_server_that_is_left_running_is_reported(self):
+        (self.release.stub / "ss-fails-for").write_text("127.0.0.1:8083")
+        self.leftover({}, {"api-ops-alt"})
+
+    def test_a_member_switch_that_nginx_does_not_take_returns_the_operator_route(self):
+        self.running("api-alt", "api-ops-alt")
+        self.release.set_healthy(release.NEW_TAG, release.OLD_TAG)
+        (self.release.stub / "refuse-member").write_text("8080")
+        self.turn_on()
+        kept = HOLD.read_bytes()
+        result = self.deploy()
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.release.stub / "refuse-member").exists())
+        self.assertIn("nginx did not accept the split routing change", result.stderr)
+        self.assertEqual(self.servers, {"/api/me": ["member-2"], "/api/ops/me": ["ops-2", "ops-1", "ops-2"]})
+        self.after_a_failed_release(kept, "member-2", "ops-2")
+        self.check_retired(5)
 
     def test_a_new_member_that_never_gets_ready_returns_the_operator_route(self):
         self.running("api-alt", "api-ops-alt")
@@ -600,7 +668,7 @@ class ReleaseTest(Base):
         self.release.set_healthy(release.NEW_TAG, release.OLD_TAG)
         self.turn_on()
         HOLD.write_bytes(HOLD.read_bytes()[:-3])
-        result = self.deploy()
+        result = self.deploy(migrates=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("nginx did not accept the split routing change", result.stderr)
         self.assertEqual(self.servers, {"/api/me": ["member-2"], "/api/ops/me": ["ops-2"]})

@@ -10,6 +10,14 @@ def arguments():
     if (a.mode=='retired')!=bool(a.old and re.fullmatch('[0-9a-f]{40}',a.old)): route.refuse('retired, and only retired, takes the full SHA of the old image')
     if a.mode in('on','off') and not(a.run_id and re.fullmatch('[0-9a-f]{40}',a.sha or '')): route.refuse('--run-id and --sha of the release that owns the shared lock are required')
     return a
+def owned(a,minutes):
+    sys.path[:0]=[route.T,route.T+'/gate']
+    import kst_window,release_gate as gate
+    kst_window.require(minutes)
+    try:
+        hub=gate.GitHub(); gate.verify(hub,'be',a.run_id,a.sha,minutes*60)
+        gate.Lock(hub).require_owner(gate.live_now(hub),a.run_id,'be',minutes*60)
+    except (gate.Refused,gate.Unsafe) as e: route.refuse('shared release lock: %s'%e)
 def command(words):
     text=open(os.path.join(HERE,'hold.sh'),'rb').read().rstrip(b'\n')
     if b'\r' in text: route.refuse('hold.sh has Windows line ends')
@@ -41,7 +49,7 @@ def main():
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,'reconfigure'): stream.reconfigure(errors='backslashreplace')
     a=arguments(); limit=600 if a.mode in('on','off') else 180
-    if a.mode in('on','off'): route.lock_end(a)
+    if a.mode in('on','off'): owned(a,15 if a.mode=='on' else 5)
     try: return follow(a,limit)
     except (Exception,KeyboardInterrupt) as e: print('RESULT UNKNOWN: the command may have been sent, run status before anything else:',ascii(e)); return 4
 def follow(a,limit):
