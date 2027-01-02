@@ -10,6 +10,7 @@ import com.sairo.be.domain.support.dto.response.SupportInquiryResponse.MessageIt
 import com.sairo.be.domain.support.entity.SupportInquiry;
 import com.sairo.be.domain.support.entity.SupportInquiryAttachment;
 import com.sairo.be.domain.support.entity.SupportInquiryMessage;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.TimeRules;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +51,8 @@ public final class SupportInquiryMapper {
       SupportInquiry inquiry,
       List<SupportInquiryMessage> publicMessages,
       List<SupportInquiryAttachment> visibleAttachments,
-      Map<Long, String> operatorNames) {
+      Map<Long, String> operatorNames,
+      PartUploads.Limit attachmentUpload) {
     return new SupportInquiryResponse(
         inquiry.getId(),
         inquiry.getStatus().name(),
@@ -67,7 +69,8 @@ public final class SupportInquiryMapper {
         visibleAttachments.stream().map(SupportInquiryMapper::toAttachmentItem).toList(),
         inquiry.getOfficeId(),
         TimeRules.toDisplayOffset(inquiry.getUpdatedAt()),
-        inquiry.getVersion());
+        inquiry.getVersion(),
+        attachmentUpload);
   }
 
   public static SupportInquiryReplyResponse toReply(

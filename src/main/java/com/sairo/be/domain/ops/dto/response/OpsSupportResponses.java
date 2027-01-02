@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.dto.response;
 
+import com.sairo.be.global.port.PartUploads;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -70,7 +71,8 @@ public final class OpsSupportResponses {
       List<OpsSupportMessage> messages,
       List<OpsSupportAttachment> attachments,
       OffsetDateTime updatedAt,
-      long version) {}
+      long version,
+      PartUploads.Limit attachmentUpload) {}
 
   @Schema(description = "문의 공개 답변 결과")
   public record OpsSupportInquiryAnswerResponse(

@@ -200,7 +200,8 @@ public class OpsSupportInquiryService {
         history.stream().map(message -> toMessage(message, names)).toList(),
         toAttachments(files, history, false),
         toDisplayOffset(inquiry.getUpdatedAt()),
-        inquiry.getVersion());
+        inquiry.getVersion(),
+        partUploads.limit(PartUploads.Kind.OPERATOR_SUPPORT_ATTACHMENT));
   }
 
   @Transactional

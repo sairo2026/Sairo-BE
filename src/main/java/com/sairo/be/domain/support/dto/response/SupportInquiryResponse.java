@@ -1,5 +1,6 @@
 package com.sairo.be.domain.support.dto.response;
 
+import com.sairo.be.global.port.PartUploads;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -20,7 +21,8 @@ public record SupportInquiryResponse(
     List<AttachmentItem> attachments,
     @Schema(nullable = true) Long officeId,
     OffsetDateTime updatedAt,
-    Long version) {
+    Long version,
+    PartUploads.Limit attachmentUpload) {
 
   public record MessageItem(
       Long messageId,

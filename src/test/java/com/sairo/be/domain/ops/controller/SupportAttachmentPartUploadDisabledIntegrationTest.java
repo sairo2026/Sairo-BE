@@ -18,6 +18,7 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -49,6 +50,14 @@ class SupportAttachmentPartUploadDisabledIntegrationTest extends OpsConsoleTestB
     for (var target : bases.entrySet()) {
       String url = target.getKey() + inquiryId + "/attachment-uploads";
       Cookie cookie = target.getValue();
+      mockMvc
+          .perform(get(target.getKey() + inquiryId).cookie(cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.attachmentUpload.enabled").value(false))
+          .andExpect(jsonPath("$.attachmentUpload.maxBytes").value(4000000))
+          .andExpect(
+              jsonPath(
+                  "$.attachmentUpload.extensions", Matchers.contains("jpeg", "jpg", "pdf", "png")));
       assertError(
           post(
               url,

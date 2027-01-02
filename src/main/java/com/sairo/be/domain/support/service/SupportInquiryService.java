@@ -15,6 +15,7 @@ import com.sairo.be.domain.support.repository.SupportInquiryMessageRepository;
 import com.sairo.be.domain.support.repository.SupportInquiryRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -41,6 +42,7 @@ public class SupportInquiryService {
   private final SupportInquiryMessageRepository messageRepository;
   private final SupportInquiryAttachmentRepository attachmentRepository;
   private final SupportDirectoryRepository directoryRepository;
+  private final PartUploads partUploads;
   private final Clock clock;
 
   public SupportInquiryService(
@@ -48,11 +50,13 @@ public class SupportInquiryService {
       SupportInquiryMessageRepository messageRepository,
       SupportInquiryAttachmentRepository attachmentRepository,
       SupportDirectoryRepository directoryRepository,
+      PartUploads partUploads,
       Clock clock) {
     this.inquiryRepository = inquiryRepository;
     this.messageRepository = messageRepository;
     this.attachmentRepository = attachmentRepository;
     this.directoryRepository = directoryRepository;
+    this.partUploads = partUploads;
     this.clock = clock;
   }
 
@@ -140,7 +144,11 @@ public class SupportInquiryService {
           }
         });
     return SupportInquiryMapper.toDetail(
-        inquiry, messages, attachments, directoryRepository.operatorNames(operatorIds));
+        inquiry,
+        messages,
+        attachments,
+        directoryRepository.operatorNames(operatorIds),
+        partUploads.limit(PartUploads.Kind.SUPPORT_ATTACHMENT));
   }
 
   @Transactional
