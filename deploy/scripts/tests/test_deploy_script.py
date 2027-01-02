@@ -3223,7 +3223,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_DB_RUNTIME_MODE=MEMBER", member)
         self.assertIn("SAIRO_BATCH_ENABLED=false", member)
         self.assertIn("SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false", member)
-        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000", member)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10", member)
         self.assertFalse(
             [line for line in member if line.startswith("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=")]
@@ -6280,8 +6280,8 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_expired_release_refuses_every_image(self):
         for now, allowed in (
-            (kst_epoch(2027, 1, 3, 1, 0, 0), True), (kst_epoch(2027, 1, 3, 7, 0, 0), False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), False),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), True), (kst_epoch(2027, 1, 11, 1, 0, 0), True),
+            (kst_epoch(2027, 1, 11, 7, 0, 0), False), (kst_epoch(2027, 1, 12, 1, 0, 0), False),
         ):
             for recorded, verified in ((NEW_TAG, NEW_TAG), (OLD_TAG, OLD_TAG), (NEW_TAG, OLD_TAG)):
                 with self.subTest(now=now, recorded=recorded, verified=verified):
@@ -6331,7 +6331,7 @@ class DeployScriptTests(unittest.TestCase):
                 (self.deploy_dir / "minimum-runtime-schema").write_text("149\n", encoding="utf-8")
                 (self.deploy_dir / "pending-split-schema").write_text(f"132 149 {NEW_TAG}\n", encoding="utf-8")
                 (self.stub / "clock-schedule").write_text(
-                    f"{kst_epoch(2027, 1, 3, 5, 30, second)}\n", encoding="utf-8")
+                    f"{kst_epoch(2027, 1, 11, 5, 30, second)}\n", encoding="utf-8")
 
                 result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
@@ -6692,9 +6692,10 @@ class DeployScriptTests(unittest.TestCase):
             (kst_epoch(2026, 12, 30, 7, 0, 0), False),
             (kst_epoch(2026, 12, 31, 23, 59, 59), False),
             (kst_epoch(2027, 1, 1, 0, 0, 0), True),
-            (kst_epoch(2027, 1, 3, 1, 0, 0), True),
-            (kst_epoch(2027, 1, 3, 7, 0, 0), False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), False),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), True),
+            (kst_epoch(2027, 1, 11, 1, 0, 0), True),
+            (kst_epoch(2027, 1, 11, 7, 0, 0), False),
+            (kst_epoch(2027, 1, 12, 1, 0, 0), False),
         )
         for epoch, allowed in cases:
             with self.subTest(epoch=epoch):
@@ -6947,11 +6948,12 @@ class SsmDocumentTests(unittest.TestCase):
             (kst_epoch(2026, 12, 30, 5, 30, 1), True, same, False),
             (kst_epoch(2026, 12, 30, 7, 0, 0), True, same, False),
             (kst_epoch(2026, 12, 30, 1, 0, 0), False, None, False),
-            (kst_epoch(2027, 1, 3, 1, 0, 0), True, None, True),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), True, other, False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), True, mixed, False),
-            (kst_epoch(2027, 1, 4, 1, 0, 0), True, same, False),
-            (kst_epoch(2027, 1, 3, 7, 0, 0), True, same, False),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), True, None, True),
+            (kst_epoch(2027, 1, 11, 1, 0, 0), True, None, True),
+            (kst_epoch(2027, 1, 12, 1, 0, 0), True, other, False),
+            (kst_epoch(2027, 1, 12, 1, 0, 0), True, mixed, False),
+            (kst_epoch(2027, 1, 12, 1, 0, 0), True, same, False),
+            (kst_epoch(2027, 1, 11, 7, 0, 0), True, same, False),
         ):
             with self.subTest(now=now, clock=clock, last_good=last_good):
                 result, installed = self.run_install(payload, now=now, clock=clock, last_good=last_good)

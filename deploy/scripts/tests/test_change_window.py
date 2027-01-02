@@ -202,15 +202,15 @@ class ReleaseWindowTests(unittest.TestCase):
 
     def test_expiry_is_independent_from_the_daily_rule(self):
         require = change_window.require_release_window
-        for day in (1, 2, 3):
+        for day in (1, 2, 3, 4, 11):
             start = at(2027, 1, day, 0)
             require(start, (start, start), 150 * 60)
-        later = at(2027, 1, 4, 1)
+        later = at(2027, 1, 12, 1)
         self.assertIsNone(change_window.refusal(later, 60))
         for start, now in (
             (self.created, at(2027, 1, 2, 1)), (self.created, at(2027, 1, 1, 4, 30, 1)),
             (self.created, at(2027, 1, 1, 6, 59, 59)), (later, later),
-            (at(2027, 1, 3, 0), at(2027, 1, 3, 7)),
+            (at(2027, 1, 11, 0), at(2027, 1, 11, 7)),
             (at(2026, 12, 31, 23, 59, 59), self.created),
             (at(2026, 12, 31, 1), at(2026, 12, 31, 1)),
         ):

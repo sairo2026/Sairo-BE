@@ -109,8 +109,8 @@ require_change_window() {
     return 1
   fi
   for now in ${clocks}; do
-    # This release expires at 07:00 KST on January 3, independently of the daily window.
-    if [ "${now}" -ge 1798927200 ]; then
+    # This release expires at 07:00 KST on January 11, independently of the daily window.
+    if [ "${now}" -ge 1799618400 ]; then
       echo "[deploy] refusing ${step}: release authorization expired" >&2
       return 1
     fi
@@ -982,8 +982,9 @@ shared_switches_match() {
 write_runtime_env() {
   local target="$1" mode="$2" username="$3" password="$4" heap_mb="$5" pool="$6" min_idle="$7"
   local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE)='
-  local other_switches="${MEMBER_ONLY_SWITCHES}"
+  local other_switches="${MEMBER_ONLY_SWITCHES}" java_options="-Xmx${heap_mb}m -XX:+ExitOnOutOfMemoryError"
   if [ "${mode}" = "MEMBER" ]; then
+    java_options+=" -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000"
     other_switches="${OPERATOR_ONLY_SWITCHES}"
     excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_BATCH_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_EMAIL)='
   fi
@@ -1001,7 +1002,7 @@ write_runtime_env() {
     fi
     echo "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=${pool}"
     echo "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=${min_idle}"
-    echo "JAVA_TOOL_OPTIONS=-Xmx${heap_mb}m -XX:+ExitOnOutOfMemoryError"
+    echo "JAVA_TOOL_OPTIONS=${java_options}"
   } > "${target}"
   chmod 600 "${target}"
 }
@@ -2207,7 +2208,7 @@ nginx_time_left() {
   [ "${MAINTENANCE_ACTIVE}" != "true" ] || return 0
   now="$(date -u +%s)" || return 1
   now=$((now + CLOCK_AHEAD_SECONDS))
-  if [ "$((25200 - (now + 32400) % 86400))" -lt "$1" ] || [ "$((1798927200 - now))" -lt "$1" ]; then
+  if [ "$((25200 - (now + 32400) % 86400))" -lt "$1" ] || [ "$((1799618400 - now))" -lt "$1" ]; then
     echo "[deploy] less than $1s left in the production change window, nginx is not changed" >&2
     return 1
   fi

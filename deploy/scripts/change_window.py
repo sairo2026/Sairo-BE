@@ -51,7 +51,7 @@ def refusal(now, need_seconds):
 
 # These bounds are specific to this approval. The daily window is checked independently.
 APPROVAL_START = dt.datetime(2027, 1, 1, tzinfo=KST)
-APPROVAL_END = dt.datetime(2027, 1, 3, 7, tzinfo=KST)
+APPROVAL_END = dt.datetime(2027, 1, 11, 7, tzinfo=KST)
 
 
 MAX_ATTEMPTS = 3
