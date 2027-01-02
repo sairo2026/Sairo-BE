@@ -115,6 +115,7 @@ public class ImportQueryService {
           targetTypes(principal),
           sessionPolicy.enabled(),
           sessionPolicy.maxFiles(),
+          newFields.allowsSheetFiles() ? true : null,
           largeUploadPolicy.describe(),
           googleSheets(principal));
     }
@@ -154,6 +155,7 @@ public class ImportQueryService {
           targetTypes(principal),
           sessionPolicy.enabled(),
           sessionPolicy.maxFiles(),
+          newFields.allowsSheetFiles() ? true : null,
           largeUploadPolicy.describe(),
           googleSheets(principal));
     }
@@ -169,6 +171,7 @@ public class ImportQueryService {
         targetTypes(principal),
         sessionPolicy.enabled(),
         sessionPolicy.maxFiles(),
+        newFields.allowsSheetFiles() ? true : null,
         largeUploadPolicy.describe(),
         googleSheets(principal));
   }

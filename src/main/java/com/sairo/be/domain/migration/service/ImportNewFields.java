@@ -1,6 +1,8 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,21 +17,34 @@ public class ImportNewFields {
   private final boolean propertyManagers;
   private final boolean customerDemands;
   private final boolean contracts;
+  private final boolean sheetFiles;
 
   public ImportNewFields(
       @Value("${sairo.migration.new-fields-enabled:false}") boolean all,
       @Value("${sairo.migration.property-deal-fields-enabled:false}") boolean propertyDeals,
       @Value("${sairo.migration.property-manager-field-enabled:false}") boolean propertyManagers,
       @Value("${sairo.migration.customer-demand-fields-enabled:false}") boolean customerDemands,
-      @Value("${sairo.migration.contract-import-enabled:false}") boolean contracts) {
+      @Value("${sairo.migration.contract-import-enabled:false}") boolean contracts,
+      @Value("${sairo.migration.sheet-files-enabled:false}") boolean sheetFiles) {
     this.propertyDeals = all || propertyDeals;
     this.propertyManagers = all || propertyManagers;
     this.customerDemands = all || customerDemands;
     this.contracts = all || contracts;
+    this.sheetFiles = sheetFiles;
   }
 
   public boolean allows(ImportTargetType type) {
     return contracts || type != ImportTargetType.CONTRACT;
+  }
+
+  public boolean allowsSheetFiles() {
+    return sheetFiles;
+  }
+
+  public void requireSheetFiles() {
+    if (!sheetFiles) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
   }
 
   public boolean allowsRecoveryBooks() {

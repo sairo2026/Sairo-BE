@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.controller;
 
 import com.sairo.be.domain.migration.dto.request.GoogleSheetImportRequest;
 import com.sairo.be.domain.migration.dto.request.ImportContractEndDatesRequest;
+import com.sairo.be.domain.migration.dto.request.ImportSheetFileRequest;
 import com.sairo.be.domain.migration.dto.response.GoogleSheetImportResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchDetailResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchListResponse;
@@ -175,6 +176,23 @@ public class ImportBatchController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
     return uploadService.selectSheet(principal, batchId, IfMatchVersion.parse(ifMatch), body);
+  }
+
+  @Operation(
+      summary = "받은 파일의 다른 시트를 이어서 가져오기",
+      description =
+          "파일을 다시 올리지 않고 고른 시트로 이전 건을 하나 더 만든다. 시트마다 종류를 따로 정한다. 묶음에 든 파일이면 같은 묶음에"
+              + " 들어간다. 여러 시트는 한 번에 하나씩 부른다. 기능이 꺼져 있으면 404다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PostMapping("/{batchId}/sheet-files")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportBatchStatusResponse addSheet(
+      @PathVariable Long batchId,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @RequestBody ImportSheetFileRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
+    return uploadService.addSheet(principal, batchId, request, idempotencyKey);
   }
 
   @Operation(summary = "AI 헤더 매핑 제안 조회", description = "규칙 기반 제안이며 참고용이다.")

@@ -18,32 +18,34 @@ class ImportNewFieldsTest {
 
   @Test
   void 아무것도_켜지_않으면_새_항목과_계약을_모두_막는다() {
-    expect(new ImportNewFields(false, false, false, false, false), false, false, false, false);
+    expect(
+        new ImportNewFields(false, false, false, false, false, false), false, false, false, false);
   }
 
   @Test
   void 네_설정은_서로_다른_것만_켠다() {
-    expect(new ImportNewFields(false, true, false, false, false), true, false, false, false);
-    expect(new ImportNewFields(false, false, true, false, false), false, true, false, false);
-    expect(new ImportNewFields(false, false, false, true, false), false, false, true, false);
-    expect(new ImportNewFields(false, false, false, false, true), false, false, false, true);
+    expect(new ImportNewFields(false, true, false, false, false, false), true, false, false, false);
+    expect(new ImportNewFields(false, false, true, false, false, false), false, true, false, false);
+    expect(new ImportNewFields(false, false, false, true, false, false), false, false, true, false);
+    expect(new ImportNewFields(false, false, false, false, true, false), false, false, false, true);
   }
 
   @Test
   void 예전_설정은_넷을_함께_켠다() {
-    expect(new ImportNewFields(true, false, false, false, false), true, true, true, true);
+    expect(new ImportNewFields(true, false, false, false, false, false), true, true, true, true);
   }
 
   @Test
   void 회수본은_매물과_담당자와_계약을_모두_다시_가져올_수_있을_때만_만든다() {
-    assertThat(new ImportNewFields(true, false, false, false, false).allowsRecoveryBooks())
+    assertThat(new ImportNewFields(true, false, false, false, false, false).allowsRecoveryBooks())
         .isTrue();
-    assertThat(new ImportNewFields(false, true, true, false, true).allowsRecoveryBooks()).isTrue();
-    assertThat(new ImportNewFields(false, true, true, false, false).allowsRecoveryBooks())
+    assertThat(new ImportNewFields(false, true, true, false, true, false).allowsRecoveryBooks())
+        .isTrue();
+    assertThat(new ImportNewFields(false, true, true, false, false, false).allowsRecoveryBooks())
         .isFalse();
-    assertThat(new ImportNewFields(false, true, false, false, true).allowsRecoveryBooks())
+    assertThat(new ImportNewFields(false, true, false, false, true, false).allowsRecoveryBooks())
         .isFalse();
-    assertThat(new ImportNewFields(false, false, true, false, true).allowsRecoveryBooks())
+    assertThat(new ImportNewFields(false, false, true, false, true, false).allowsRecoveryBooks())
         .isFalse();
   }
 

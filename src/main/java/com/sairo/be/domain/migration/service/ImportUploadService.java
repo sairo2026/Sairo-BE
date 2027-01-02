@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
+import com.sairo.be.domain.migration.dto.request.ImportSheetFileRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSheetSelectRequest;
 import com.sairo.be.domain.migration.dto.response.ImportBatchStatusResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
@@ -243,16 +244,73 @@ public class ImportUploadService {
     return createBatch(principal, targetType, content, fileName, sessionId);
   }
 
+  @Transactional
+  public ImportBatchStatusResponse addSheet(
+      StaffPrincipal principal,
+      Long batchId,
+      ImportSheetFileRequest request,
+      String idempotencyKey) {
+    newFields.requireSheetFiles();
+    ImportTargetType targetType = requireAllowed(principal, request.targetType(), idempotencyKey);
+    guard.requirePermission(principal, batchId);
+    if (request.sheetName() == null || request.sheetName().isBlank()) {
+      throw ImportRequestParser.invalid("sheetName", FieldErrorCode.REQUIRED, "필수 입력입니다.");
+    }
+    if (idempotencyKey == null) {
+      return copySheet(principal, batchId, request.sheetName(), targetType);
+    }
+    return createOnce(
+        principal,
+        "POST /api/import-batches/{batchId}/sheet-files",
+        idempotencyKey,
+        JsonNodeFactory.instance
+            .objectNode()
+            .put("batchId", batchId)
+            .put("sheetName", request.sheetName())
+            .put("targetType", targetType.name()),
+        () -> copySheet(principal, batchId, request.sheetName(), targetType).batchId());
+  }
+
+  private ImportBatchStatusResponse copySheet(
+      StaffPrincipal principal, Long batchId, String sheetName, ImportTargetType targetType) {
+    ImportBatch source = guard.find(principal.officeId(), batchId);
+    guard.requireNotManagedBySupport(batchId);
+    requireRoom(principal, source.getSessionId());
+    if (sheetName.equals(source.getSelectedSheetName()) && targetType == source.getTargetType()) {
+      throw ImportRequestParser.invalid(
+          "sheetName", FieldErrorCode.INVALID_VALUE, "이 가져오기에서 이미 고른 시트입니다.");
+    }
+    if (source.getFileDeletedAt() != null) {
+      throw new BusinessException(ErrorCode.IMPORT_FILE_DELETED);
+    }
+    byte[] content =
+        objectStorage
+            .find(source.getFileObjectKey())
+            .orElseThrow(() -> new BusinessException(ErrorCode.IMPORT_FILE_DELETED));
+    return createBatch(
+        principal, targetType, content, source.getFileName(), source.getSessionId(), sheetName);
+  }
+
   public ImportBatchStatusResponse createBatch(
       StaffPrincipal principal,
       ImportTargetType targetType,
       byte[] content,
       String fileName,
       Long sessionId) {
+    return createBatch(principal, targetType, content, fileName, sessionId, null);
+  }
+
+  private ImportBatchStatusResponse createBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      Long sessionId,
+      String sheetName) {
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
       throw new IllegalStateException("가져오기 파일을 등록하려면 트랜잭션이 필요합니다.");
     }
-    PreparedBatch prepared = prepareBatch(principal, targetType, content, fileName);
+    PreparedBatch prepared = prepareBatch(principal, targetType, content, fileName, sheetName);
     try (var file = storedFiles.pending(prepared.key())) {
       file.bind();
       return registerBatch(principal, targetType, sessionId, prepared);
@@ -263,12 +321,17 @@ public class ImportUploadService {
       String key, String fileName, String selectedSheet, List<ImportSheetInfo> sheets) {}
 
   private PreparedBatch prepareBatch(
-      StaffPrincipal principal, ImportTargetType targetType, byte[] content, String fileName) {
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      String sheetName) {
     PreparedBatch prepared =
         inspectBatch(
             targetType,
             content,
             fileName,
+            sheetName,
             "import-batches/"
                 + principal.officeId()
                 + "/"
@@ -285,8 +348,14 @@ public class ImportUploadService {
 
   PreparedBatch inspectBatch(
       ImportTargetType targetType, byte[] content, String fileName, String key) {
+    return inspectBatch(targetType, content, fileName, null, key);
+  }
+
+  private static PreparedBatch inspectBatch(
+      ImportTargetType targetType, byte[] content, String fileName, String sheetName, String key) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
-    String selectedSheet = initialSheet(parsed, targetType);
+    String selectedSheet =
+        sheetName == null ? initialSheet(parsed, targetType) : filledSheet(parsed, sheetName);
     List<ImportSheetInfo> sheets =
         parsed.sheets().stream()
             .map(
@@ -336,6 +405,17 @@ public class ImportUploadService {
                 ImportRequestParser.invalid(
                     "file", FieldErrorCode.INVALID_VALUE, "제목 행 아래에 가져올 자료를 입력해 주세요."))
         .name();
+  }
+
+  private static String filledSheet(ParsedFile file, String name) {
+    var sheet =
+        file.find(name)
+            .orElseThrow(
+                () ->
+                    ImportRequestParser.invalid(
+                        "sheetName", FieldErrorCode.NOT_ALLOWED, "업로드한 파일에 없는 시트입니다."));
+    requireRows(sheet.rowCount());
+    return sheet.name();
   }
 
   private static void requireRows(int rows) {

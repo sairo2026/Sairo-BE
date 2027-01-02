@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
@@ -8,7 +9,13 @@ public record ImportMappingSuggestionResponse(
     List<SourceColumn> sourceColumns,
     List<SuggestedMapping> suggestedMappings,
     List<AvailableTargetField> availableTargetFields,
-    Capabilities capabilities) {
+    Capabilities capabilities,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            nullable = true,
+            allowableValues = {"CUSTOMER", "PROPERTY", "CONTRACT"},
+            description = "열 이름이 고른 종류보다 이 종류에 뚜렷이 더 맞으면 온다. 막지는 않으니 화면에서 종류를 확인하게 한다")
+        String looksLikeTargetType) {
 
   public record SourceColumn(
       String name,

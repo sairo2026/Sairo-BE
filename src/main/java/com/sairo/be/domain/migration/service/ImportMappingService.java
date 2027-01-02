@@ -7,6 +7,7 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportMappingItem;
 import com.sairo.be.domain.migration.entity.ImportMappingVersion;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportMappingItemRepository;
@@ -19,10 +20,12 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -154,7 +157,20 @@ public class ImportMappingService {
                 ImportTargetFields.PROPERTY_MEMO,
                 ImportTargetFields.PROPERTY_DESCRIPTION,
                 ImportTargetFields.CONTRACT_MEMO),
-            InputRules.BODY_MEMO_MAX));
+            InputRules.BODY_MEMO_MAX),
+        looksLike(principal, batch, sheet));
+  }
+
+  private String looksLike(StaffPrincipal principal, ImportBatch batch, ParsedSheet sheet) {
+    List<ImportTargetType> usable =
+        Arrays.stream(ImportTargetType.values())
+            .filter(newFields::allows)
+            .filter(
+                type -> type != ImportTargetType.CONTRACT || principal.role() != StaffRole.DEPUTY)
+            .toList();
+    ImportTargetType found =
+        ImportTypeHint.find(suggester, batch.getTargetType(), usable, sheet.headers());
+    return found == null ? null : found.name();
   }
 
   static String implicitTarget(ParsedSheet sheet, int index) {
