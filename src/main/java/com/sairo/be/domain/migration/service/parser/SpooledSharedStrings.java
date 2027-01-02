@@ -57,14 +57,9 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
   private long windowStart;
   private int windowLength;
 
-  private SpooledSharedStrings(Path path) throws IOException {
+  SpooledSharedStrings(Path path, FileChannel file) {
     this.path = path;
-    this.file =
-        FileChannel.open(
-            path,
-            StandardOpenOption.READ,
-            StandardOpenOption.WRITE,
-            StandardOpenOption.DELETE_ON_CLOSE);
+    this.file = file;
     Arrays.fill(cachedItems, -1);
   }
 
@@ -75,7 +70,14 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
       path = SpreadsheetTempFiles.create(".strings");
       try {
         SpreadsheetTempFiles.requireFree(path, 0);
-        strings = new SpooledSharedStrings(path);
+        strings =
+            new SpooledSharedStrings(
+                path,
+                FileChannel.open(
+                    path,
+                    StandardOpenOption.READ,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.DELETE_ON_CLOSE));
       } catch (IOException | RuntimeException failure) {
         Files.deleteIfExists(path);
         throw failure;

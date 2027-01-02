@@ -257,6 +257,50 @@ class SpooledSharedStringsTest {
     }
   }
 
+  private static byte[] withoutStrings(byte[] book) throws IOException {
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    try (var input = new ZipInputStream(new ByteArrayInputStream(book));
+        var zip = new ZipOutputStream(output)) {
+      for (ZipEntry entry = input.getNextEntry(); entry != null; entry = input.getNextEntry()) {
+        String name = entry.getName();
+        if (name.equals("xl/sharedStrings.xml")) {
+          continue;
+        }
+        String content = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        String kept =
+            content
+                .replaceAll("<Override[^>]*sharedStrings[^>]*/>", "")
+                .replaceAll("<Relationship [^>]*sharedStrings[^>]*/>", "")
+                .replaceAll(
+                    "<sheetData>.*</sheetData>",
+                    "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>고객번호</t></is></c>"
+                        + "<c r=\"B1\" t=\"str\"><v>성명</v></c></row><row r=\"2\"><c r=\"A2\">"
+                        + "<v>12.5</v></c><c r=\"B2\" t=\"inlineStr\"><is><t>가람</t></is></c></row>"
+                        + "</sheetData>");
+        assertThat(kept).doesNotContain("sharedStrings");
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(kept.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+      }
+    }
+    return output.toByteArray();
+  }
+
+  @Test
+  void 공유_문자열_파일이_아예_없는_엑셀도_두_방식이_같게_읽는다() throws Exception {
+    byte[] content = withoutStrings(book(List.of(List.of("0")), table(SHAPES.subList(0, 1))));
+    Path file = Files.write(directory.resolve("inline.xlsx"), content);
+    Rows streamed = new Rows();
+    Rows kept = new Rows();
+
+    SpreadsheetParser.stream(file, "inline.xlsx", streamed);
+    XlsxSheetReader.read(content, kept);
+
+    assertThat(streamed.rows)
+        .isEqualTo(kept.rows)
+        .containsExactly(List.of("고객번호", "성명"), List.of("12.5", "가람"));
+  }
+
   @Test
   void 글자_하나가_지나치게_길면_거절한다() throws Exception {
     String longest = "가".repeat(SpooledSharedStrings.MAX_ITEM_CHARACTERS + 1);
