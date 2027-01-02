@@ -47,6 +47,25 @@ AND (SELECT array_agg(attname::text || ':' || format_type(atttypid, atttypmod)
      FROM pg_attribute
      WHERE attrelid = to_regclass('public.bulk_job_item') AND attnum > 0 AND NOT attisdropped
        AND attname IN ('address', 'duplicate_override_reason', 'import_link_id', 'undo_result', 'undo_reason'))
+AND (SELECT array_agg(c.relname || '.' || a.attname || ' ' || pg_get_expr(d.adbin, d.adrelid)
+                      ORDER BY c.relname COLLATE "C", a.attnum)
+           = ARRAY['property_activation.after_import false',
+                   'property_activation.files_listed false',
+                   'property_activation.after_target_id 0',
+                   'property_activation.succeeded_count 0',
+                   'property_activation.unchanged_count 0',
+                   'property_activation.failed_count 0',
+                   'property_activation.reason_counts ''{}''::jsonb',
+                   'property_activation_file.total_count 0',
+                   'property_activation_file.after_target_id 0',
+                   'property_activation_file.succeeded_count 0',
+                   'property_activation_file.unchanged_count 0',
+                   'property_activation_file.failed_count 0',
+                   'property_activation_file.reason_counts ''{}''::jsonb']
+     FROM pg_attrdef d
+     JOIN pg_class c ON c.oid = d.adrelid
+     JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+     WHERE d.adrelid IN (to_regclass('public.property_activation'), to_regclass('public.property_activation_file')))
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('ix_property_activation_office', $d$CREATE INDEX ix_property_activation_office ON public.property_activation USING btree (office_id, id DESC)$d$),

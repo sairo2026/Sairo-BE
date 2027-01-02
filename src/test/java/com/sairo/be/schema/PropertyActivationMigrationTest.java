@@ -141,6 +141,7 @@ class PropertyActivationMigrationTest {
   @Test
   void 확인_SQL은_권한이나_구조가_조금이라도_다르면_거부한다() throws Exception {
     String run = "ALTER TABLE property_activation ";
+    String part = "ALTER TABLE property_activation_file ";
     String job = "ALTER TABLE bulk_job ";
     roles.assertVerifyRejects(
         version,
@@ -158,6 +159,18 @@ class PropertyActivationMigrationTest {
             "GRANT SELECT ON SEQUENCE property_activation_id_seq TO sairo_member_runtime",
             "REVOKE USAGE ON SEQUENCE property_activation_id_seq FROM sairo_member_runtime",
             run + "ALTER COLUMN files_listed SET DEFAULT true",
+            run + "ALTER COLUMN after_import SET DEFAULT true",
+            run + "ALTER COLUMN after_target_id SET DEFAULT 1",
+            run + "ALTER COLUMN succeeded_count SET DEFAULT 1",
+            run + "ALTER COLUMN unchanged_count SET DEFAULT 1",
+            run + "ALTER COLUMN failed_count SET DEFAULT 1",
+            run + "ALTER COLUMN reason_counts SET DEFAULT '[]'",
+            part + "ALTER COLUMN total_count SET DEFAULT 1",
+            part + "ALTER COLUMN after_target_id SET DEFAULT 1",
+            part + "ALTER COLUMN succeeded_count SET DEFAULT 1",
+            part + "ALTER COLUMN unchanged_count SET DEFAULT 1",
+            part + "ALTER COLUMN failed_count SET DEFAULT 1",
+            part + "ALTER COLUMN reason_counts SET DEFAULT '[]'",
             run + "ALTER COLUMN files_listed DROP DEFAULT",
             run + "ALTER COLUMN updated_at SET DEFAULT now()",
             run + "ALTER COLUMN stop_reason TYPE varchar(60)",
