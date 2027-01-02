@@ -17,9 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -293,69 +291,6 @@ public class TaskRepository {
     jdbcClient.sql("DELETE FROM task WHERE id = :id").param("id", taskId).update();
   }
 
-  /** 기존 업무의 보기 구분이 모두 채워진 사무소만 저장된 값으로 목록을 좁힌다. */
-  public boolean viewsReady(Long officeId) {
-    return jdbcClient
-        .sql("SELECT NOT EXISTS (SELECT FROM task WHERE office_id = :office AND view_kind IS NULL)")
-        .param("office", officeId)
-        .query(Boolean.class)
-        .single();
-  }
-
-  public long count(ListFilter filter, boolean ready) {
-    return ready && storedViews(filter) ? storedCount(filter) : count(filter);
-  }
-
-  private static boolean storedViews(ListFilter filter) {
-    return filter.relatedCustomerId() == null
-        && filter.relatedPropertyId() == null
-        && filter.keyword() == null
-        && !("SHARED".equals(filter.view()) && filter.participantMembershipId() != null);
-  }
-
-  private long storedCount(ListFilter filter) {
-    List<String> kinds = kinds(filter);
-    boolean limited = filter.sharedViewer() != null && kinds.contains(SHARED_KIND);
-    List<String> open =
-        limited ? kinds.stream().filter(k -> !SHARED_KIND.equals(k)).toList() : kinds;
-    List<String> parts = new ArrayList<>();
-    if (!open.isEmpty()) {
-      String where = base(filter, filter.statuses()) + " AND t.view_kind IN (" + quoted(open) + ")";
-      parts.add("SELECT t.task_count AS n FROM task_view_count t" + where);
-      parts.add("SELECT t.task_delta FROM task_view_delta t" + where);
-    }
-    if (limited) {
-      parts.add(
-          "SELECT count(*) AS n FROM task t"
-              + base(filter, filter.statuses())
-              + " AND t.view_kind = '"
-              + SHARED_KIND
-              + "'"
-              + SharedTaskScope.condition(filter.sharedViewer()));
-    }
-    return jdbcClient
-        .sql(
-            "SELECT coalesce(sum(n), 0)::bigint FROM ("
-                + String.join(" UNION ALL ", parts)
-                + ") counted")
-        .params(filterParams(filter))
-        .query(Long.class)
-        .single();
-  }
-
-  private static List<String> kinds(ListFilter filter) {
-    return switch (filter.view() == null ? "" : filter.view()) {
-      case "SHARED" -> List.of(SHARED_KIND, "SHARED_AUTO");
-      case "ASSIGNED" -> List.of("ASSIGNED");
-      case "PERSONAL" -> List.of("PERSONAL");
-      default -> List.of("PERSONAL", "ASSIGNED", SHARED_KIND, "SHARED_AUTO");
-    };
-  }
-
-  private static String quoted(Collection<String> values) {
-    return values.stream().map(value -> "'" + value + "'").collect(Collectors.joining(","));
-  }
-
   public long count(ListFilter filter) {
     return jdbcClient
         .sql("SELECT count(*) FROM task t" + where(filter))
@@ -388,34 +323,12 @@ public class TaskRepository {
     }
   }
 
-  private static final String SHARED_KIND = "SHARED";
-  private static final Set<String> ALL_STATUSES = Set.of("TODO", "DONE", "CANCELLED");
   public static final int NO_TIME = 86_400;
   private static final int MOST_IMPORTANT = TaskImportance.HIGH.level();
   private static final int LEAST_IMPORTANT = TaskImportance.LOW.level();
   private static final String DUE_ORDER = "t.due_date, t.due_time NULLS LAST, t.id";
   private static final String DUE_ORDER_DESC =
       "t.due_date DESC, t.due_time DESC NULLS FIRST, t.id DESC";
-
-  public List<TaskListRow> slice(
-      ListFilter filter,
-      DueRange due,
-      SliceOrder order,
-      DuePosition after,
-      int limit,
-      boolean ready) {
-    if (ready && order != SliceOrder.IMPORTANCE && storedViews(filter)) {
-      boolean descending = order == SliceOrder.DUE_DESC;
-      Map<String, Object> params = filterParams(filter);
-      Optional<List<TaskListRow>> found =
-          storedRows(
-              filter, params, position(due, descending, after, params), descending, limit, 0);
-      if (found.isPresent()) {
-        return found.get();
-      }
-    }
-    return slice(filter, due, order, after, limit);
-  }
 
   public List<TaskListRow> slice(
       ListFilter filter, DueRange due, SliceOrder order, DuePosition after, int limit) {
@@ -447,13 +360,7 @@ public class TaskRepository {
       String condition,
       int limit) {
     Map<String, Object> params = filterParams(filter);
-    String where = condition + position(due, descending, after, params);
-    return rows(filter, params, where, descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
-  }
-
-  private static String position(
-      DueRange due, boolean descending, DuePosition after, Map<String, Object> params) {
-    StringBuilder where = new StringBuilder();
+    StringBuilder where = new StringBuilder(condition);
     if (due.from() != null) {
       params.put("dueFrom", due.from());
       where.append(" AND t.due_date >= :dueFrom");
@@ -475,82 +382,8 @@ public class TaskRepository {
           .append(descending ? "<" : ">")
           .append(" (CAST(:afterDate AS date), :afterSecond, :afterId)");
     }
-    return where.toString();
-  }
-
-  public List<TaskListRow> list(ListFilter filter, int limit, long offset, boolean ready) {
-    if (ready && storedViews(filter)) {
-      Optional<List<TaskListRow>> found =
-          storedRows(filter, filterParams(filter), "", false, limit, offset);
-      if (found.isPresent()) {
-        return found.get();
-      }
-    }
-    return list(filter, limit, offset);
-  }
-
-  /** 저장된 구분으로 고른 행을 지금의 열람 조건으로 다시 확인한다. 하나라도 어긋나면 쓰지 않는다. */
-  private Optional<List<TaskListRow>> storedRows(
-      ListFilter filter,
-      Map<String, Object> params,
-      String position,
-      boolean descending,
-      int limit,
-      long offset) {
-    String order = descending ? DUE_ORDER_DESC : DUE_ORDER;
-    boolean everyKind = filter.view() == null && filter.sharedViewer() == null;
-    List<String> branches = new ArrayList<>();
-    Set<String> statuses = filter.statuses();
-    for (String status : statuses == null || statuses.isEmpty() ? ALL_STATUSES : statuses) {
-      if (everyKind && "TODO".equals(status)) {
-        branches.add(branch(filter, " AND t.status = 'TODO'" + position, order));
-        continue;
-      }
-      for (String kind : kinds(filter)) {
-        branches.add(
-            branch(
-                filter,
-                " AND t.view_kind = '"
-                    + kind
-                    + "' AND t.status = '"
-                    + status
-                    + "'"
-                    + (SHARED_KIND.equals(kind)
-                        ? SharedTaskScope.condition(filter.sharedViewer())
-                        : "")
-                    + position,
-                order));
-      }
-    }
-    params.put("reach", limit + offset);
-    String permitted =
-        filter.sharedViewer() == null
-            ? "true"
-            : "(true" + SharedTaskScope.condition(filter.sharedViewer()) + ")";
-    List<Checked> found =
-        page(
-            filter,
-            params,
-            ", " + permitted + " AS permitted",
-            "SELECT t.id FROM (" + String.join(" UNION ALL ", branches) + ") t",
-            order,
-            limit,
-            offset,
-            (rs, rowNum) -> new Checked(listRow(rs), rs.getBoolean("permitted")));
-    return found.stream().allMatch(Checked::permitted)
-        ? Optional.of(found.stream().map(Checked::row).toList())
-        : Optional.empty();
-  }
-
-  private record Checked(TaskListRow row, boolean permitted) {}
-
-  private static String branch(ListFilter filter, String condition, String order) {
-    return "(SELECT t.id, t.due_date, t.due_time FROM task t"
-        + base(filter, Set.of())
-        + condition
-        + " ORDER BY "
-        + order
-        + " LIMIT :reach)";
+    return rows(
+        filter, params, where.toString(), descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
@@ -571,26 +404,6 @@ public class TaskRepository {
       String order,
       int limit,
       long offset) {
-    return page(
-        filter,
-        params,
-        "",
-        "SELECT t.id FROM task t" + where,
-        order,
-        limit,
-        offset,
-        (rs, rowNum) -> listRow(rs));
-  }
-
-  private <T> List<T> page(
-      ListFilter filter,
-      Map<String, Object> params,
-      String extra,
-      String source,
-      String order,
-      int limit,
-      long offset,
-      RowMapper<T> mapper) {
     if (filter.assistantMembershipId() != null) {
       params.put("assistant", filter.assistantMembershipId());
     }
@@ -603,10 +416,9 @@ public class TaskRepository {
                 + customerName(filter)
                 + " AS customer_name, "
                 + propertyName(filter)
-                + " AS property_name"
-                + extra
-                + " FROM ("
-                + source
+                + " AS property_name FROM"
+                + " (SELECT t.id FROM task t"
+                + where
                 + " ORDER BY "
                 + order
                 + " LIMIT :limit OFFSET :offset)"
@@ -618,7 +430,13 @@ public class TaskRepository {
         .params(params)
         .param("limit", limit)
         .param("offset", offset)
-        .query(mapper)
+        .query(
+            (rs, rowNum) ->
+                new TaskListRow(
+                    row(rs),
+                    displayName(rs),
+                    rs.getString("customer_name"),
+                    rs.getString("property_name")))
         .list();
   }
 
@@ -727,17 +545,11 @@ public class TaskRepository {
   }
 
   private static String where(ListFilter filter, String view) {
-    return base(filter, filter.statuses())
-        + SharedTaskScope.condition(filter.sharedViewer())
-        + (view == null ? viewCondition(filter) : view);
-  }
-
-  private static String base(ListFilter filter, Set<String> statuses) {
     StringBuilder where = new StringBuilder(" WHERE t.office_id = :office");
     if (filter.assigneeMembershipId() != null) {
       where.append(" AND t.assignee_membership_id = :assignee");
     }
-    if (statuses != null && !statuses.isEmpty()) {
+    if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       where.append(" AND t.status IN (:statuses)");
     }
     if (filter.excludeContract()) {
@@ -759,6 +571,8 @@ public class TaskRepository {
           " AND (lower(t.title) LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
               + " :keyword ESCAPE '\\')");
     }
+    where.append(SharedTaskScope.condition(filter.sharedViewer()));
+    where.append(view == null ? viewCondition(filter) : view);
     return where.toString();
   }
 
@@ -839,11 +653,6 @@ public class TaskRepository {
     Integer alias = rs.getObject("withdrawn_alias_no", Integer.class);
     return WithdrawnMemberDisplay.name(
         rs.getBoolean("withdrawn"), rs.getString("assignee_name"), alias);
-  }
-
-  private static TaskListRow listRow(ResultSet rs) throws SQLException {
-    return new TaskListRow(
-        row(rs), displayName(rs), rs.getString("customer_name"), rs.getString("property_name"));
   }
 
   private static TaskRow row(ResultSet rs) throws SQLException {

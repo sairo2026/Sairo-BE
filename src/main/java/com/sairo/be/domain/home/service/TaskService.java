@@ -170,10 +170,8 @@ public class TaskService {
             keywordParam,
             view,
             participantMembershipId);
-    boolean ready = repository.viewsReady(principal.officeId());
-    long total = repository.count(filter, ready);
-    List<TaskListRow> rows =
-        repository.list(filter, page.size(), (long) page.page() * page.size(), ready);
+    long total = repository.count(filter);
+    List<TaskListRow> rows = repository.list(filter, page.size(), (long) page.page() * page.size());
     return PageResponse.of(items(principal, rows), page.page(), page.size(), total);
   }
 
@@ -246,8 +244,7 @@ public class TaskService {
             new DueRange(criteria.dueFrom(), criteria.dueTo()),
             order,
             decode(cursor, order),
-            size + 1,
-            repository.viewsReady(principal.officeId()));
+            size + 1);
     boolean hasNext = rows.size() > size;
     List<TaskListRow> shown = hasNext ? rows.subList(0, size) : rows;
     return new TaskSliceResponse(

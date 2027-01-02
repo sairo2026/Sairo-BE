@@ -3,7 +3,6 @@ package com.sairo.be.domain.home.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -216,14 +215,14 @@ class TaskServiceTest {
 
   @Test
   void 보조원의_목록은_담당_범위로_이름을_가리고_중개사의_목록은_가리지_않는다() {
-    when(repository.count(any(), anyBoolean())).thenReturn(0L);
-    when(repository.list(any(), anyInt(), anyLong(), anyBoolean())).thenReturn(List.of());
+    when(repository.count(any())).thenReturn(0L);
+    when(repository.list(any(), anyInt(), anyLong())).thenReturn(List.of());
     ArgumentCaptor<ListFilter> filters = ArgumentCaptor.forClass(ListFilter.class);
 
     service.list(deputy, null, null, PageQuery.of(0, 25));
     service.list(agent, null, null, PageQuery.of(0, 25));
 
-    verify(repository, times(2)).list(filters.capture(), anyInt(), anyLong(), anyBoolean());
+    verify(repository, times(2)).list(filters.capture(), anyInt(), anyLong());
     assertThat(filters.getAllValues().get(0).assistantMembershipId()).isEqualTo(DEPUTY_MEMBER);
     assertThat(filters.getAllValues().get(1).assistantMembershipId()).isNull();
     assertThat(filters.getAllValues().get(0).sharedViewer()).isNull();
