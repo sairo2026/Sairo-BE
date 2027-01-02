@@ -29,7 +29,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +47,7 @@ public class ImportLargeUploadService {
   static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
   private static final int SESSION_NAME_MAX = 100;
   private static final int SHEET_NAME_MAX = 255;
+  private static final int RETRY_SECONDS = 2;
   private static final RateLimitRule PARTS =
       RateLimitRule.of("import-upload-part", 240, Duration.ofMinutes(1));
 
@@ -61,6 +65,8 @@ public class ImportLargeUploadService {
   private final TransactionTemplate transaction;
   private final Clock clock;
   private final ImportNewFields newFields;
+  private final Semaphore receiving;
+  private final int waitSeconds;
 
   public ImportLargeUploadService(
       ImportLargeUploadPolicy policy,
@@ -77,7 +83,11 @@ public class ImportLargeUploadService {
       RequestRateLimiter limits,
       TransactionTemplate transaction,
       Clock clock,
-      ImportNewFields newFields) {
+      ImportNewFields newFields,
+      @Value("${sairo.part-upload-receive-slots:8}") int receiveSlots,
+      @Value("${sairo.import.part-upload-wait-seconds:20}") int waitSeconds) {
+    this.receiving = new Semaphore(receiveSlots, true);
+    this.waitSeconds = waitSeconds;
     this.newFields = newFields;
     this.policy = policy;
     this.guard = guard;
@@ -218,6 +228,30 @@ public class ImportLargeUploadService {
     if (index < 0 || index >= upload.partCount()) {
       throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
     }
+    waitForSlot();
+    try {
+      store(principal, upload, index, input, length);
+    } finally {
+      receiving.release();
+    }
+  }
+
+  private void waitForSlot() {
+    boolean acquired;
+    try {
+      acquired = receiving.tryAcquire(waitSeconds, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw BusinessException.rateLimited(RETRY_SECONDS);
+    }
+    if (!acquired) {
+      throw BusinessException.rateLimited(RETRY_SECONDS);
+    }
+  }
+
+  private void store(
+      StaffPrincipal principal, Upload upload, int index, InputStream input, long length) {
+    long uploadId = upload.id();
     byte[] content = read(input, length, upload.sizeOf(index));
     // 요청 본문을 받는 동안 소속·동의·구독이 바뀔 수 있다. 외부 저장 전과 최종 등록 시 모두 확인한다.
     gate.require(principal, null);
