@@ -1,0 +1,35 @@
+name: Conditions read before a release starts
+on:
+  push:
+    branches: ["check-0103/running-work"]
+permissions:
+  contents: read
+env:
+  IMAGES: "53212062046"
+jobs:
+  ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 874be453fed22beaffab32256d6230c9073591a6
+          path: candidate
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in prod first; do
+            gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+            rm -rf images
+          done
+          python3 -m pip install --quiet --break-system-packages "psycopg[binary]==3.2.13"
+      - run: bash .github/running-work/ready.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
