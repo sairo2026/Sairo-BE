@@ -20,6 +20,7 @@ import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.AccessJudgement;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
+import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
@@ -281,6 +282,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @AfterEach
   void restore() {
     ReflectionTestUtils.setField(subscriptionEnds, "enabled", true);
+    ReflectionTestUtils.setField(billingContext, "overdueReissueEnabled", false);
     offsetClock.reset();
     paymentGateway.reset();
   }
@@ -2232,6 +2234,28 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     restoreCard(office, card, offsetClock.instant());
 
     assertRefusedWithoutAnInvoice(office);
+
+    ReflectionTestUtils.setField(billingContext, "overdueReissueEnabled", true);
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.retryPeriod().invoiceId()).isNull();
+    assertThat(shown.retryPeriod().amount()).isEqualTo(59_000);
+    assertThat(shown.retryPeriod().startsAt().toInstant()).isEqualTo(unpaidFrom);
+    directPayment.confirmedRetry(
+        principal,
+        new ConfirmedRetryRequest(null, 59_000, shown.retryPeriod().startsAt().toLocalDate()));
+    assertThat(paymentGateway.charges()).hasSize(3).last().returns(59_000L, c -> c.amount());
+    Instant paidTo = currentPeriodEnd(office.subscriptionId());
+    assertThat(paidTo).isEqualTo(shown.retryPeriod().endsAt().toInstant());
+    ZoneId seoul = ZoneId.of("Asia/Seoul");
+    assertThat(paidTo.atZone(seoul).toLocalDate())
+        .isEqualTo(unpaidFrom.atZone(seoul).toLocalDate().plusMonths(1));
+
+    offsetClock.advanceTo(paidTo.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(4);
+    assertThat(currentPeriodEnd(office.subscriptionId()).atZone(seoul).getDayOfMonth())
+        .isEqualTo(31);
   }
 
   @Test
@@ -2273,9 +2297,23 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(paymentGateway.charges()).hasSize(1);
 
+    ReflectionTestUtils.setField(billingContext, "overdueReissueEnabled", true);
+    var reissued = subscriptionCurrent.current(principal);
+    assertThat(reissued.canRetryPayment()).isTrue();
+    assertThat(reissued.retryPeriod().startsAt().toInstant()).isEqualTo(freeEnd);
+    assertThat(reissued.retryPeriod().amount()).isEqualTo(59_000);
+
     withdrawPurchaseConsent(office);
-    assertThat(subscriptionCurrent.current(principal).readiness().retryBlockedReason())
-        .isEqualTo(InvoiceIssuer.RetryBlockedReason.CONSENT_NOT_RENEWABLE);
+    for (boolean enabled : List.of(true, false)) {
+      ReflectionTestUtils.setField(billingContext, "overdueReissueEnabled", enabled);
+      assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+      assertThat(subscriptionCurrent.current(principal).readiness().retryBlockedReason())
+          .isEqualTo(InvoiceIssuer.RetryBlockedReason.CONSENT_NOT_RENEWABLE);
+      assertThatThrownBy(() -> directPayment.retryPayment(principal))
+          .isInstanceOf(BusinessException.class);
+    }
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(1);
   }
 
   private Map<String, Object> removeCard(Owner office) {

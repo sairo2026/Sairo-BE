@@ -158,6 +158,38 @@ class OverdueReissueIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 결과를_모르는_예전_주문이_있으면_청구서를_만들지_않는다() throws Exception {
+    Instant end = daysFromNow(-2);
+    Ready ready = overdueWithoutInvoice(end);
+    consent(ready);
+    long consentId =
+        jdbcTemplate.queryForObject(
+            "SELECT max(id) FROM subscription_purchase_consent WHERE subscription_id = ?",
+            Long.class,
+            ready.subscriptionId());
+    long earlier =
+        fixtures
+            .invoice(officeId(ready), ready.subscriptionId(), consentId)
+            .status("CANCELLED")
+            .period(BillingPeriods.boundary(end, -1), end)
+            .insert();
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, failure_category, failure_reason, pg_order_id,"
+            + " idempotency_key) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, 1,"
+            + " 'FAILED', 'OTHER', 'PROVIDER_ERROR', ?, ?)",
+        earlier,
+        "ORD-" + earlier + "-001",
+        java.util.UUID.randomUUID().toString());
+
+    assertThat(subscriptions.current(ready.owner().principal()).canRetryPayment()).isFalse();
+    assertError(confirm(ready, 39_900, TimeRules.displayDate(end)), ErrorCode.PAYMENT_VERIFYING);
+
+    assertThat(invoices(ready)).hasSize(1);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
   void 동의하지_않으면_원래_기간의_청구서도_만들지_않는다() throws Exception {
     Instant end = daysFromNow(-2);
     Ready ready = overdueWithoutInvoice(end);

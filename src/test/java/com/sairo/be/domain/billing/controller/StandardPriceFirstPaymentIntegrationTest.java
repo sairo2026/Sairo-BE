@@ -18,6 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.OfficeWriteRestrictionJudge;
+import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.response.SubscriptionCurrentResponse.ReapprovalRestart;
@@ -104,6 +105,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -300,6 +302,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @AfterEach
   void restore() {
     settlement(false);
+    reissue(false);
     ReflectionTestUtils.setField(opsBilling, "heldOrderReleaseEnabled", true);
     ReflectionTestUtils.setField(guard, "liveKey", originalGuard[0]);
     ReflectionTestUtils.setField(guard, "billingProperties", originalGuard[1]);
@@ -3513,6 +3516,116 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   private ReapprovalRestart reapprovalRestart(StaffPrincipal principal) {
     return subscriptionCurrent.current(principal).readiness().reapprovalRestart();
+  }
+
+  private void reissue(boolean enabled) {
+    ReflectionTestUtils.setField(billingContext, "overdueReissueEnabled", enabled);
+  }
+
+  private enum NoInvoice {
+    TERMS_CHANGED,
+    CARD_REMOVED
+  }
+
+  @ParameterizedTest
+  @EnumSource(NoInvoice.class)
+  void aRegularPriceOverdueWithoutAnInvoiceIsPaidOnceForItsOwnPeriodAfterANewConsent(
+      NoInvoice cause) throws Exception {
+    Office office = overdueWithoutAnInvoice(cause);
+    StaffPrincipal principal = office.principal();
+    Instant unpaidFrom = currentPeriodEnd(office);
+    Instant unpaidTo = unpaidFrom.atZone(ZoneId.of("Asia/Seoul")).plusMonths(1).toInstant();
+    clock.runFrom(unpaidFrom.plus(Duration.ofDays(3)));
+    LocalDate startsOn = TimeRules.displayDate(unpaidFrom);
+    ConfirmedRetryRequest confirmed = new ConfirmedRetryRequest(null, 39_000, startsOn);
+    if (cause == NoInvoice.CARD_REMOVED) {
+      registerCard(office);
+    }
+
+    assertBusiness(
+        () -> directPayment.confirmedRetry(principal, confirmed), ErrorCode.FEATURE_NOT_OPEN);
+    reissue(true);
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertThatThrownBy(() -> directPayment.confirmedRetry(principal, confirmed))
+        .isInstanceOf(BusinessException.class);
+    assertThatThrownBy(() -> directPayment.retryPayment(principal))
+        .isInstanceOf(BusinessException.class);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isOne();
+
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    reissue(false);
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    reissue(true);
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.retryPeriod().invoiceId()).isNull();
+    assertThat(shown.retryPeriod().amount()).isEqualTo(39_000);
+    assertThat(shown.retryPeriod().startsAt().toInstant()).isEqualTo(unpaidFrom);
+    assertThat(shown.retryPeriod().endsAt().toInstant()).isEqualTo(unpaidTo);
+    for (ConfirmedRetryRequest other :
+        List.of(
+            new ConfirmedRetryRequest(null, 39_001, startsOn),
+            new ConfirmedRetryRequest(null, 39_000, startsOn.plusDays(1)))) {
+      assertBusiness(
+          () -> directPayment.confirmedRetry(principal, other), ErrorCode.QUOTE_SUPERSEDED);
+    }
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isOne();
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    Callable<?> press = () -> directPayment.confirmedRetry(principal, confirmed);
+    assertThat(race(press, press)).isEqualTo(1);
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(currentPeriodEnd(office)).isEqualTo(unpaidTo);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(2);
+    assertThat(paymentGateway.charges())
+        .extracting(charge -> charge.amount())
+        .containsExactly(39_000L, 39_000L);
+
+    clock.runFrom(unpaidTo.plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aRegularPriceOverdueWhosePeriodAlreadyEndedIsNeverInvoicedAgain() {
+    Office office = overdueWithoutAnInvoice(NoInvoice.TERMS_CHANGED);
+    StaffPrincipal principal = office.principal();
+    Instant unpaidFrom = currentPeriodEnd(office);
+    Instant unpaidTo = unpaidFrom.atZone(ZoneId.of("Asia/Seoul")).plusMonths(1).toInstant();
+    reissue(true);
+    clock.runFrom(unpaidTo.plusSeconds(60));
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(
+        () ->
+            directPayment.confirmedRetry(
+                principal,
+                new ConfirmedRetryRequest(null, 39_000, TimeRules.displayDate(unpaidFrom))),
+        ErrorCode.PAYMENT_METHOD_REQUIRED);
+
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isOne();
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  private Office overdueWithoutAnInvoice(NoInvoice cause) {
+    Office office = readyToPay();
+    pay(office.principal());
+    if (cause == NoInvoice.TERMS_CHANGED) {
+      new BillingFixtures(jdbcTemplate)
+          .purchaseTermsRevision("v-reconsent", CUTOFF.plus(Duration.ofHours(1)), true);
+    } else {
+      jdbcTemplate.update("DELETE FROM billing_customer WHERE office_id = ?", office.id());
+    }
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isOne();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    return office;
   }
 
   private void settlement(boolean enabled) {

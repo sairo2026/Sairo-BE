@@ -56,6 +56,7 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.domain.billing.controller.OverdueReissue*
+            com.sairo.be.domain.billing.controller.PaidOfficesUntouched*
             com.sairo.be.domain.billing.controller.ResubscribedAfterCancellation*
             com.sairo.be.domain.billing.controller.DirectPayment*
             com.sairo.be.domain.billing.controller.StandardPriceFirstPayment*
