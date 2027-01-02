@@ -85,8 +85,6 @@ public class CustomerMergeService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     sendLock.holdToChangeRefusal(principal.officeId());
-    guard.find(principal.officeId(), primaryId);
-    guard.find(principal.officeId(), mergedId);
     Customer primary;
     Customer merged;
     if (primaryId < mergedId) {

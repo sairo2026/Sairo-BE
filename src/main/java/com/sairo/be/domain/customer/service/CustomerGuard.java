@@ -40,8 +40,11 @@ public class CustomerGuard {
   }
 
   public Customer lockFinal(Long officeId, Long customerId) {
-    find(officeId, customerId);
-    return lock(officeId, finalId(officeId, customerId));
+    Customer customer = lock(officeId, finalId(officeId, customerId));
+    if (finalId(officeId, customerId) != customer.getId()) {
+      throw BusinessException.versionConflict(customer.getVersion());
+    }
+    return customer;
   }
 
   public long finalId(Long officeId, Long customerId) {
