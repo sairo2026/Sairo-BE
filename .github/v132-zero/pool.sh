@@ -2,6 +2,7 @@
 set -euo pipefail
 folder=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mode=$3
+case "$mode" in *-during) imports=8 ;; *) imports=12 ;; esac
 case "$mode" in zero*) unnamed=yes ;; *) unnamed=no ;; esac
 provider_secret="test_sk_"synthetic
 source "$folder/common.sh" "$1" "$2"
@@ -130,7 +131,7 @@ start_app old-operator prod OPERATOR operator pay true 5 1
 healthy old-member old-operator || { fail "the earlier pair did not start"; exit 1; }
 cycle
 expect "renewals before the upgrade" "$(paid 201 212)" 12
-python3 "$here/saves.py" "$(address old-member)" "$out/calls.jsonl" warm 24 1 12 0 4 "$out/kept.json"
+python3 "$here/saves.py" "$(address old-member)" "$out/calls.jsonl" warm 24 1 "$imports" 0 4 "$out/kept.json"
 before=$(marks)
 echo "failed rows, batches, exports before the upgrade: $before"
 warm=$(pids); echo "connections before the upgrade"; echo "$warm"
