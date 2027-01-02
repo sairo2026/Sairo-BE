@@ -80,8 +80,7 @@ class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
     assertExampleProperties(cookie);
   }
 
-  private JsonNode sentLarge(Cookie cookie, String type, String sheet) throws Exception {
-    byte[] book = typedWorkbook();
+  private JsonNode sent(Cookie cookie, String type, byte[] book) throws Exception {
     JsonNode started =
         answer(
             jsonPostAs(
@@ -106,6 +105,27 @@ class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
                 .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
         .andExpect(status().isNoContent());
     mockMvc.perform(jsonPostAs(upload + "/complete", "", cookie)).andExpect(status().isOk());
+    return started;
+  }
+
+  @ParameterizedTest
+  @CsvSource({"고객6,false", "고객6,true", "고객7,false", "고객7,true", "매물16,false", "매물16,true"})
+  void 나눈_양식은_큰_파일로_올려도_시트를_묻지_않고_그대로_들어간다(String form, boolean inline) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    JsonNode started = sent(cookie, type(form), oneSheetForm(form, inline));
+    JsonNode done =
+        answer(authedGet(UPLOADS + "/" + started.get("uploadId").longValue(), cookie), 200);
+    assertThat(done.get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(done.get("failureCode").isNull()).isTrue();
+    long batch = onlyBatch();
+    mapByHeaders(cookie, batch, columns(form));
+    execute(cookie, started.get("sessionId").longValue(), batch);
+    assertFormSaved(cookie, batch, form);
+  }
+
+  private JsonNode sentLarge(Cookie cookie, String type, String sheet) throws Exception {
+    JsonNode started = sent(cookie, type, typedWorkbook());
+    String upload = UPLOADS + "/" + started.get("uploadId").longValue();
     JsonNode waiting = answer(authedGet(upload, cookie), 200);
     assertThat(waiting.get("failureCode").asString()).isEqualTo("SHEET_REQUIRED");
     assertThat(waiting.get("sheetNames").toString()).isEqualTo("[\"고객\",\"매물\"]");
