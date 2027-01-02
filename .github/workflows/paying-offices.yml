@@ -1,0 +1,41 @@
+name: Promotion payers across the upgrade
+on:
+  push:
+    branches: ["check-0103/paying-offices"]
+permissions:
+  contents: read
+env:
+  IMAGES: "53212062046"
+jobs:
+  stopped:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 874be453fed22beaffab32256d6230c9073591a6
+          path: candidate
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in prod first next; do
+            gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+          done
+          rm -rf images
+          python3 -m pip install --quiet --break-system-packages "psycopg[binary]==3.2.13"
+      - run: bash .github/paying-offices/stopped.sh "$PWD/candidate" "$RUNNER_TEMP/rehearsal"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stopped
+          path: ${{ runner.temp }}/rehearsal/out
+          retention-days: 14
