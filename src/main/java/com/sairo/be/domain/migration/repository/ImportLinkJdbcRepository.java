@@ -295,6 +295,48 @@ public class ImportLinkJdbcRepository {
         .single();
   }
 
+  public record FileMarks(
+      long batchId,
+      long managerUnresolved,
+      long dealNotSaved,
+      long customerLinkRequired,
+      long customerNameOnly) {
+
+    public boolean any() {
+      return managerUnresolved + dealNotSaved + customerLinkRequired + customerNameOnly > 0;
+    }
+  }
+
+  public List<FileMarks> countMarkedFiles(long sessionId, long after, int limit) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT b.id, m.manager, m.deal, m.link_required, m.name_only
+              FROM (SELECT id, status FROM import_batch
+                     WHERE session_id = :session AND id > :after ORDER BY id LIMIT :limit) b
+             CROSS JOIN LATERAL (
+               SELECT count(*) FILTER (WHERE saved_values->>'managerIssue' IN (
+                        'MANAGER_NOT_FOUND', 'MANAGER_AMBIGUOUS', 'MANAGER_UNAVAILABLE')) AS manager,
+                      count(*) FILTER (WHERE saved_values->>'dealIssue' IS NOT NULL) AS deal,
+                      count(*) FILTER (WHERE saved_values->>'customerIssue'
+                        = 'CUSTOMER_LINK_REQUIRED') AS link_required,
+                      count(*) FILTER (WHERE saved_values->>'customerIssue'
+                        = 'CUSTOMER_NOT_LINKED') AS name_only
+                 FROM import_record_link l
+                WHERE l.batch_id = b.id AND l.saved_values IS NOT NULL
+                  AND b.status NOT IN ('EXECUTING', 'CANCELLED')) m
+             ORDER BY b.id
+            """)
+        .param("session", sessionId)
+        .param("after", after)
+        .param("limit", limit)
+        .query(
+            (rs, rowNum) ->
+                new FileMarks(
+                    rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)))
+        .list();
+  }
+
   public long countNamedManagers(long batchId) {
     return jdbcClient
         .sql(

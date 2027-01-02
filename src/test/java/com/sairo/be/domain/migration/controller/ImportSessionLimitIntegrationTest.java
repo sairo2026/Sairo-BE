@@ -29,6 +29,63 @@ class ImportSessionLimitIntegrationTest extends ImportIntegrationTestBase {
   private static final String SESSIONS = "/api/import-sessions";
 
   @Test
+  void 확인이_필요한_줄은_처리_중이거나_되돌린_파일을_빼고_50개씩_나눠_센다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long id = session(cookie);
+    fill(owner, id, 52);
+    List<Long> files =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM import_batch WHERE session_id = ? ORDER BY id", Long.class, id);
+    mark(owner, files.get(0), "{\"managerIssue\":\"MANAGER_NOT_FOUND\"}", 2);
+    mark(owner, files.get(0), "{\"managerIssue\":\"MANAGER_AMBIGUOUS\",\"dealIssue\":\"X\"}", 1);
+    mark(owner, files.get(0), "{\"dealType\":\"SALE\"}", 1);
+    mark(owner, files.get(1), "{\"dealIssue\":\"X\"}", 1);
+    forceStatus(files.get(1), "EXECUTING");
+    mark(owner, files.get(2), "{\"dealIssue\":\"X\"}", 1);
+    forceStatus(files.get(2), "CANCELLED");
+    mark(owner, files.get(51), "{\"customerIssue\":\"CUSTOMER_LINK_REQUIRED\"}", 3);
+    mark(owner, files.get(51), "{\"customerIssue\":\"CUSTOMER_NOT_LINKED\"}", 1);
+
+    String url = SESSIONS + "/" + id + "/needs-check";
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.files.length()").value(1))
+        .andExpect(jsonPath("$.files[0].batchId").value(files.get(0)))
+        .andExpect(jsonPath("$.files[0].managerUnresolved").value(3))
+        .andExpect(jsonPath("$.files[0].dealNotSaved").value(1))
+        .andExpect(jsonPath("$.files[0].customerLinkRequired").value(0))
+        .andExpect(jsonPath("$.nextFileAfter").value(files.get(49)));
+    mockMvc
+        .perform(authedGet(url + "?fileAfter=" + files.get(49), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.files.length()").value(1))
+        .andExpect(jsonPath("$.files[0].batchId").value(files.get(51)))
+        .andExpect(jsonPath("$.files[0].customerLinkRequired").value(3))
+        .andExpect(jsonPath("$.files[0].customerNameOnly").value(1))
+        .andExpect(jsonPath("$.nextFileAfter").doesNotExist());
+    assertError(
+        mockMvc.perform(authedGet(url + "?fileAfter=-1", cookie)), ErrorCode.INVALID_REQUEST);
+    assertError(
+        mockMvc.perform(authedGet(url, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  private void mark(TestData.Staff owner, long batchId, String saved, int count) {
+    jdbcTemplate.update(
+        "INSERT INTO import_record_link (batch_id, office_id, source_system, source_type,"
+            + " source_id, target_entity_type, target_entity_id, created_at, saved_values)"
+            + " SELECT ?, ?, '합성', 'CUSTOMER', gen_random_uuid()::text, 'CUSTOMER',"
+            + " nextval('import_record_link_id_seq'), now(), CAST(? AS jsonb)"
+            + " FROM generate_series(1, ?)",
+        batchId,
+        owner.office().getId(),
+        saved,
+        count);
+  }
+
+  @Test
   void 묶음의_파일은_200개씩_나눠_읽고_합계는_전체를_보여_준다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

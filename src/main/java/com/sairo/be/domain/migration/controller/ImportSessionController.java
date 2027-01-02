@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.controller;
 import com.sairo.be.domain.migration.dto.request.ImportSessionRequests;
 import com.sairo.be.domain.migration.dto.response.ImportSessionListResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse;
+import com.sairo.be.domain.migration.dto.response.ImportSessionNeedsCheckResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionResponse;
 import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.migration.service.ImportSessionService;
@@ -76,6 +77,20 @@ public class ImportSessionController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
     return service.get(principal, sessionId, fileAfter);
+  }
+
+  @Operation(
+      summary = "가져오기 묶음에서 확인이 필요한 줄 수",
+      description =
+          "한 번에 파일 50개까지 세고 확인할 줄이 있는 파일만 준다. nextFileAfter가 없을 때까지 읽어 더하면 묶음 전체의 합계다."
+              + " 진행 상태를 되풀이해 묻는 데 쓰지 말고 실행이 끝난 뒤 부른다.")
+  @GetMapping("/{sessionId}/needs-check")
+  public ImportSessionNeedsCheckResponse needsCheck(
+      @PathVariable Long sessionId,
+      @RequestParam(required = false) Long fileAfter,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, null);
+    return service.needsCheck(principal, sessionId, fileAfter);
   }
 
   @Operation(summary = "실행 전 파일을 묶음에서 빼기", description = "올린 이전 건은 이전 목록에 남는다.")

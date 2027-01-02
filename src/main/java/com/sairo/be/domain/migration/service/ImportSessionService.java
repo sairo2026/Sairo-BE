@@ -4,6 +4,7 @@ import com.sairo.be.domain.migration.dto.request.ImportSessionRequests;
 import com.sairo.be.domain.migration.dto.response.ImportSessionListResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse.Skipped;
+import com.sairo.be.domain.migration.dto.response.ImportSessionNeedsCheckResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionResponse;
 import com.sairo.be.domain.migration.dto.response.ImportUploadResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
@@ -14,6 +15,8 @@ import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportUploadMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.FileMarks;
 import com.sairo.be.domain.migration.repository.ImportMappingVersionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
@@ -56,6 +59,7 @@ import tools.jackson.databind.node.ObjectNode;
 public class ImportSessionService {
 
   private static final int FILE_PAGE = 200;
+  private static final int NEEDS_CHECK_FILES = 50;
   private static final int NAME_MAX = 100;
   private static final int UPLOAD_LIMIT = 20;
   private static final int WAITING_LIMIT = 20;
@@ -69,6 +73,7 @@ public class ImportSessionService {
   private final ImportQueryService queries;
   private final ImportSessionRunner runner;
   private final ImportUploadRepository uploads;
+  private final ImportLinkJdbcRepository links;
   private final IdempotentRequests idempotentRequests;
   private final TransactionTemplate transaction;
   private final TransactionTemplate snapshot;
@@ -84,6 +89,7 @@ public class ImportSessionService {
       ImportQueryService queries,
       ImportSessionRunner runner,
       ImportUploadRepository uploads,
+      ImportLinkJdbcRepository links,
       IdempotentRequests idempotentRequests,
       PlatformTransactionManager transactionManager,
       ImportSessionPolicy policy,
@@ -96,6 +102,7 @@ public class ImportSessionService {
     this.queries = queries;
     this.runner = runner;
     this.uploads = uploads;
+    this.links = links;
     this.idempotentRequests = idempotentRequests;
     this.transaction = new TransactionTemplate(transactionManager);
     this.snapshot = new TransactionTemplate(transactionManager);
@@ -175,19 +182,45 @@ public class ImportSessionService {
   }
 
   public ImportSessionResponse get(StaffPrincipal principal, long sessionId, Long fileAfter) {
-    if (fileAfter != null && fileAfter < 0) {
-      throw ImportRequestParser.invalid("fileAfter", FieldErrorCode.OUT_OF_RANGE, "0 이상이어야 합니다.");
-    }
+    long after = fileAfter(fileAfter);
     var result =
-        snapshot.execute(
-            status ->
-                detail(
-                    principal,
-                    own(principal, sessionId, false),
-                    fileAfter == null ? 0 : fileAfter));
+        snapshot.execute(status -> detail(principal, own(principal, sessionId, false), after));
     // 읽기 전용 스냅샷 이후에 회수된 권한도 실행·재시도·중단 응답에 반영한다.
     guard.requirePermission(principal, null);
     return result;
+  }
+
+  public ImportSessionNeedsCheckResponse needsCheck(
+      StaffPrincipal principal, long sessionId, Long fileAfter) {
+    long after = fileAfter(fileAfter);
+    List<FileMarks> counted =
+        snapshot.execute(
+            status -> {
+              own(principal, sessionId, false);
+              return links.countMarkedFiles(sessionId, after, NEEDS_CHECK_FILES + 1);
+            });
+    guard.requirePermission(principal, null);
+    List<FileMarks> page = counted.stream().limit(NEEDS_CHECK_FILES).toList();
+    return new ImportSessionNeedsCheckResponse(
+        page.stream()
+            .filter(FileMarks::any)
+            .map(
+                file ->
+                    new ImportSessionNeedsCheckResponse.File(
+                        file.batchId(),
+                        file.managerUnresolved(),
+                        file.dealNotSaved(),
+                        file.customerLinkRequired(),
+                        file.customerNameOnly()))
+            .toList(),
+        counted.size() > page.size() ? page.getLast().batchId() : null);
+  }
+
+  private static long fileAfter(Long value) {
+    if (value != null && value < 0) {
+      throw ImportRequestParser.invalid("fileAfter", FieldErrorCode.OUT_OF_RANGE, "0 이상이어야 합니다.");
+    }
+    return value == null ? 0 : value;
   }
 
   @Transactional
