@@ -1,6 +1,7 @@
 -- 읽기 전용. 적용을 보내기 직전에 돌린다. 이전 계정으로 돌린다. V132와 V169에서 모두 돈다.
 -- 건수와 배치 이름만 나온다. 줄마다 값, 그리고 설정 적용 / M / N의 판정이 나온다.
 -- 보낼 단계의 칸이 모두 '통과'나 '-'여야 한다. '멈춤'이면 보내지 않는다.
+-- W2는 짧은 예약 작업의 잠금을 이름만 보이고 막지 않는다. 배포 스크립트가 기다리기 때문이다. 6분 넘게 잡힌 잠금만 막는다.
 -- 마지막 줄에 end reached가 없으면 결과를 쓰지 않는다.
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '20s';
@@ -19,7 +20,7 @@ WITH batch AS (
     SELECT count(*) AS n, ceil(extract(epoch FROM max(last_change) + interval '60 minutes' - now()) / 60)::int AS wait
       FROM batch WHERE last_change >= now() - interval '60 minutes'
 ), held AS (
-    SELECT name, ceil(extract(epoch FROM lock_until - timezone('utc', now())) / 60)::int AS wait
+    SELECT name, floor(extract(epoch FROM timezone('utc', now()) - locked_at) / 60)::int AS age, locked_at < timezone('utc', now()) - interval '6 minutes' AS slow
       FROM public.shedlock WHERE name <> 'billing-cycle' AND lock_until > timezone('utc', now())
 ), cycle AS (
     SELECT count(*) AS n, max(ceil(extract(epoch FROM lock_until - timezone('utc', now())) / 60)::int) AS wait
@@ -56,7 +57,8 @@ WITH batch AS (
 ), line (item, value, setting, m, n) AS (
     SELECT 'W1 진행 중인 가져오기', n || CASE WHEN n > 0 THEN ' (멈춘 것이면 ' || wait || '분 뒤부터 세지 않음)' ELSE '' END, n = 0, n = 0, n = 0 FROM recent
     UNION ALL
-    SELECT 'W2 배치 잠금', count(*) || coalesce(' (' || string_agg(name || ' ' || wait || '분', ', ' ORDER BY name) || ')', ''), count(*) = 0, count(*) = 0, count(*) = 0 FROM held
+    SELECT 'W2 배치 잠금(6분 넘은 것만 막음)', count(*) || ', 6분 넘은 것 ' || count(*) FILTER (WHERE slow) || coalesce(' (' || string_agg(name || ' ' || age || '분째', ', ' ORDER BY name) || ')', ''),
+           count(*) FILTER (WHERE slow) = 0, count(*) FILTER (WHERE slow) = 0, count(*) FILTER (WHERE slow) = 0 FROM held
     UNION ALL
     SELECT 'W3 청구 주기 배치', n || CASE WHEN n > 0 THEN ' (남은 분 ' || wait || ')' ELSE '' END, n = 0, n = 0, n = 0 FROM cycle
     UNION ALL
