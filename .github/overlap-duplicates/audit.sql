@@ -7,7 +7,7 @@ CREATE FUNCTION audit.note_lock() RETURNS trigger LANGUAGE plpgsql SECURITY DEFI
 BEGIN
     INSERT INTO audit.lock_event (name, owner, kind)
     VALUES (NEW.name, NEW.locked_by,
-            CASE WHEN TG_OP = 'INSERT' THEN 'start' WHEN NEW.locked_at IS DISTINCT FROM OLD.locked_at THEN 'start' ELSE 'end' END);
+            CASE WHEN TG_OP = 'INSERT' THEN 'start' WHEN (NEW.locked_at, NEW.locked_by) IS DISTINCT FROM (OLD.locked_at, OLD.locked_by) THEN 'start' ELSE 'end' END);
     RETURN NULL;
 END;
 $$;
