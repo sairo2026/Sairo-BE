@@ -5,6 +5,7 @@ on:
     branches:
       - "work-1229/**"
       - "work-0101/**"
+      - "work-0105/**"
 
 permissions:
   contents: read
@@ -25,6 +26,7 @@ jobs:
         run: |
           shellcheck deploy/deploy.sh
           python3 deploy/scripts/tests/test_deploy_script.py
+          python3 deploy/scripts/tests/test_grant_bundle.py
 
       - name: Set up JDK 21
         id: java
@@ -62,10 +64,12 @@ jobs:
             com.sairo.be.domain.legal.seed.TermsNoticeGuard*
             com.sairo.be.domain.contract.repository.*
             com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
+            com.sairo.be.domain.property.*
             com.sairo.be.domain.migration.*Export*
             com.sairo.be.domain.migration.service.ImportRuntimeRole*
+            com.sairo.be.domain.migration.*ImportCancel*
+            com.sairo.be.domain.migration.*BulkJob*
+            com.sairo.be.domain.migration.*Activation*
             com.sairo.be.domain.migration.*Revert*
             com.sairo.be.domain.migration.*Rollback*
             com.sairo.be.global.config.OpenApi*
