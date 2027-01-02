@@ -10,6 +10,7 @@ import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -45,7 +46,7 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
   private Cookie other;
   private long otherManager;
 
-  private record Probe(String name, long millis, int status) {}
+  private record Probe(String name, long millis, boolean failed) {}
 
   @Test
   void 매물을_가져오는_동안_다른_사무소의_조회와_저장이_얼마나_느려지는지_잰다() throws Exception {
@@ -68,8 +69,8 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     if (PRESEED > 0) {
       preseed();
     }
-    probe("예열", () -> Thread.sleep(10_000));
-    probe("쉬는 동안", () -> Thread.sleep(60_000));
+    assertThat(probe("예열", () -> Thread.sleep(10_000))).isZero();
+    assertThat(probe("쉬는 동안", () -> Thread.sleep(60_000))).isZero();
     for (int importers : new int[] {1, 2, 4}) {
       probe("매물 가져오기 " + importers + "개", () -> importTogether(importers));
     }
@@ -93,17 +94,38 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
                         : "p." + name)
             .collect(Collectors.joining(", "));
     long started = System.nanoTime();
-    int copied =
-        jdbcTemplate.update(
-            "INSERT INTO property ("
-                + names
-                + ") SELECT "
-                + values
-                + " FROM property p CROSS JOIN generate_series(1, ?) g"
-                + " WHERE p.name LIKE '합성매물%' AND p.office_id ="
-                + " (SELECT office_id FROM property GROUP BY office_id"
-                + " ORDER BY count(*) DESC LIMIT 1)",
-            PRESEED / ROWS);
+    List<Map<String, Object>> indexes =
+        jdbcTemplate.queryForList(
+            "SELECT i.indexrelid::regclass::text AS name, pg_get_indexdef(i.indexrelid) AS body"
+                + " FROM pg_index i WHERE i.indrelid IN ('property'::regclass,"
+                + " 'property_exact_search_row'::regclass) AND NOT i.indisunique"
+                + " AND NOT EXISTS (SELECT FROM pg_constraint c WHERE c.conindid = i.indexrelid)");
+    Long office =
+        jdbcTemplate.queryForObject(
+            "SELECT office_id FROM property GROUP BY office_id ORDER BY count(*) DESC LIMIT 1",
+            Long.class);
+    Long last = jdbcTemplate.queryForObject("SELECT max(id) FROM property", Long.class);
+    indexes.forEach(index -> jdbcTemplate.execute("DROP INDEX " + index.get("name")));
+    int copied = 0;
+    for (int g = 1; g <= PRESEED / ROWS; g++) {
+      copied +=
+          jdbcTemplate.update(
+              "INSERT INTO property ("
+                  + names
+                  + ") SELECT "
+                  + values
+                  + " FROM property p CROSS JOIN (SELECT CAST(? AS integer) AS g) n"
+                  + " WHERE p.name LIKE '합성매물%' AND p.office_id = ? AND p.id <= ?",
+              g,
+              office,
+              last);
+    }
+    print("매물 넣기 %d초".formatted((System.nanoTime() - started) / 1_000_000_000));
+    indexes.forEach(index -> jdbcTemplate.execute((String) index.get("body")));
+    print(
+        "색인 %d개 다시 만들기까지 %d초"
+            .formatted(indexes.size(), (System.nanoTime() - started) / 1_000_000_000));
+    assertThat(copied).isEqualTo(PRESEED);
     jdbcTemplate.execute("VACUUM ANALYZE");
     print("매물 %d건 미리 쌓기 %d초".formatted(copied, (System.nanoTime() - started) / 1_000_000_000));
   }
@@ -155,7 +177,7 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     void run() throws Exception;
   }
 
-  private void probe(String phase, Work work) throws Exception {
+  private long probe(String phase, Work work) throws Exception {
     AtomicBoolean stop = new AtomicBoolean();
     List<Probe> samples = Collections.synchronizedList(new ArrayList<>());
     List<Thread> users = new ArrayList<>();
@@ -186,7 +208,7 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
     byName.forEach(
         (name, found) -> {
           long[] sorted = found.stream().mapToLong(Probe::millis).sorted().toArray();
-          long failed = found.stream().filter(sample -> sample.status() >= 400).count();
+          long failed = found.stream().filter(Probe::failed).count();
           print(
               "  %-22s %5d회 p50 %5d p95 %5d p99 %5d 최대 %5d ms, 오류 %d"
                   .formatted(
@@ -198,19 +220,20 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
                       sorted[sorted.length - 1],
                       failed));
         });
+    return samples.stream().filter(Probe::failed).count();
   }
 
   private void visit(List<Probe> samples, AtomicBoolean stop) {
     try {
       while (!stop.get()) {
-        sample(samples, "매물 목록", authedGet("/api/properties?size=20", other));
+        sample(samples, "매물 목록", authedGet("/api/properties?size=25", other));
         sample(
             samples,
             "매물 검색",
-            authedGet("/api/properties?size=20", other).param("keyword", "합성매물1"));
-        sample(samples, "고객 목록", authedGet("/api/customers?size=20", other));
+            authedGet("/api/properties?size=25", other).param("keyword", "합성매물1"));
+        sample(samples, "고객 목록", authedGet("/api/customers?size=25", other));
         sample(
-            samples, "고객 검색", authedGet("/api/customers?size=20", other).param("keyword", "이웃고객1"));
+            samples, "고객 검색", authedGet("/api/customers?size=25", other).param("keyword", "이웃고객1"));
         int number = sequence.incrementAndGet();
         sample(
             samples,
@@ -232,8 +255,14 @@ class PropertyImpactIntegrationTest extends ImportIntegrationTestBase {
 
   private void sample(List<Probe> samples, String name, RequestBuilder request) throws Exception {
     long started = System.nanoTime();
-    int status = mockMvc.perform(request).andReturn().getResponse().getStatus();
-    samples.add(new Probe(name, (System.nanoTime() - started) / 1_000_000, status));
+    var response = mockMvc.perform(request).andReturn().getResponse();
+    long millis = (System.nanoTime() - started) / 1_000_000;
+    boolean answered =
+        name.endsWith("저장")
+            ? response.getStatus() < 300
+            : response.getStatus() == 200
+                && response.getContentAsString(StandardCharsets.UTF_8).contains("\"items\":[{");
+    samples.add(new Probe(name, millis, !answered));
   }
 
   private long databaseCpu() throws Exception {

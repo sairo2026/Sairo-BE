@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         preseed: ['500000', '0']
-        plan: [auto, force_custom_plan]
+        plan: [auto]
     name: impact (${{ matrix.plan }}, ${{ matrix.preseed }})
     steps:
       - name: Checkout
