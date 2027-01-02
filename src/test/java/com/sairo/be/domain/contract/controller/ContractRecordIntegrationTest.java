@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Function;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.RequestBuilder;
@@ -203,6 +204,14 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
   void 나눠_올리기가_꺼져_있으면_올리기_번호를_거절하고_파일은_그대로_받는다() throws Exception {
     long contractId = createJeonse(property, today().minusDays(5), today().plusDays(60));
     String url = "/api/contracts/" + contractId;
+    mockMvc
+        .perform(authedGet(url, ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.documentUpload.enabled").value(false))
+        .andExpect(jsonPath("$.documentUpload.maxBytes").value(4000000))
+        .andExpect(
+            jsonPath(
+                "$.documentUpload.extensions", Matchers.contains("jpeg", "jpg", "pdf", "png")));
     assertError(
         mockMvc.perform(
             jsonPostAs(

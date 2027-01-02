@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.dto.response;
 
+import com.sairo.be.global.port.PartUploads;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 
@@ -17,4 +18,5 @@ public record OfficeRegistrationStatusResponse(
     OffsetDateTime revokedAt,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
-    Long version) {}
+    Long version,
+    PartUploads.Limit evidenceUpload) {}

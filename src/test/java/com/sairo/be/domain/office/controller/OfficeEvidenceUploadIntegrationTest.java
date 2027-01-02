@@ -19,6 +19,7 @@ import com.sairo.be.support.OpsIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
@@ -49,6 +50,15 @@ class OfficeEvidenceUploadIntegrationTest extends OpsIntegrationTestBase {
                     .andReturn())
             .get("registrationId")
             .longValue();
+    mockMvc
+        .perform(get("/api/office-registrations/me").cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.evidenceUpload.enabled").value(true))
+        .andExpect(jsonPath("$.evidenceUpload.maxBytes").value(10485760))
+        .andExpect(
+            jsonPath(
+                "$.evidenceUpload.extensions",
+                Matchers.contains("gif", "jpeg", "jpg", "pdf", "png", "webp")));
     String url = "/api/office-registrations/" + id + "/evidence-uploads";
     saveEmailUser("parted@example.com", "010-3333-4444");
     Cookie otherSession = login("parted@example.com", PASSWORD);

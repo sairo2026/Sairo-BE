@@ -23,6 +23,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -46,6 +47,7 @@ public class ContractQueryService {
   private final ContractPartyRepository parties;
   private final ContractHistoryRepository histories;
   private final ContractFollowupRepository followups;
+  private final PartUploads partUploads;
   private final Clock clock;
 
   public ContractQueryService(
@@ -54,12 +56,14 @@ public class ContractQueryService {
       ContractPartyRepository parties,
       ContractHistoryRepository histories,
       ContractFollowupRepository followups,
+      PartUploads partUploads,
       Clock clock) {
     this.contracts = contracts;
     this.reads = reads;
     this.parties = parties;
     this.histories = histories;
     this.followups = followups;
+    this.partUploads = partUploads;
     this.clock = clock;
   }
 
@@ -203,7 +207,8 @@ public class ContractQueryService {
         c.officeId(),
         TimeRules.toDisplayOffset(c.createdAt()),
         TimeRules.toDisplayOffset(c.updatedAt()),
-        c.version());
+        c.version(),
+        partUploads.limit(PartUploads.Kind.CONTRACT_DOCUMENT));
   }
 
   @Transactional(readOnly = true)

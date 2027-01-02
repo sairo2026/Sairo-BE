@@ -1,5 +1,6 @@
 package com.sairo.be.domain.contract.dto.response;
 
+import com.sairo.be.global.port.PartUploads;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -43,7 +44,8 @@ public record ContractDetailResponse(
     Long officeId,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
-    long version) {
+    long version,
+    PartUploads.Limit documentUpload) {
 
   @Schema(description = "계약에 첨부된 서류 한 버전이다.")
   public record Document(

@@ -22,6 +22,7 @@ import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
@@ -45,6 +46,7 @@ public class OfficeRegistrationService {
   private final AdvisoryLock advisoryLock;
   private final LegalNoticeService legalNoticeService;
   private final RequestRateLimiter rateLimiter;
+  private final PartUploads partUploads;
   private final Clock clock;
 
   public OfficeRegistrationService(
@@ -55,6 +57,7 @@ public class OfficeRegistrationService {
       AdvisoryLock advisoryLock,
       LegalNoticeService legalNoticeService,
       RequestRateLimiter rateLimiter,
+      PartUploads partUploads,
       Clock clock) {
     this.officeRepository = officeRepository;
     this.registrationRepository = registrationRepository;
@@ -63,6 +66,7 @@ public class OfficeRegistrationService {
     this.advisoryLock = advisoryLock;
     this.legalNoticeService = legalNoticeService;
     this.rateLimiter = rateLimiter;
+    this.partUploads = partUploads;
     this.clock = clock;
   }
 
@@ -145,7 +149,10 @@ public class OfficeRegistrationService {
   public OfficeRegistrationStatusResponse latest(Long userId) {
     return registrationRepository
         .findFirstByApplicantUserIdOrderByIdDesc(userId)
-        .map(OfficeRegistrationMapper::toStatusResponse)
+        .map(
+            registration ->
+                OfficeRegistrationMapper.toStatusResponse(
+                    registration, partUploads.limit(PartUploads.Kind.REGISTRATION_EVIDENCE)))
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
