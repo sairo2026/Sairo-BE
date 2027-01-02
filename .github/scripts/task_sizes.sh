@@ -8,14 +8,20 @@ task_psql() {
 }
 task_run() {
   local variant="$1" test="$2" options="$3" result="$4"
-  export PERF_TASK_VARIANT="$variant" PERF_RESULT_DIR="$result"
+  export PERF_TASK_VARIANT="$variant" PERF_RESULT_DIR="$result" SAIRO_TASK_STORED_VIEWS_ENABLED=false
+  export PERF_MAX_HEAP=1024m PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000"
+  if [[ "$variant" == s ]]; then
+    export PERF_MAX_HEAP=640m PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError"
+  elif [[ "$variant" == n && "$test" != writes ]]; then
+    export SAIRO_TASK_STORED_VIEWS_ENABLED=true
+  fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/${TASK_DB[$variant]}?options=$options&sslmode=require"
   (cd "${TASK_DIRS[$variant]}" && ./gradlew perfTest --no-daemon --tests "*TaskSizeProbeTest.$test")
 }
 
 prepare_task_sizes() {
   mkdir -p "$TASK_RESULT"
-  export PERF_MAX_HEAP=640m PERF_PRODUCTION_RUNTIME=true PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError"
+  export PERF_PRODUCTION_RUNTIME=true
   export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true},"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}},"spring":{"data":{"redis":{"database":1}}}}'
   git fetch --no-tags --depth=1 origin "$TASK_BEFORE_SHA" || return 1
   git worktree add --detach "$TASK_DIR" HEAD || return 1
@@ -46,17 +52,22 @@ task_writer() {
 }
 
 upgrade_task_sizes() {
-  local flag="$RUNNER_TEMP/task-upgraded" step started code=0 writer
+  local flag="$RUNNER_TEMP/task-upgraded" step started version code=0 writer
   task_writer sairo_trial_3 "$flag" "$TASK_RESULT/upgrade-task-writes.txt" &
   writer=$!
   started="$(date +%s%3N)"
-  task_run n migrate '-c%20statement_timeout=0%20-c%20sairo.defer_customer_phone_pair_backfill=on' "$TASK_RESULT/migrate-n" || code=1
-  echo "migrate $(( $(date +%s%3N) - started ))ms (서버 시작 포함)" >> "$TASK_RESULT/upgrade.txt"
-  for step in apply build backfill verify; do
-    (( code == 0 )) || break
+  for version in 182 183; do
     started="$(date +%s%3N)"
-    task_psql sairo_trial_3 -f "$HEAD_DIR/deploy/db-runtime/$step-v175.sql" > "$TASK_RESULT/$step-v175.txt" 2>&1 || code=1
-    echo "$step $(( $(date +%s%3N) - started ))ms" >> "$TASK_RESULT/upgrade.txt"
+    SPRING_FLYWAY_TARGET="$version" task_run n migrate '-c%20statement_timeout=0%20-c%20sairo.defer_customer_phone_pair_backfill=on' "$TASK_RESULT/migrate-n-$version" || code=1
+    echo "V$version 이전 $(( $(date +%s%3N) - started ))ms (서버 시작 포함)" >> "$TASK_RESULT/upgrade.txt"
+    for step in apply build backfill verify; do
+      [[ -f "$HEAD_DIR/deploy/db-runtime/$step-v$version.sql" ]] || continue
+      (( code == 0 )) || break
+      started="$(date +%s%3N)"
+      task_psql sairo_trial_3 -At -f "$HEAD_DIR/deploy/db-runtime/$step-v$version.sql" > "$TASK_RESULT/$step-v$version.txt" 2>&1 || code=1
+      echo "V$version $step $(( $(date +%s%3N) - started ))ms" >> "$TASK_RESULT/upgrade.txt"
+    done
+    [[ "$(grep -v '^SET$' "$TASK_RESULT/verify-v$version.txt")" == t ]] || code=1
   done
   touch "$flag"
   wait "$writer" || true
@@ -71,15 +82,19 @@ SQL
 }
 
 measure_task_sizes() {
-  local code=0 variant order="s m n" started
-  [[ "$TRIAL_ORDER" == t,s ]] && order="n m s"
+  local code=0 variant order="s m n" writes="m n n m" round=0 started
+  [[ "$TRIAL_ORDER" == t,s ]] && order="n m s" writes="n m m n"
   upgrade_task_sizes || return 1
-  echo "$order" > "$TASK_RESULT/order.txt"
-  for variant in $order; do
-    task_run "$variant" measure '-c%20statement_timeout=20000' "$TASK_RESULT/$variant" || code=1
+  printf '쓰기 %s\n읽기 %s\n' "$writes" "$order" > "$TASK_RESULT/order.txt"
+  for variant in $writes; do
+    round=$((round + 1))
+    task_run "$variant" writes '-c%20statement_timeout=20000' "$TASK_RESULT/writes-$round-$variant" || code=1
   done
   for variant in m n; do
-    task_run "$variant" writes '-c%20statement_timeout=20000' "$TASK_RESULT/$variant-writes" || code=1
+    task_psql "${TASK_DB[$variant]}" -c 'VACUUM (ANALYZE) public.task, public.work_share, public.work_assignment_event' || return 1
+  done
+  for variant in $order; do
+    task_run "$variant" measure '-c%20statement_timeout=20000' "$TASK_RESULT/$variant" || code=1
   done
   task_psql postgres <<'SQL' || return 1
 ALTER SYSTEM SET auto_explain.log_min_duration = 0;

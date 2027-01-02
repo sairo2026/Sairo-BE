@@ -42,7 +42,7 @@ class TaskSizeProbeTest {
   private static final int COLD = 3;
   private static final int WARM = 25;
   private static final int SKIPPED = 5;
-  private static final Duration BUDGET = Duration.ofSeconds(40);
+  private static final Duration BUDGET = Duration.ofSeconds(20);
 
   @Autowired JdbcTemplate jdbc;
   @Autowired Environment environment;
@@ -65,7 +65,7 @@ class TaskSizeProbeTest {
   private List<Office> offices() {
     return jdbc.query(
         "SELECT office_id, tasks, shared, first_member_id FROM perf_task_size"
-            + " ORDER BY tasks, shared",
+            + " ORDER BY large, tasks, shared",
         (rs, rowNum) -> new Office(rs.getLong(1), rs.getInt(2), rs.getBoolean(3), rs.getLong(4)));
   }
 
@@ -243,8 +243,8 @@ class TaskSizeProbeTest {
       Cookie owner = cookie(office, 0, StaffRole.OWNER);
       Map<String, List<Double>> times = new LinkedHashMap<>();
       Map<String, List<Integer>> codes = new LinkedHashMap<>();
-      for (int i = 0; i < 70; i++) {
-        boolean kept = i >= 10;
+      for (int i = 0; i < 220; i++) {
+        boolean kept = i >= 20;
         Answer made = write(times, codes, kept, "create", owner, "POST", "/api/tasks", task(i), 0);
         long id = number(TASK_ID, made.body());
         String shares = "/api/work/shares/TASK/" + id;
@@ -252,6 +252,16 @@ class TaskSizeProbeTest {
         long two = office.first() + 2;
         write(times, codes, kept, "share", owner, "PUT", shares, members(List.of(), one, two), 0);
         write(times, codes, kept, "unshare", owner, "PUT", shares, members(List.of(one, two)), 0);
+        write(
+            times,
+            codes,
+            kept,
+            "edit-memo",
+            owner,
+            "PATCH",
+            "/api/tasks/" + id,
+            "{\"memo\":\"고침\"}",
+            version(id));
         long version = version(id);
         write(
             times,
@@ -279,6 +289,10 @@ class TaskSizeProbeTest {
             "/api/tasks/" + id,
             "{\"status\":\"DONE\"}",
             version(id));
+        write(times, codes, kept, "delete", owner, "DELETE", "/api/tasks/" + id, null, 0);
+        if (i % 10 == 0) {
+          bulk(times, codes, kept, office);
+        }
       }
       for (var operation : times.entrySet()) {
         written(office, operation.getKey(), operation.getValue(), codes.get(operation.getKey()));
@@ -306,8 +320,41 @@ class TaskSizeProbeTest {
             "create-by-8",
             made.stream().map(Answer::elapsed).collect(Collectors.toList()),
             made.stream().map(Answer::code).toList());
+        for (Answer answer : made) {
+          long id = number(TASK_ID, answer.body());
+          assertThat(request(owner, "DELETE", "/api/tasks/" + id, null, 0, 60).code())
+              .isBetween(200, 299);
+        }
       } finally {
         pool.shutdownNow();
+      }
+    }
+  }
+
+  private void bulk(
+      Map<String, List<Double>> times,
+      Map<String, List<Integer>> codes,
+      boolean kept,
+      Office office) {
+    List<String> statements =
+        List.of(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date) SELECT "
+                + office.id()
+                + ", '측정 묶음 업무', "
+                + office.first()
+                + " + g % 3, current_date FROM generate_series(1, 100) g",
+            "DELETE FROM task WHERE office_id = "
+                + office.id()
+                + " AND title = '측정 묶음 업무' AND id > (SELECT max(id) - 1000 FROM task)");
+    for (String statement : statements) {
+      long start = System.nanoTime();
+      int changed = jdbc.update(statement);
+      double elapsed = (System.nanoTime() - start) / 1e6;
+      assertThat(changed).isEqualTo(100);
+      if (kept) {
+        String operation = statement.startsWith("INSERT") ? "insert-100" : "delete-100";
+        times.computeIfAbsent(operation, key -> new ArrayList<>()).add(elapsed);
+        codes.computeIfAbsent(operation, key -> new ArrayList<>()).add(200);
       }
     }
   }

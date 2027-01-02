@@ -228,7 +228,8 @@ if [[ "$PERF_ENFORCE" == true && "$base_tree" == "$head_tree" ]]; then
 fi
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf \
-  && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java) || exit 1
+  && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java \
+    src/test/java/com/sairo/be/perf/LargeImportHeapIntegrationTest.java) || exit 1
 
 if [[ "$native_diagnostic" == true ]]; then
   git -C "$HEAD_DIR" diff --exit-code "$BASE_SHA" "$HEAD_SHA" -- src/main deploy Dockerfile || exit 1

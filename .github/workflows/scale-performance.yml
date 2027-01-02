@@ -257,7 +257,7 @@ jobs:
     env:
       PERF_MODE: ${{ inputs.mode }}
       PERF_TASK_SIZES: 'true'
-      TASK_BEFORE_SHA: 874be453fed22beaffab32256d6230c9073591a6
+      TASK_BEFORE_SHA: 6b1874d709e0b98b48f36f21bfaef8125a47dc3c
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
