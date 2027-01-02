@@ -56,7 +56,7 @@ final class XlsxArchive implements ZipEntrySource {
       archive.requireWithinBudget();
       return archive;
     } catch (IOException | RuntimeException failure) {
-      archive.close();
+      SpreadsheetTempFile.closeAfter(failure, archive);
       throw failure;
     }
   }
@@ -66,7 +66,7 @@ final class XlsxArchive implements ZipEntrySource {
     try {
       return ZipFile.builder().setSeekableByteChannel(content).get();
     } catch (IOException | RuntimeException failure) {
-      content.close();
+      SpreadsheetTempFile.closeAfter(failure, content);
       throw failure;
     }
   }

@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -61,7 +62,7 @@ class SpreadsheetStorageFailureTest {
     Path missing = directory.resolve("missing");
 
     assertThatThrownBy(() -> SpreadsheetParser.stream(missing, name, IGNORED))
-        .isInstanceOf(UncheckedIOException.class);
+        .isInstanceOf(SpreadsheetTempFile.Failure.class);
   }
 
   @Test
@@ -82,7 +83,7 @@ class SpreadsheetStorageFailureTest {
         };
     try {
       assertThatThrownBy(() -> SpreadsheetParser.stream(file, "a.xlsx", interrupting))
-          .isInstanceOf(UncheckedIOException.class);
+          .isInstanceOf(SpreadsheetTempFile.Failure.class);
     } finally {
       Thread.interrupted();
     }
@@ -93,7 +94,44 @@ class SpreadsheetStorageFailureTest {
     Path path = Files.createFile(directory.resolve("a.strings"));
     SpooledSharedStrings strings = new SpooledSharedStrings(path, new FailingToClose());
 
-    assertThatThrownBy(strings::close).isInstanceOf(UncheckedIOException.class);
+    assertThatThrownBy(strings::close).isInstanceOf(SpreadsheetTempFile.Failure.class);
+  }
+
+  @Test
+  void 글자_집합을_보다_읽지_못해도_파일을_닫는다() {
+    SpreadsheetTempFile.Failure storage =
+        new SpreadsheetTempFile.Failure(new IOException("합성 저장 장치 오류"));
+    AtomicBoolean closed = new AtomicBoolean();
+    InputStream failing =
+        new InputStream() {
+          @Override
+          public int read() {
+            throw storage;
+          }
+
+          @Override
+          public void close() throws IOException {
+            closed.set(true);
+            throw new IOException("합성 닫기 오류");
+          }
+        };
+
+    assertThatThrownBy(() -> CsvSheetReader.bounded(failing, StandardCharsets.UTF_8))
+        .isSameAs(storage);
+    assertThat(closed).isTrue();
+  }
+
+  @Test
+  void 정리에_실패해도_처음_거절한_까닭을_남긴다() {
+    IllegalStateException rejected = new IllegalStateException();
+
+    SpreadsheetTempFile.closeAfter(
+        rejected,
+        () -> {
+          throw new IOException("합성 닫기 오류");
+        });
+
+    assertThat(rejected.getSuppressed()).hasSize(1);
   }
 
   @Test

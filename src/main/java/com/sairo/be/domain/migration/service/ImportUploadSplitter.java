@@ -276,7 +276,7 @@ public class ImportUploadSplitter implements DisposableBean {
               }),
           progress::tick);
     } finally {
-      Files.deleteIfExists(file);
+      SpreadsheetTempFiles.delete(file);
     }
   }
 

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service.parser;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serial;
@@ -37,6 +38,14 @@ final class SpreadsheetTempFile implements SeekableByteChannel {
 
   static InputStream input(Path path) {
     return Channels.newInputStream(open(path));
+  }
+
+  static void closeAfter(Exception failure, Closeable resource) {
+    try {
+      resource.close();
+    } catch (IOException | RuntimeException closing) {
+      failure.addSuppressed(closing);
+    }
   }
 
   @Override

@@ -92,11 +92,7 @@ final class SpooledSharedStrings extends DefaultHandler implements SharedStrings
       }
       return strings;
     } catch (Exception failure) {
-      try {
-        strings.close();
-      } catch (RuntimeException closing) {
-        failure.addSuppressed(closing);
-      }
+      SpreadsheetTempFile.closeAfter(failure, strings);
       throw failure;
     }
   }

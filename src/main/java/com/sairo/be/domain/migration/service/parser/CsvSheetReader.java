@@ -73,7 +73,11 @@ final class CsvSheetReader {
   }
 
   private static RecordBoundedReader bounded(Path file, Charset charset) throws IOException {
-    InputStream input = new BufferedInputStream(SpreadsheetTempFile.input(file));
+    return bounded(SpreadsheetTempFile.input(file), charset);
+  }
+
+  static RecordBoundedReader bounded(InputStream file, Charset charset) throws IOException {
+    InputStream input = new BufferedInputStream(file);
     try {
       if (charset.equals(StandardCharsets.UTF_8)) {
         input.mark(BOM_BYTES);
@@ -84,9 +88,9 @@ final class CsvSheetReader {
       }
       return new RecordBoundedReader(
           new InputStreamReader(input, strictDecoder(charset)), MAX_RECORD_CHARACTERS);
-    } catch (IOException e) {
-      input.close();
-      throw e;
+    } catch (IOException | RuntimeException failure) {
+      SpreadsheetTempFile.closeAfter(failure, input);
+      throw failure;
     }
   }
 
