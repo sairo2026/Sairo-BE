@@ -12,6 +12,7 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.commons.compress.archivers.zip.Zip64Mode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -109,8 +110,18 @@ class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
   }
 
   @ParameterizedTest
-  @CsvSource({"고객6,false", "고객6,true", "고객7,false", "고객7,true", "매물16,false", "매물16,true"})
-  void 나눈_양식은_큰_파일로_올려도_시트를_묻지_않고_그대로_들어간다(String form, boolean inline) throws Exception {
+  @CsvSource({
+    "고객6,",
+    "고객6,Never",
+    "고객6,Always",
+    "고객7,",
+    "고객7,Never",
+    "고객7,Always",
+    "매물16,",
+    "매물16,Never",
+    "매물16,Always"
+  })
+  void 나눈_양식은_큰_파일로_올려도_시트를_묻지_않고_그대로_들어간다(String form, Zip64Mode inline) throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     JsonNode started = sent(cookie, type(form), oneSheetForm(form, inline));
     JsonNode done =
