@@ -122,6 +122,7 @@ public enum ErrorCode {
   QUOTE_SUPERSEDED(HttpStatus.CONFLICT, "새 버전으로 대체된 기업 견적의 수락·거절"),
   IMPORT_BATCH_ALREADY_LINKED(HttpStatus.CONFLICT, "이미 다른 유료 이전 지원에 연결된 이전 실행 단위"),
   IMPORT_MANAGED_BY_SUPPORT(HttpStatus.CONFLICT, "취소·거절되지 않은 유료 이전 지원에 연결된 실행 단위의 직접 매핑·실행"),
+  IMPORT_UPLOAD_ALREADY_EXISTS(HttpStatus.CONFLICT, "이미 올린 파일입니다. 다시 올리면 자료가 두 벌이 될 수 있습니다."),
   CHANGE_REQUEST_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "표준 범위에 포함된 수정 요청 1회 초과"),
   MAPPING_REQUIRED(HttpStatus.CONFLICT, "확정된 매핑 없이 대표 검수 제출"),
   APPROVED_MAPPING_MISMATCH(HttpStatus.CONFLICT, "대표가 승인한 매핑 버전과 실행 매핑 불일치"),

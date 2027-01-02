@@ -41,4 +41,39 @@ class ImportLargeUploadDisabledIntegrationTest extends ImportIntegrationTestBase
 
     assertThat(count("import_upload")).isZero();
   }
+
+  @Test
+  void 큰_파일_올리기를_끄면_나누던_올리기를_지금처럼_지울_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs("/api/import-sessions", "{}", cookie))
+        .andExpect(status().isCreated());
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_upload (office_id, membership_id, session_id, target_type,"
+                + " file_name, file_size, file_sha256, part_bytes, part_count, status,"
+                + " created_at, updated_at) SELECT office_id, created_by_membership_id, id,"
+                + " 'CUSTOMER', '고객.csv', 10, repeat('0', 64), 10, 1, 'SPLITTING', now(), now()"
+                + " FROM import_session RETURNING id",
+            Long.class);
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/import-uploads",
+                "{\"fileName\":\"고객.csv\",\"size\":10,\"sha256\":\""
+                    + "0".repeat(64)
+                    + "\",\"targetType\":\"CUSTOMER\",\"confirmDuplicate\":true}",
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(deleteAs("/api/import-uploads/" + id, cookie))
+        .andExpect(status().isNoContent());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM import_upload WHERE id = ?", String.class, id))
+        .isEqualTo("CANCELLED");
+  }
 }
