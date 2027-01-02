@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -82,6 +83,7 @@ public class ContractDocumentService {
   private final TransactionTemplate transaction;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final boolean attachmentDownload;
 
   public ContractDocumentService(
       ContractRepository contracts,
@@ -93,7 +95,8 @@ public class ContractDocumentService {
       PartUploads partUploads,
       PendingFiles pendingFiles,
       TransactionTemplate transaction,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      @Value("${sairo.document-part-upload-enabled:false}") boolean attachmentDownload) {
     this.consentRestriction = consentRestriction;
     this.contracts = contracts;
     this.histories = histories;
@@ -104,6 +107,7 @@ public class ContractDocumentService {
     this.partUploads = partUploads;
     this.cleaner = new PendingFileCleaner(pendingFiles, storage);
     this.transaction = transaction;
+    this.attachmentDownload = attachmentDownload;
   }
 
   public ContractDocumentResponse upload(
@@ -278,7 +282,9 @@ public class ContractDocumentService {
         returnPeriod.downloadWindow(principal.officeId(), support.now(), DOWNLOAD_TTL);
     return new ContractDocumentResponse.DocumentDownload(
         document.id(),
-        window.issueNoStoreUrl(storage, document.objectKey()),
+        attachmentDownload
+            ? window.issueAttachmentUrl(storage, document.objectKey())
+            : window.issueNoStoreUrl(storage, document.objectKey()),
         TimeRules.toDisplayOffset(window.expiresAt()),
         row.officeId(),
         row.version());

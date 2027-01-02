@@ -204,6 +204,28 @@ class S3ObjectStorageTest {
   }
 
   @Test
+  void 첨부로_내려받는_링크는_저장_금지에_첨부_표시만_더하고_기한을_지킨다() {
+    try (S3Presigner presigner = presigner()) {
+      S3ObjectStorage storage = signing(presigner);
+      Instant now = Instant.now();
+      URI noStore = storage.issueNoStoreDownloadUrl(KEY, Duration.ofMinutes(10));
+      URI attachment = storage.issueAttachmentDownloadUrl(KEY, Duration.ofMinutes(10));
+
+      Map<String, String> added = new HashMap<>(query(attachment));
+      added.keySet().removeAll(query(noStore).keySet());
+      assertThat(added).isEqualTo(Map.of("response-content-disposition", "attachment"));
+      assertThat(query(attachment)).containsEntry("response-cache-control", "private, no-store");
+
+      Map<String, String> limited =
+          query(storage.issueAttachmentDownloadUrlUntil(KEY, now, now.plusSeconds(120)));
+      assertThat(limited).containsEntry("response-content-disposition", "attachment");
+      assertThat(Long.parseLong(limited.get("X-Amz-Expires"))).isBetween(1L, 120L);
+      assertThatIllegalArgumentException()
+          .isThrownBy(() -> storage.issueAttachmentDownloadUrlUntil(KEY, now, now));
+    }
+  }
+
+  @Test
   void 반환_기한이_있는_저장_금지_링크도_기한을_넘기지_않는다() {
     try (S3Presigner presigner = presigner()) {
       S3ObjectStorage storage = signing(presigner);

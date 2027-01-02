@@ -3,6 +3,7 @@ package com.sairo.be.domain.office.controller;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -10,10 +11,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
-import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.OpsIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -24,7 +26,7 @@ import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequ
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.document-part-upload-enabled=true")
-class OfficeEvidenceUploadIntegrationTest extends AuthIntegrationTestBase {
+class OfficeEvidenceUploadIntegrationTest extends OpsIntegrationTestBase {
 
   private static final String REGISTRATION =
       """
@@ -105,6 +107,19 @@ class OfficeEvidenceUploadIntegrationTest extends AuthIntegrationTestBase {
                     + " NULL",
                 Integer.class))
         .isEqualTo(3);
+
+    Cookie reviewer = operatorSession(createOperator("8001090", "심사", OperatorRole.REVIEW));
+    stepUp(reviewer);
+    mockMvc
+        .perform(
+            jsonPost(
+                "/api/ops/office-registrations/" + id + "/evidence/download-url",
+                "{\"evidenceType\":\"BROKERAGE_LICENSE\"}",
+                reviewer))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.downloadUrl")
+                .value(containsString("response-content-disposition=attachment")));
   }
 
   @Test

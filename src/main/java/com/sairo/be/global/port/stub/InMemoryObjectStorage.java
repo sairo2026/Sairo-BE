@@ -40,6 +40,12 @@ public class InMemoryObjectStorage implements ObjectStorage {
   }
 
   @Override
+  public URI issueAttachmentDownloadUrl(String key, Duration timeToLive) {
+    return URI.create(
+        issueNoStoreDownloadUrl(key, timeToLive) + "&response-content-disposition=attachment");
+  }
+
+  @Override
   public void delete(String key) {
     objects.remove(key);
   }

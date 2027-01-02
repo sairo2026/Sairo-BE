@@ -48,5 +48,18 @@ public interface OfficeReturnPeriod {
         throw new BusinessException(ErrorCode.FORBIDDEN);
       }
     }
+
+    public String issueAttachmentUrl(ObjectStorage storage, String key) {
+      if (!returnLimited) {
+        return storage
+            .issueAttachmentDownloadUrl(key, Duration.between(issuedAt, expiresAt))
+            .toString();
+      }
+      try {
+        return storage.issueAttachmentDownloadUrlUntil(key, issuedAt, expiresAt).toString();
+      } catch (DownloadDeadlineExceededException e) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
+    }
   }
 }

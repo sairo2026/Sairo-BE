@@ -58,6 +58,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -93,6 +94,7 @@ public class OperatorRegistrationReviewService {
   private final AuthSuspensionService authSuspensions;
   private final OfficeRegistrationNotices registrationNotices;
   private final Clock clock;
+  private final boolean attachmentDownload;
 
   public OperatorRegistrationReviewService(
       OfficeRegistrationRepository registrationRepository,
@@ -113,7 +115,8 @@ public class OperatorRegistrationReviewService {
       AdvisoryLock advisoryLock,
       AuthSuspensionService authSuspensions,
       OfficeRegistrationNotices registrationNotices,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.document-part-upload-enabled:false}") boolean attachmentDownload) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
     this.checkRepository = checkRepository;
@@ -133,6 +136,7 @@ public class OperatorRegistrationReviewService {
     this.authSuspensions = authSuspensions;
     this.registrationNotices = registrationNotices;
     this.clock = clock;
+    this.attachmentDownload = attachmentDownload;
   }
 
   @Transactional(readOnly = true)
@@ -380,7 +384,10 @@ public class OperatorRegistrationReviewService {
       throw new BusinessException(ErrorCode.EVIDENCE_NOT_FOUND);
     }
     Instant now = clock.instant();
-    URI url = objectStorage.issueNoStoreDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE);
+    URI url =
+        attachmentDownload
+            ? objectStorage.issueAttachmentDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE)
+            : objectStorage.issueNoStoreDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE);
     auditLogRepository.insert(
         operatorId,
         "OFFICE_EVIDENCE_DOWNLOAD_URL_ISSUED",

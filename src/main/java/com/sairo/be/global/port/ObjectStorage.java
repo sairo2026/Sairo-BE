@@ -73,6 +73,18 @@ public interface ObjectStorage {
     return issueNoStoreDownloadUrl(key, Duration.ofSeconds(seconds));
   }
 
+  default URI issueAttachmentDownloadUrl(String key, Duration timeToLive) {
+    return issueNoStoreDownloadUrl(key, timeToLive);
+  }
+
+  default URI issueAttachmentDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {
+    long seconds = Duration.between(issuedAt, notAfter).toSeconds();
+    if (seconds < 1) {
+      throw new DownloadDeadlineExceededException();
+    }
+    return issueAttachmentDownloadUrl(key, Duration.ofSeconds(seconds));
+  }
+
   void delete(String key);
 
   default void delete(String key, Duration timeout) {
