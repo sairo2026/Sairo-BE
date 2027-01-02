@@ -153,7 +153,8 @@ public class ImportLinkJdbcRepository {
     return found;
   }
 
-  public void recordSavedProperty(long linkId, long propertyId, String managerKey) {
+  public void recordSavedProperty(
+      long linkId, long propertyId, String managerKey, String managerIssue, String dealIssue) {
     jdbcClient
         .sql(
             """
@@ -164,6 +165,9 @@ public class ImportLinkJdbcRepository {
                        'monthlyRentAmount', o.monthly_rent_amount,
                        'managerMatched', coalesce(lower(regexp_replace(u.name, '\\s+', '', 'g'))
                                                     = CAST(:manager AS text), false))
+                     || jsonb_strip_nulls(jsonb_build_object(
+                       'managerIssue', CAST(:managerIssue AS text),
+                       'dealIssue', CAST(:dealIssue AS text)))
                 FROM property p
                 LEFT JOIN property_offer o ON o.property_id = p.id
                 LEFT JOIN office_membership m ON m.id = p.managing_membership_id
@@ -172,6 +176,8 @@ public class ImportLinkJdbcRepository {
              WHERE id = :link
             """)
         .param("manager", managerKey)
+        .param("managerIssue", managerIssue)
+        .param("dealIssue", dealIssue)
         .param("property", propertyId)
         .param("link", linkId)
         .update();
@@ -216,6 +222,32 @@ public class ImportLinkJdbcRepository {
                 + " AND i.target_field IN ('propertyDealType', 'propertyManagerName'))")
         .param("batchId", batchId)
         .query(Boolean.class)
+        .single();
+  }
+
+  public record MarkedRows(
+      long managerNotFound, long managerAmbiguous, long managerUnavailable, long dealNotSaved) {
+
+    public long managerUnresolved() {
+      return managerNotFound + managerAmbiguous + managerUnavailable;
+    }
+  }
+
+  public MarkedRows countMarked(long batchId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT count(*) FILTER (WHERE saved_values->>'managerIssue' = 'MANAGER_NOT_FOUND'),
+                   count(*) FILTER (WHERE saved_values->>'managerIssue' = 'MANAGER_AMBIGUOUS'),
+                   count(*) FILTER (WHERE saved_values->>'managerIssue' = 'MANAGER_UNAVAILABLE'),
+                   count(*) FILTER (WHERE saved_values->>'dealIssue' IS NOT NULL)
+              FROM import_record_link
+             WHERE batch_id = :batchId AND saved_values IS NOT NULL
+            """)
+        .param("batchId", batchId)
+        .query(
+            (rs, rowNum) ->
+                new MarkedRows(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)))
         .single();
   }
 

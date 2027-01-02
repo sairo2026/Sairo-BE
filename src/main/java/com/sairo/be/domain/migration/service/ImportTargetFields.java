@@ -225,6 +225,9 @@ public final class ImportTargetFields {
           PROPERTY_MONTHLY_RENT,
           PROPERTY_MANAGER_NAME);
 
+  static final List<String> PROPERTY_OFFER =
+      List.of(PROPERTY_DEAL_TYPE, PROPERTY_SALE_PRICE, PROPERTY_DEPOSIT, PROPERTY_MONTHLY_RENT);
+
   private ImportTargetFields() {}
 
   static boolean isConfirmable(ImportTargetType type, String field) {
@@ -241,6 +244,10 @@ public final class ImportTargetFields {
 
   static boolean isPropertyDeal(String field) {
     return PROPERTY_DEAL.contains(field);
+  }
+
+  static boolean isPropertyOffer(String field) {
+    return field != null && PROPERTY_OFFER.contains(field);
   }
 
   public static boolean isSourceId(String field) {

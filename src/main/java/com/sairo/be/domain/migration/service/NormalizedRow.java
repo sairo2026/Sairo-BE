@@ -68,6 +68,30 @@ public record NormalizedRow(
         originalManagerPropertyId);
   }
 
+  NormalizedRow withUnresolvedManager(Map<String, Object> changed, RowWarning issue) {
+    NormalizedRow marked = withIssue(issue);
+    return new NormalizedRow(
+        changed, unitConversions, marked.warnings(), sourceId, autoSourceId, contract, null, null);
+  }
+
+  String managerIssue() {
+    return warnings.stream()
+        .filter(warning -> warning.severity() == Severity.WARNING)
+        .map(RowWarning::code)
+        .filter(PropertyManagerLinker.UNRESOLVED::contains)
+        .findFirst()
+        .orElse(null);
+  }
+
+  String dealIssue() {
+    return warnings.stream()
+        .filter(warning -> warning.severity() == Severity.WARNING)
+        .filter(warning -> ImportTargetFields.isPropertyOffer(warning.field()))
+        .map(RowWarning::code)
+        .findFirst()
+        .orElse(null);
+  }
+
   /** 시스템이 붙인 번호는 사용자에게 원본 번호로 보여 주지 않는다. */
   public String displaySourceId() {
     return autoSourceId ? null : sourceId;

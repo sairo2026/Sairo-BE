@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasItems;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -22,6 +23,15 @@ import org.springframework.test.context.TestPropertySource;
     })
 class PropertyDealOnlyIntegrationTest extends ImportIntegrationTestBase {
 
+  private static final String[] DEAL_FIELDS = {
+    "propertyBuildingName",
+    "propertyDealType",
+    "propertySalePrice",
+    "propertyDepositAmount",
+    "propertyMonthlyRentAmount",
+    "propertyManagerName"
+  };
+
   @Test
   void 매물_설정만_켜면_매물의_거래_조건과_건물명과_담당자를_칸에_저장한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
@@ -33,13 +43,14 @@ class PropertyDealOnlyIntegrationTest extends ImportIntegrationTestBase {
         uploadBatch(
             cookie,
             "매물.csv",
-            csvWith("매물명,주소,거래유형,보증금(만원),월세(만원),건물명,담당자", "가,서울 합성로 1,월세,1000,50,합성빌딩,합성직원"),
+            csvWith(
+                "매물명,주소,거래유형,매매가(만원),보증금(만원),월세(만원),건물명,담당자", "가,서울 합성로 1,월세,,1000,50,합성빌딩,합성직원"),
             "PROPERTY");
     mockMvc
         .perform(authedGet("/api/import-batches/" + batch + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(
-            jsonPath("$.availableTargetFields[?(@.field == 'propertyDealType')]").isNotEmpty());
+        .andExpect(jsonPath("$.availableTargetFields[*].field", hasItems(DEAL_FIELDS)))
+        .andExpect(jsonPath("$.suggestedMappings[*].targetField", hasItems(DEAL_FIELDS)));
     confirmMapping(
         cookie,
         batch,
