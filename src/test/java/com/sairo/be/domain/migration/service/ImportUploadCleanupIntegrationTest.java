@@ -175,6 +175,36 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(storedParts()).isZero();
   }
 
+  @Test
+  void 이름이_다른_조각은_시간이_다_되면_기록을_남기고_다음_정리가_지운다() {
+    long id = upload("CANCELLED", "1 hour");
+    List<String> keys = List.of(partKey(0), "properties/other-part");
+    for (int part = 0; part < keys.size(); part++) {
+      objectStorage.put(keys.get(part), new byte[] {1}, "application/octet-stream");
+      jdbcTemplate.update(
+          "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256, created_at)"
+              + " VALUES (?, ?, ?, ?, now())",
+          id,
+          part,
+          keys.get(part),
+          "a".repeat(64));
+    }
+
+    splitter.releaseParts(id);
+    assertThat(leftover()).containsExactly(1);
+    assertThat(pending()).containsExactly(partKey(0));
+    splitter.deleteOtherParts(id, () -> true);
+    assertThat(leftover()).containsExactly(1);
+
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+
+    assertThat(leftover()).isEmpty();
+    assertThat(pending()).isEmpty();
+    for (String key : keys) {
+      assertThat(objectStorage.find(key)).isEmpty();
+    }
+  }
+
   private List<String> pending() {
     return jdbcTemplate.queryForList(
         "SELECT object_key FROM deletion_pending_object WHERE target_type = 'UPLOAD_PART'",

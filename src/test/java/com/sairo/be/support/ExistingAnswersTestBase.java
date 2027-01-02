@@ -50,6 +50,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   private static final String ANSWERS = "/scope/existing-answers.json";
   private static final List<String> ADDED =
       List.of(
+          "field GET /api/contracts/{contractId}.body.documentUpload",
           "field GET /api/customers.body.items[].lastContactAt",
           "field GET /api/customers.body.items[].nextContactOn",
           "field GET /api/customers/{customerId}.body.lastContactAt",

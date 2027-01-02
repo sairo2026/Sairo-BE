@@ -34,8 +34,12 @@ public class PendingFiles {
       this.key = Pattern.compile(key);
     }
 
-    boolean owns(String objectKey) {
+    public boolean owns(String objectKey) {
       return key.matcher(objectKey).matches();
+    }
+
+    public String wholeKey() {
+      return "^(" + key.pattern() + ")$";
     }
   }
 

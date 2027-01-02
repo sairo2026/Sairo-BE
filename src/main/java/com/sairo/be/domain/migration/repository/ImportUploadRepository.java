@@ -237,6 +237,24 @@ public class ImportUploadRepository {
         .list();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+  public List<Part> leftoverParts(long uploadId) {
+    CleanupTimeLimit.apply(jdbc);
+    return parts(uploadId);
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void deletePartRows(long uploadId, List<Integer> partNos) {
+    if (partNos.isEmpty()) {
+      return;
+    }
+    CleanupTimeLimit.apply(jdbc);
+    jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id AND part_no IN (:parts)")
+        .param("id", uploadId)
+        .param("parts", partNos)
+        .update();
+  }
+
   public void insertPart(long uploadId, Part part, Instant now) {
     jdbc.sql(
             """
@@ -261,13 +279,15 @@ public class ImportUploadRepository {
     return jdbc.sql(
             """
             WITH released AS (
-                DELETE FROM import_upload_part WHERE upload_id = :id RETURNING object_key)
+                DELETE FROM import_upload_part
+                 WHERE upload_id = :id AND object_key ~ :owned RETURNING object_key)
             INSERT INTO deletion_pending_object (target_type, target_id, object_key)
             SELECT :type, :id, object_key FROM released
             ON CONFLICT DO NOTHING RETURNING object_key
             """)
         .param("id", uploadId)
         .param("type", PendingFiles.Kind.UPLOAD_PART.name())
+        .param("owned", PendingFiles.Kind.UPLOAD_PART.wholeKey())
         .query(
             (rs, n) ->
                 new PendingFile(

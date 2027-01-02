@@ -41,6 +41,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -636,7 +637,13 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(jsonPath("$.registrationId").value(id))
         .andExpect(jsonPath("$.status").value("DRAFT"))
         .andExpect(jsonPath("$.supplementReason").doesNotExist())
-        .andExpect(jsonPath("$.resolved").doesNotExist());
+        .andExpect(jsonPath("$.resolved").doesNotExist())
+        .andExpect(jsonPath("$.evidenceUpload.enabled").value(false))
+        .andExpect(jsonPath("$.evidenceUpload.maxBytes").value(4000000))
+        .andExpect(
+            jsonPath(
+                "$.evidenceUpload.extensions",
+                Matchers.contains("gif", "jpeg", "jpg", "pdf", "png", "webp")));
 
     submit(id, session, REQUIRED).andExpect(status().isOk());
     forceStatus(id, "SUPPLEMENT_REQUESTED");

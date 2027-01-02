@@ -93,6 +93,15 @@ public class DocumentPartUploadService implements PartUploads {
   }
 
   @Override
+  public Limit limit(Kind kind) {
+    boolean enabled = enabled(kind);
+    return new Limit(
+        enabled,
+        enabled ? kind.maxMegabytes() * 1024L * 1024L : SINGLE_REQUEST_MAX_BYTES,
+        kind.extensions().stream().sorted().toList());
+  }
+
+  @Override
   public void requireReceiving(Kind kind) {
     if (!enabled(kind)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);

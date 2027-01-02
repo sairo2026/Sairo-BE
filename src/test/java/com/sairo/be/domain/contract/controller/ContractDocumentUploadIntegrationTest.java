@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -209,6 +210,18 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
         mockMvc.perform(authedGet("/api/import-uploads/" + id, ownerCookie)),
         ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(longValue("SELECT count(*) FROM import_upload_part")).isZero();
+  }
+
+  @Test
+  void 계약_상세가_나눠_올릴_수_있는지와_한도를_알려_준다() throws Exception {
+    mockMvc
+        .perform(authedGet("/api/contracts/" + contractId, ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.documentUpload.enabled").value(true))
+        .andExpect(jsonPath("$.documentUpload.maxBytes").value(20971520))
+        .andExpect(
+            jsonPath(
+                "$.documentUpload.extensions", Matchers.contains("jpeg", "jpg", "pdf", "png")));
   }
 
   @Test
