@@ -14,7 +14,7 @@ SELECT id, '합성 결제 사무소 ' || id, 'INDIVIDUAL', '합성 관청', 'PAY
 INSERT INTO office_membership (id, office_id, user_id, role, status, request_source, approved_at)
 SELECT id, id, id, 'OWNER', 'APPROVED', 'REGISTRATION', now() - interval '60 days' FROM payer;
 INSERT INTO subscription (id, office_id, plan, status, current_period_start, current_period_end, cycle_anchor_at)
-SELECT id, id, 'SOLO', 'ACTIVE', due - interval '1 month', due, due - interval '1 month' FROM payer;
+SELECT id, id, 'SOLO', 'ACTIVE', ((due AT TIME ZONE 'Asia/Seoul') - interval '1 month') AT TIME ZONE 'Asia/Seoul', due, ((due AT TIME ZONE 'Asia/Seoul') - interval '1 month') AT TIME ZONE 'Asia/Seoul' FROM payer;
 CREATE TEMP TABLE purchase_terms ON COMMIT DROP AS
 SELECT terms_code, terms_version FROM terms_catalog
 WHERE terms_code = 'SUBSCRIPTION_PURCHASE' AND effective_at <= now()
@@ -25,7 +25,7 @@ FROM payer p CROSS JOIN purchase_terms t;
 INSERT INTO subscription_purchase_consent
     (id, subscription_id, user_id, terms_agreement_id, plan, member_count, total_amount_incl_vat, vat_amount,
      amount_limit, period_start, period_end, next_charge_at, agreed, recorded_at)
-SELECT id, id, id, 2000 + id, 'SOLO', 1, 39900, 3627, 100000, due - interval '1 month', due, due, true,
+SELECT id, id, id, 2000 + id, 'SOLO', 1, 39900, 3627, 100000, ((due AT TIME ZONE 'Asia/Seoul') - interval '1 month') AT TIME ZONE 'Asia/Seoul', due, due, true,
        now() - interval '20 days' FROM payer;
 INSERT INTO billing_customer
     (office_id, toss_customer_key, customer_key_issued_at, customer_key_expires_at, billing_key_encrypted,

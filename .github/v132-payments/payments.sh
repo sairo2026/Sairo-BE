@@ -44,14 +44,27 @@ PY
 )
 admin pay -v billing_key="$key" < "$here/payers.sql"
 marks() {
-  admin pay -c "SELECT s.id || ' ' || s.status || ' invoices=' || count(DISTINCT i.id) || ' ' || coalesce(max(i.status), 'none')
-      || ' attempts=' || count(a.id) || ' ' || coalesce(max(a.result), 'none')
-      || ' advanced=' || (s.current_period_end > now() + interval '25 days')
-      || ' job=' || coalesce((SELECT max(j.status) || '/' || max(j.attempt_count) || '/' || coalesce(max(j.error_code), '-')
-           FROM system_job_run j WHERE j.job_name = 'billing-renewal' AND j.office_id = s.office_id), 'none')
-      FROM subscription s LEFT JOIN billing_invoice i ON i.subscription_id = s.id
-      LEFT JOIN billing_charge_attempt a ON a.invoice_id = i.id
-      WHERE s.id BETWEEN ${1:-201} AND ${2:-299} GROUP BY s.id ORDER BY s.id"
+  admin pay -c "SELECT s.id || ' ' || s.status || ' invoices=' || (SELECT count(*) FROM billing_invoice WHERE subscription_id = s.id)
+      || ' ' || coalesce(i.status, 'none')
+      || ' attempts=' || (SELECT count(*) FROM billing_charge_attempt a JOIN billing_invoice v ON v.id = a.invoice_id WHERE v.subscription_id = s.id)
+      || ' ' || coalesce((SELECT max(a.result) FROM billing_charge_attempt a WHERE a.invoice_id = i.id), 'none')
+      || ' period=' || CASE
+           WHEN s.current_period_start = i.billing_period_start AND s.current_period_end = i.billing_period_end
+            AND i.billing_period_start = j.scheduled_at AND i.billing_period_end = n.boundary THEN 'exact'
+           WHEN s.current_period_end = j.scheduled_at THEN 'waiting' ELSE 'wrong' END
+      || ' job=' || coalesce(j.status || '/' || j.attempt_count || '/' || coalesce(j.error_code, '-'), 'none')
+      || ' | anchor ' || (s.cycle_anchor_at AT TIME ZONE 'Asia/Seoul')
+      || ' | subscription ' || (s.current_period_start AT TIME ZONE 'Asia/Seoul') || ' ~ ' || (s.current_period_end AT TIME ZONE 'Asia/Seoul')
+      || ' | invoice ' || coalesce((i.billing_period_start AT TIME ZONE 'Asia/Seoul') || ' ~ ' || (i.billing_period_end AT TIME ZONE 'Asia/Seoul'), 'none')
+      || ' | due ' || coalesce((j.scheduled_at AT TIME ZONE 'Asia/Seoul')::text, 'none')
+      || ' | boundary ' || coalesce((n.boundary AT TIME ZONE 'Asia/Seoul')::text, 'none')
+      FROM subscription s
+      LEFT JOIN LATERAL (SELECT * FROM billing_invoice WHERE subscription_id = s.id ORDER BY id DESC LIMIT 1) i ON true
+      LEFT JOIN LATERAL (SELECT * FROM system_job_run WHERE job_name = 'billing-renewal' AND office_id = s.office_id ORDER BY id DESC LIMIT 1) j ON true
+      LEFT JOIN LATERAL (SELECT min(b) AS boundary FROM (
+          SELECT ((s.cycle_anchor_at AT TIME ZONE 'Asia/Seoul') + make_interval(months => m)) AT TIME ZONE 'Asia/Seoul' AS b
+          FROM generate_series(1, 36) m) v WHERE b > j.scheduled_at) n ON true
+      WHERE s.id BETWEEN ${1:-201} AND ${2:-299} ORDER BY s.id"
 }
 seen="-infinity"
 cycle() {
@@ -65,7 +78,15 @@ cycle() {
   seen=$now
   echo "-- billing cycle that began $seen"
 }
-due() { for id in "$@"; do admin pay -c "SET session_replication_role = replica; UPDATE subscription SET current_period_end = now() - interval '1 second' WHERE id = $id" >/dev/null; done; }
+due() {
+  local id
+  for id in "$@"; do
+    admin pay -c "SET session_replication_role = replica;
+      UPDATE subscription s SET current_period_end = v.due, current_period_start = v.begun, cycle_anchor_at = v.begun
+      FROM (SELECT d.due, ((d.due AT TIME ZONE 'Asia/Seoul') - interval '1 month') AT TIME ZONE 'Asia/Seoul' AS begun
+            FROM (SELECT now() - interval '1 second' AS due) d) v WHERE s.id = $id" >/dev/null
+  done
+}
 single() {
   expect "most charge attempts of one invoice" "$(admin pay -c "SELECT max(n) FROM (SELECT count(*) AS n FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id WHERE i.subscription_id > 200 GROUP BY a.invoice_id) v")" 1
   expect "subscriptions with two invoices" "$(admin pay -c "SELECT count(*) FROM (SELECT 1 FROM billing_invoice WHERE subscription_id > 200 GROUP BY subscription_id HAVING count(*) > 1) v")" 0
@@ -95,7 +116,7 @@ start_app pay-operator prod OPERATOR operator pay true
 healthy pay-operator || { fail "operator start"; exit 1; }
 cycle
 marks 201 212
-expect "renewals before the upgrade" "$(marks 201 212 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS advanced=true job=SUCCESS/1/-')" 12
+expect "renewals before the upgrade" "$(marks 201 212 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS period=exact job=SUCCESS/1/-')" 12
 python3 "$here/columns.py" save pay "$out/base.json" "$out/pay-before.json"
 step pay first 169 pay || fail "upgrade"
 python3 "$here/columns.py" compare pay "$out/pay-before.json" billing_ subscription refund_ || fail "money columns changed by migrations"
@@ -106,13 +127,13 @@ echo "due set at $(date -u +%T)"
 cycle
 marks 221
 cached
-expect "invoice insert refused once" "$(marks 221 223 | grep -cE 'ACTIVE invoices=0 none attempts=0 none advanced=false job=FAILED/1/')" 1
-expect "approvals saved after the upgrade" "$(marks 221 223 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS advanced=true job=SUCCESS/1/-')" 2
-expect "approval whose save failed" "$(marks 231 231 | grep -cE 'ACTIVE invoices=1 PROCESSING attempts=1 PROCESSING advanced=false job=FAILED/1/')" 1
+expect "invoice insert refused once" "$(marks 221 223 | grep -cE 'ACTIVE invoices=0 none attempts=0 none period=waiting job=FAILED/1/')" 1
+expect "approvals saved after the upgrade" "$(marks 221 223 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS period=exact job=SUCCESS/1/-')" 2
+expect "approval whose save failed" "$(marks 231 231 | grep -cE 'ACTIVE invoices=1 PROCESSING attempts=1 PROCESSING period=waiting job=FAILED/1/')" 1
 single
 cycle
 marks 221
-expect "refused renewal charged once in the next cycle" "$(marks 221 223 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS advanced=true')" 3
+expect "refused renewal charged once in the next cycle" "$(marks 221 223 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS period=exact')" 3
 expect "unconfirmed approval is not charged again" "$(marks 231 231 | grep -c 'invoices=1 PROCESSING attempts=1 PROCESSING')" 1
 single
 for _ in $(seq 7); do
@@ -122,7 +143,7 @@ for _ in $(seq 7); do
   single
   if marks 231 231 | grep -q ' PAID '; then break; fi
 done
-expect "unconfirmed approval saved" "$(marks 231 231 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS advanced=true')" 1
+expect "unconfirmed approval saved" "$(marks 231 231 | grep -c 'ACTIVE invoices=1 PAID attempts=1 SUCCESS period=exact')" 1
 expect "each forced failure happened once" "$(admin pay -c "SELECT (SELECT last_value FROM fault.applied) || ' ' || (SELECT last_value FROM fault.recovered) || ' ' || (SELECT last_value FROM fault.confirmed)")" "1 2 2"
 expect "refunds made for these offices" "$(admin pay -c "SELECT count(*) FROM refund_request WHERE office_id > 200")" 0
 expect "all attempts" "$(admin pay -c "SELECT count(*) || ' ' || count(DISTINCT pg_order_id) || ' ' || count(DISTINCT pg_transaction_id) FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id WHERE i.office_id > 200")" "16 16 16"
