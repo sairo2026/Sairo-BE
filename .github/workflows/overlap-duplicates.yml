@@ -1,0 +1,64 @@
+name: Two versions running together
+on:
+  push:
+    branches: ["work-0105/overlap-duplicates"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: overlap-duplicates-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quotes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in prod first next; do
+            run=53212062046; [ "$tag" != next ] || run=53308510910
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+            rm -rf images
+            id=$(docker create "sairo-be:$tag")
+            docker cp "$id:/app/app.jar" "$RUNNER_TEMP/$tag.jar"
+            docker rm "$id" > /dev/null
+            unzip -q "$RUNNER_TEMP/$tag.jar" 'BOOT-INF/classes/*' 'BOOT-INF/lib/*' -d "$RUNNER_TEMP/$tag"
+          done
+          "$JAVA_HOME_21_X64/bin/java" .github/overlap-duplicates/RefundQuote.java \
+            "$RUNNER_TEMP/prod" "$RUNNER_TEMP/first" "$RUNNER_TEMP/next"
+  overlap:
+    name: overlap (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [locked, unlocked]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          for tag in prod first next; do
+            run=53212062046; [ "$tag" != next ] || run=53308510910
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+            rm -rf images
+          done
+          bash .github/overlap-duplicates/overlap.sh "$PWD" "$RUNNER_TEMP/overlap" "$MODE"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: overlap-${{ matrix.mode }}
+          path: ${{ runner.temp }}/overlap/out
+          retention-days: 14
