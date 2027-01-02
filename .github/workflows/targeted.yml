@@ -16,15 +16,15 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       max-parallel: 8
       matrix:
         include:
-          - { ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
-          - { ballast: 300, uploaders: 2, slots: 1, attempt: 1 }
-    name: direct (held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
+          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
+          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000', alone: 'false', ballast: 300, uploaders: 2, slots: 1, attempt: 1 }
+    name: owners (alone ${{ matrix.alone }} ${{ matrix.heap }} ${{ matrix.gc }} held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,11 +42,12 @@ jobs:
           PERF_DIRECT: 'true'
           PERF_DIRECT_UPLOADERS: ${{ matrix.uploaders }}
           SAIRO_MIGRATION_PREVIEW_SLOTS: ${{ matrix.slots }}
-          PERF_MAX_HEAP: 1024m
-          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError
+          PERF_MAX_HEAP: ${{ matrix.heap }}
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError ${{ matrix.gc }} -Xlog:gc*=info:file=/tmp/gc.log -Xlog:gc+alloc=trace:file=/tmp/alloc.log:uptime,tags:filecount=0 -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/heap.hprof
+          PERF_DIRECT_ALONE: ${{ matrix.alone }}
           PERF_RESULT_DIR: build/perf-results-large-import
         run: |
           set -euo pipefail
-          trap 'cat build/perf-results-large-import/summary.md || true' EXIT
+          trap 'cat build/perf-results-large-import/summary.md || true; echo GCLOG; head -12 /tmp/gc.log; tail -45 /tmp/gc.log; python3 .github/heap/stalls.py /tmp/alloc.log; python3 .github/heap/short.py; grep -c "Pause Full" /tmp/gc.log || true; grep -E "Pause|Terminating" /tmp/gc.log | tail -5; if test -f /tmp/heap.hprof; then java -Xmx9g .github/heap/HeapOwners.java /tmp/heap.hprof; rm -f /tmp/heap.hprof; fi' EXIT
           nproc; free -m
           bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*DirectImportHeapIntegrationTest' --no-daemon

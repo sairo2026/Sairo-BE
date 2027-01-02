@@ -20,6 +20,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +44,7 @@ import javax.management.openmbean.CompositeData;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -178,7 +180,7 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
         }
         peak.accumulateAndGet(used(), Math::max);
         try {
-          Thread.sleep(live ? 250 : 10);
+          Thread.sleep(live ? 1 : 10);
         } catch (InterruptedException exception) {
           return;
         }
@@ -394,7 +396,80 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
     (answer == 200 ? previews : busyPreviews).incrementAndGet();
   }
 
+  private static long allocated() {
+    return ((com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean())
+        .getTotalThreadAllocatedBytes();
+  }
+
+  private void alone(String name, boolean live, Callable<Void> work) throws Exception {
+    System.gc();
+    long used = HeapWatch.used();
+    long before = allocated();
+    long started = System.nanoTime();
+    long peak;
+    try (var watch = new HeapWatch(live)) {
+      work.call();
+      peak = live ? watch.peakAfterCollection.get() : watch.peak.get();
+    }
+    long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+    long created = allocated() - before;
+    System.gc();
+    PerfReport.line(
+        "| %s | %s | %,d | %d | %d | %d |"
+            .formatted(
+                name,
+                live ? "살아 있는 양" : "할당한 양",
+                millis,
+                live ? 0 : created / MIB,
+                live ? (peak - used) / MIB : 0,
+                (HeapWatch.used() - used) / MIB));
+  }
+
   @Test
+  @EnabledIfEnvironmentVariable(named = "PERF_DIRECT_ALONE", matches = "true")
+  void 한_건씩_쓰는_메모리를_잰다() throws Exception {
+    PerfReport.section("4MB 파일 한 건씩");
+    PerfReport.line("| 작업 | 잰 것 | 시간(ms) | 할당 MB | 늘어난 최고 MB | 끝난 뒤 남은 MB |");
+    PerfReport.line("|---|---|---|---|---|---|");
+    Path sheet = workbook("alone.xlsx", 9_990, 39_000, 11_172);
+    Path text = csv("alone.csv", 3_900_000L, 398);
+    for (boolean live : List.of(false, false, true, true)) {
+      for (Path file : List.of(sheet, text)) {
+        String name = file.getFileName().toString();
+        byte[] content = Files.readAllBytes(file);
+        Cookie office = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+        long[] batch = new long[1];
+        alone(
+            "올리기 " + name,
+            live,
+            () -> {
+              batch[0] = uploadBatch(office, name, content, "CUSTOMER");
+              return null;
+            });
+        confirmMapping(office, batch[0], CUSTOMER_MAPPING);
+        alone(
+            "미리보기 " + name,
+            live,
+            () -> {
+              preview(office, batch[0]);
+              return null;
+            });
+        alone(
+            "실행 " + name,
+            live,
+            () -> {
+              executeBatch(office, batch[0]);
+              while ("EXECUTING".equals(batchStatus(batch[0]))) {
+                Thread.sleep(50);
+              }
+              return null;
+            });
+      }
+    }
+  }
+
+  @Test
+  @DisabledIfEnvironmentVariable(named = "PERF_DIRECT_ALONE", matches = "true")
   void 한_번에_올린_4MB_파일의_올리기와_미리보기와_실행이_겹쳐도_힙이_모자라지_않는다() throws Exception {
     for (int held = 0; held < BALLAST_MB * 64; held++) {
       ballast.add(new byte[MIB / 64 - 16]);
@@ -529,6 +604,25 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
           }
           return null;
         });
+    for (String path : List.of("/actuator/health", "/api/customers")) {
+      jobs.add(
+          () -> {
+            Path answers = Path.of("/tmp/answers.txt");
+            while (working.get()) {
+              long asked = ManagementFactory.getRuntimeMXBean().getUptime();
+              int answer =
+                  mockMvc.perform(authedGet(path, busy)).andReturn().getResponse().getStatus();
+              long answered = ManagementFactory.getRuntimeMXBean().getUptime();
+              Files.writeString(
+                  answers,
+                  "%d %d %d %s%n".formatted(asked, answered - asked, answer, path),
+                  StandardOpenOption.CREATE,
+                  StandardOpenOption.APPEND);
+              Thread.sleep(200);
+            }
+            return null;
+          });
+    }
     return all(jobs);
   }
 
