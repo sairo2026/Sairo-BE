@@ -138,6 +138,12 @@ public class BillingContextService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public void requireSameSubscription(Long officeId, Long subscriptionId) {
+    if (subscriptionId != null && !subscriptionId.equals(requireSubscription(officeId).getId())) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+  }
+
   /** 확정 가격과 다른 기존 좌석 요금표 구매 경로다. 운영에서는 설정으로 닫고 계약 기반 경로만 연다. */
   public void requireLegacyPurchaseAvailable(Subscription subscription) {
     if (!legacyPurchaseAvailable(subscription)) {

@@ -27,6 +27,7 @@ import com.sairo.be.domain.billing.dto.response.SubscriptionPurchaseConsentRespo
 import com.sairo.be.domain.billing.dto.response.SubscriptionStateResponse;
 import com.sairo.be.domain.billing.dto.response.TaxRecipientResponse;
 import com.sairo.be.domain.billing.service.AuthStatusService;
+import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingKeyService;
 import com.sairo.be.domain.billing.service.BillingPlanService;
 import com.sairo.be.domain.billing.service.CancellationService;
@@ -46,6 +47,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -73,6 +75,9 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "BILLING", description = "요금·구독·결제")
 public class BillingController {
 
+  private static final String SUBSCRIPTION_ID_DESCRIPTION =
+      "화면에서 확인한 구독 번호. 로그인한 사무소의 구독과 다르면 409 VERSION_CONFLICT로 거절한다. 보내지 않으면 확인하지 않는다.";
+
   private final BillingPlanService planService;
   private final SubscriptionCurrentService currentService;
   private final BillingKeyService billingKeyService;
@@ -85,6 +90,7 @@ public class BillingController {
   private final DirectPaymentService directPaymentService;
   private final CancellationService cancellationService;
   private final AuthStatusService authStatusService;
+  private final BillingContextService billingContextService;
 
   public BillingController(
       BillingPlanService planService,
@@ -98,7 +104,8 @@ public class BillingController {
       TaxRecipientService taxRecipientService,
       DirectPaymentService directPaymentService,
       CancellationService cancellationService,
-      AuthStatusService authStatusService) {
+      AuthStatusService authStatusService,
+      BillingContextService billingContextService) {
     this.planService = planService;
     this.currentService = currentService;
     this.billingKeyService = billingKeyService;
@@ -111,6 +118,7 @@ public class BillingController {
     this.directPaymentService = directPaymentService;
     this.cancellationService = cancellationService;
     this.authStatusService = authStatusService;
+    this.billingContextService = billingContextService;
   }
 
   @Operation(summary = "요금제 목록", description = "현재 과금 인원 기준 예상 금액과 적용 가격 버전을 함께 돌려준다.")
@@ -152,7 +160,11 @@ public class BillingController {
   @RequiresAccess(AccessPermission.OWNER)
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void deleteBillingKey(
-      @AuthenticationPrincipal StaffPrincipal principal, HttpSession session) {
+      @Parameter(description = SUBSCRIPTION_ID_DESCRIPTION) @RequestParam(required = false)
+          Long subscriptionId,
+      @AuthenticationPrincipal StaffPrincipal principal,
+      HttpSession session) {
+    billingContextService.requireSameSubscription(principal.officeId(), subscriptionId);
     billingKeyService.delete(principal, session);
   }
 
@@ -330,7 +342,11 @@ public class BillingController {
   @PostMapping("/subscriptions/cancel")
   @RequiresAccess(AccessPermission.OWNER)
   public SubscriptionCancelResponse cancelSubscription(
-      @AuthenticationPrincipal StaffPrincipal principal, HttpSession session) {
+      @Parameter(description = SUBSCRIPTION_ID_DESCRIPTION) @RequestParam(required = false)
+          Long subscriptionId,
+      @AuthenticationPrincipal StaffPrincipal principal,
+      HttpSession session) {
+    billingContextService.requireSameSubscription(principal.officeId(), subscriptionId);
     return cancellationService.cancel(principal, session);
   }
 
@@ -338,7 +354,10 @@ public class BillingController {
   @PostMapping("/subscriptions/cancel/withdraw")
   @RequiresAccess(AccessPermission.OWNER)
   public SubscriptionCancelWithdrawResponse withdrawCancellation(
+      @Parameter(description = SUBSCRIPTION_ID_DESCRIPTION) @RequestParam(required = false)
+          Long subscriptionId,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    billingContextService.requireSameSubscription(principal.officeId(), subscriptionId);
     return cancellationService.withdraw(principal);
   }
 

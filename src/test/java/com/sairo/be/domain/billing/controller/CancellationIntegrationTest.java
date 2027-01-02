@@ -21,6 +21,7 @@ class CancellationIntegrationTest extends PaymentTestBase {
 
   private static final String CANCEL = "/api/subscriptions/cancel";
   private static final String WITHDRAW = "/api/subscriptions/cancel/withdraw";
+  private static final String BILLING_KEY_URL = "/api/subscriptions/billing-key";
 
   private Ready active() {
     return ready(
@@ -38,8 +39,9 @@ class CancellationIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.revokedAt").value(nullValue()));
     Map<String, Object> row =
         jdbcTemplate.queryForMap(
-            "SELECT c.effective_at, c.cancelled_by_membership_id, c.revoked_at, s.current_period_end,"
-                + " s.status FROM subscription_cancellation c JOIN subscription s ON s.id = c.subscription_id");
+            "SELECT c.effective_at, c.cancelled_by_membership_id, c.revoked_at,"
+                + " s.current_period_end, s.status FROM subscription_cancellation c JOIN"
+                + " subscription s ON s.id = c.subscription_id");
     assertThat(row.get("effective_at")).isEqualTo(row.get("current_period_end"));
     assertThat(row.get("cancelled_by_membership_id")).isEqualTo(ready.owner().membership().getId());
     assertThat(row.get("revoked_at")).isNull();
@@ -190,7 +192,8 @@ class CancellationIntegrationTest extends PaymentTestBase {
         .isEqualTo("CANCELLED");
     List<Map<String, Object>> consents =
         jdbcTemplate.queryForList(
-            "SELECT agreed FROM subscription_purchase_consent WHERE subscription_id = ? ORDER BY id",
+            "SELECT agreed FROM subscription_purchase_consent WHERE subscription_id = ? ORDER BY"
+                + " id",
             ready.subscriptionId());
     assertThat(consents).extracting(row -> row.get("agreed")).containsExactly(true, false);
     assertThat(
@@ -234,5 +237,70 @@ class CancellationIntegrationTest extends PaymentTestBase {
   void 해지와_철회는_대표만_할_수_있다() throws Exception {
     assertOwnerOnly(postRequest(CANCEL, ""));
     assertOwnerOnly(postRequest(WITHDRAW, ""));
+  }
+
+  @Test
+  void 다른_사무소의_구독_번호로_보낸_해지와_해지_취소와_카드_해제는_409이고_어느_사무소도_바꾸지_않는다() throws Exception {
+    Ready previous = active();
+    Ready current = active();
+    mockMvc
+        .perform(postRequest(CANCEL, "").apply(cookieWithStepUp(previous.owner())))
+        .andExpect(status().isOk());
+    Cookie cookie = cookieWithStepUp(current.owner());
+
+    assertError(
+        mockMvc.perform(
+            postRequest(CANCEL + "?subscriptionId=" + previous.subscriptionId(), "").apply(cookie)),
+        ErrorCode.VERSION_CONFLICT);
+    assertError(
+        mockMvc.perform(
+            deleteRequest(BILLING_KEY_URL + "?subscriptionId=" + previous.subscriptionId())
+                .apply(cookie)),
+        ErrorCode.VERSION_CONFLICT);
+    assertThat(activeCancellations(current)).isZero();
+    assertThat(activeCancellations(previous)).isOne();
+    assertThat(registeredCards()).isEqualTo(2);
+    assertThat(sessionAttribute(cookie, StepUpState.STEP_UP_UNTIL_ATTRIBUTE)).isNotNull();
+
+    mockMvc.perform(postRequest(CANCEL, "").apply(cookie)).andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(
+            postRequest(WITHDRAW + "?subscriptionId=" + previous.subscriptionId(), "")
+                .apply(cookieOf(current.owner()))),
+        ErrorCode.VERSION_CONFLICT);
+    assertThat(activeCancellations(current)).isOne();
+    assertThat(activeCancellations(previous)).isOne();
+  }
+
+  @Test
+  void 내_구독_번호를_보낸_해지와_해지_취소와_카드_해제는_그대로_처리된다() throws Exception {
+    Ready ready = active();
+    String own = "?subscriptionId=" + ready.subscriptionId();
+    mockMvc
+        .perform(postRequest(CANCEL + own, "").apply(cookieWithStepUp(ready.owner())))
+        .andExpect(status().isOk());
+    assertThat(activeCancellations(ready)).isOne();
+    mockMvc
+        .perform(postRequest(WITHDRAW + own, "").apply(cookieOf(ready.owner())))
+        .andExpect(status().isOk());
+    assertThat(activeCancellations(ready)).isZero();
+    mockMvc
+        .perform(deleteRequest(BILLING_KEY_URL + own).apply(cookieWithStepUp(ready.owner())))
+        .andExpect(status().isNoContent());
+    assertThat(registeredCards()).isZero();
+  }
+
+  private int activeCancellations(Ready ready) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM subscription_cancellation WHERE subscription_id = ? AND revoked_at IS"
+            + " NULL",
+        Integer.class,
+        ready.subscriptionId());
+  }
+
+  private int registeredCards() {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM billing_customer WHERE billing_key_encrypted IS NOT NULL",
+        Integer.class);
   }
 }

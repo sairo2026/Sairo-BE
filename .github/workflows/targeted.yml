@@ -53,6 +53,13 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.domain.billing.controller.JanuaryPolicyRead*
+            com.sairo.be.architecture.*
+            com.sairo.be.domain.billing.controller.Cancellation*
+            com.sairo.be.domain.billing.controller.CancelledWhilePaying*
+            com.sairo.be.domain.billing.controller.BillingKeyIntegration*
+            com.sairo.be.domain.office.controller.StaffOwnerOnlyBoundary*
+            com.sairo.be.global.config.OpenApi*
+            com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
           args=()
