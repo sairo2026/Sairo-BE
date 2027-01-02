@@ -171,6 +171,7 @@ public class BillingJobService {
 
   public void runAll(Instant now) {
     recoverInterruptedCharges(now);
+    revokeCancellationsBeforeRestart(now);
     runRefundSubscriptionEnds();
     promotions.runDue(now);
     runTrialEndingNotices(now);
@@ -190,6 +191,17 @@ public class BillingJobService {
     runLateApprovalRefundSweep();
     authSuspensionService.settleRevokedOffices();
     runDailyReconciliation(now);
+  }
+
+  private void revokeCancellationsBeforeRestart(Instant now) {
+    try {
+      int revoked = invoiceIssuer.revokeCancellationsBeforeRestart(now);
+      if (revoked > 0) {
+        log.warn("다시 시작한 구독에 남은 옛 해지를 무효로 바꿨습니다. count={}", revoked);
+      }
+    } catch (RuntimeException e) {
+      log.warn("다시 시작한 구독의 옛 해지를 정리하지 못했습니다.", e);
+    }
   }
 
   /** 전액 환불이 끝난 출시 프로모션 첫 결제 건을 같은 규칙으로 닫는다. 실패해도 청구 주기는 이어간다. */

@@ -73,6 +73,7 @@ public class SeatPlanQuery {
                   WHERE c.office_id = :office
                     AND c.kind IN ('GENERAL_FIRST_PAID', 'LAUNCH_PAID_PROMOTION')
                     AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                    AND NOT billing_flat_rate_contract_ended(c.id)
                   ORDER BY c.member_limit, c.id LIMIT 1)
                 ORDER BY precedence LIMIT 1
             ) term ON true

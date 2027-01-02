@@ -352,16 +352,16 @@ fi
 [[ "$(cat "$mock_steps")" == $'apply 152\nbuild 152' ]]
 rm "$workdir"/*-v150.sql "$workdir"/*-v152.sql "$workdir"/*-v1000.sql
 every='' listed=''
-for number in 150 151 154 156 157 159 160 162 163 165 166 167; do
+for number in 150 151 154 156 157 159 160 162 163 165 166 167 173; do
     add_version "$number" 'apply build' yes
     every+="apply $number"$'\n'"build $number"$'\n'
     listed+="${listed:+,}$number:V${number}__isolated_case.sql"
 done
-plan ok 167
+plan ok 173
 plan failed 166
-[[ "$(bash "$workdir/split-apply.sh" plan 167 | grep -c ' apply build$')" == 12 ]]
-export mock_marker=167 mock_history="$base|$listed" mock_info='167|3|1|1|1|1|1|1|1|1|1'
-for failing in 'apply 150' 'build 166' 'apply 167'; do
+[[ "$(bash "$workdir/split-apply.sh" plan 173 | grep -c ' apply build$')" == 13 ]]
+export mock_marker=173 mock_history="$base|$listed" mock_info='173|3|1|1|1|1|1|1|1|1|1'
+for failing in 'apply 150' 'build 166' 'apply 173'; do
     : > "$mock_steps"
     if mock_failing="$failing" bash "$workdir/split-apply.sh" apply >/dev/null 2>&1 </dev/null; then
         echo "An interrupted grant step was reported as applied: $failing" >&2
@@ -370,6 +370,6 @@ for failing in 'apply 150' 'build 166' 'apply 167'; do
     [[ "$(tail -n 1 "$mock_steps")" == "$failing" ]]
     : > "$mock_steps"
     output=$(bash "$workdir/split-apply.sh" apply 2>&1 </dev/null)
-    [[ "$output" == *'grants applied through V167'* && "$(cat "$mock_steps")" == "${every%$'\n'}" ]]
+    [[ "$output" == *'grants applied through V173'* && "$(cat "$mock_steps")" == "${every%$'\n'}" ]]
 done
 echo "SPLIT_PASS migration history and grant verification fail closed ($trials checks)"

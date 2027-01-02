@@ -20,6 +20,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -38,6 +39,7 @@ public class DirectPaymentService {
       List.of(InvoiceStatus.PROCESSING, InvoiceStatus.VERIFYING);
 
   private final BillingContextService context;
+  private final ResubscriptionAccess resubscriptions;
   private final SubscriptionRepository subscriptionRepository;
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingCustomerRepository customerRepository;
@@ -53,6 +55,7 @@ public class DirectPaymentService {
 
   public DirectPaymentService(
       BillingContextService context,
+      ResubscriptionAccess resubscriptions,
       SubscriptionRepository subscriptionRepository,
       BillingInvoiceRepository invoiceRepository,
       BillingCustomerRepository customerRepository,
@@ -66,6 +69,7 @@ public class DirectPaymentService {
       TransactionTemplate transactionTemplate,
       Clock clock) {
     this.context = context;
+    this.resubscriptions = resubscriptions;
     this.subscriptionRepository = subscriptionRepository;
     this.invoiceRepository = invoiceRepository;
     this.customerRepository = customerRepository;
@@ -88,7 +92,7 @@ public class DirectPaymentService {
             status -> {
               Subscription subscription = lockedSubscription(principal.officeId());
               if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
-                throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+                resubscriptions.requirePayable(principal.officeId(), clock.instant());
               }
               return prepareInvoice(subscription, true, request).getId();
             });
@@ -110,13 +114,37 @@ public class DirectPaymentService {
       StaffPrincipal principal, ConfirmedRetryRequest request) {
     Long officeId = principal.officeId();
     liveChargingGuard.requireChargeAllowed(officeId);
+    long invoiceId =
+        request.invoiceId() != null ? request.invoiceId() : issueConfirmed(officeId, request);
     return respond(
         officeId,
         chargeService.chargeConfirmedRetry(
-            request.invoiceId(), () -> verifyConfirmedRetry(officeId, request)));
+            invoiceId, () -> verifyConfirmedRetry(officeId, invoiceId, request.amount())));
   }
 
-  private void verifyConfirmedRetry(Long officeId, ConfirmedRetryRequest request) {
+  private long issueConfirmed(Long officeId, ConfirmedRetryRequest request) {
+    if (!context.overdueReissueEnabled()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    return transactionTemplate.execute(
+        status -> {
+          Subscription subscription = retryableSubscription(officeId);
+          Instant now = clock.instant();
+          InvoiceIssuer.RetryPeriod shown = invoiceIssuer.retryPeriod(subscription, now);
+          if (shown.invoiceId() != null) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          BillingInvoice invoice = prepareInvoice(subscription, false, null);
+          if (invoice.getAmount() != request.amount()
+              || !TimeRules.displayDate(invoice.getBillingPeriodStart())
+                  .equals(request.startsOn())) {
+            throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+          }
+          return invoice.getId();
+        });
+  }
+
+  private void verifyConfirmedRetry(Long officeId, long invoiceId, long amount) {
     Subscription subscription = retryableSubscription(officeId);
     context.requirePaidRouteAvailable(subscription);
     if (!invoiceRepository
@@ -132,8 +160,9 @@ public class DirectPaymentService {
     BillingInvoice invoice = unpaid.get(0);
     if (!officeId.equals(invoice.getOfficeId())
         || !"SUBSCRIPTION".equals(invoice.getInvoiceKind())
-        || invoice.getId() != request.invoiceId()
-        || invoice.getAmount() != request.amount()) {
+        || invoice.getId() != invoiceId
+        || invoice.getAmount() != amount
+        || invoiceIssuer.replacedByNewConsent(subscription, invoice)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if (consentChecker.findValid(subscription.getId(), invoice.getAmount()).isEmpty()) {
@@ -150,7 +179,8 @@ public class DirectPaymentService {
             || current == SubscriptionStatus.PAST_DUE_RESTRICTED;
     boolean returnPeriod =
         current == SubscriptionStatus.ENDED
-            && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
+            && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now)
+            && !resubscriptions.replacesRetry(officeId);
     if (!pastDue && !returnPeriod) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -193,7 +223,9 @@ public class DirectPaymentService {
             : Optional.empty();
     List<BillingInvoice> unpaid =
         invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
-    if ((firstPayment || subscription.getStatus() == SubscriptionStatus.ENDED)
+    if ((firstPayment
+            || subscription.getStatus() == SubscriptionStatus.ENDED
+            || invoiceIssuer.missingPeriod(subscription, clock.instant()).isPresent())
         && heldOrders.onSubscription(subscription.getId())) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
@@ -203,6 +235,9 @@ public class DirectPaymentService {
       }
       cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get());
     }
+    unpaid.stream()
+        .filter(invoice -> invoiceIssuer.replacedByNewConsent(subscription, invoice))
+        .forEach(BillingInvoice::markCancelled);
     Optional<BillingInvoice> reusable =
         unpaid.stream()
             .filter(BillingInvoice::isUnpaid)
@@ -216,8 +251,9 @@ public class DirectPaymentService {
       return reusable.get();
     }
     Instant now = clock.instant();
+    InvoiceIssuer.IssuePeriod period = invoiceIssuer.issuePeriod(subscription, now);
     return invoiceIssuer
-        .issue(subscription, now, BillingPeriods.boundary(now, 1), now)
+        .issue(subscription, period.startsAt(), period.endsAt(), now)
         .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
   }
 

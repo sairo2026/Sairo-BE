@@ -10,6 +10,7 @@ import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Instant;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -21,26 +22,36 @@ public class PurchaseQuoteService {
   private final PriceScheduleSelector priceSelector;
   private final VatCalculator vatCalculator;
   private final BillingQueryRepository queryRepository;
+  private final InvoiceIssuer invoiceIssuer;
 
   public PurchaseQuoteService(
       BillingContextService context,
       PriceScheduleSelector priceSelector,
       VatCalculator vatCalculator,
-      BillingQueryRepository queryRepository) {
+      BillingQueryRepository queryRepository,
+      InvoiceIssuer invoiceIssuer) {
     this.context = context;
     this.priceSelector = priceSelector;
     this.vatCalculator = vatCalculator;
     this.queryRepository = queryRepository;
+    this.invoiceIssuer = invoiceIssuer;
   }
 
   public Quote quote(Long officeId, Subscription subscription) {
     Instant now = context.now();
-    Instant start = periodStart(subscription, now);
-    boolean anchored = start.isAfter(now);
+    Optional<InvoiceIssuer.IssuePeriod> missing = invoiceIssuer.missingPeriod(subscription, now);
+    Instant start =
+        missing
+            .map(InvoiceIssuer.IssuePeriod::startsAt)
+            .orElseGet(() -> periodStart(subscription, now));
+    boolean anchored = missing.isPresent() || start.isAfter(now);
     int memberCount = context.billableMembers(officeId);
     PriceSelection selection = priceSelector.select(officeId, start);
     long amount = PriceCalculator.monthlyAmount(selection.table(), memberCount);
-    Instant end = BillingPeriods.boundary(start, 1);
+    Instant end =
+        missing
+            .map(InvoiceIssuer.IssuePeriod::endsAt)
+            .orElseGet(() -> BillingPeriods.boundary(start, 1));
     return new Quote(
         PriceCalculator.planFor(memberCount),
         memberCount,

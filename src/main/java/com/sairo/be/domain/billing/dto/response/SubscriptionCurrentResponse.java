@@ -46,12 +46,18 @@ public record SubscriptionCurrentResponse(
     @Schema(description = "정액제 계약으로 확정한 요금제 코드. 정액제 계약이 없으면 null", nullable = true)
         String contractPlan,
     @Schema(
-            description = "지금 재결제하면 이용하게 될 기간과 그다음 결제 예정 시각. canRetryPayment가 false면 null",
+            description =
+                "지금 재결제하면 이용하게 될 기간, 그다음 결제 예정 시각, 결제할 청구서와 금액(원). invoiceId가 null이면 청구서를 새로 만들어"
+                    + " 결제한다. canRetryPayment가 false면 null",
             nullable = true)
         RetryPeriod retryPeriod) {
 
   public record RetryPeriod(
-      OffsetDateTime startsAt, OffsetDateTime endsAt, OffsetDateTime nextChargeAt) {}
+      OffsetDateTime startsAt,
+      OffsetDateTime endsAt,
+      OffsetDateTime nextChargeAt,
+      @Schema(nullable = true) Long invoiceId,
+      @Schema(nullable = true) Long amount) {}
 
   public enum PlanBasis {
     MEMBER_COUNT,
@@ -90,7 +96,8 @@ public record SubscriptionCurrentResponse(
                   "미납이거나 반환 기간인 구독을 지금 다시 결제할 수 없는 까닭. NEW_CONSENT_REQUIRED면 새로 동의한 뒤 결제할 수 있다."
                       + " BILLING_DAY_CHANGED는 오늘이 동의한 결제일이 아니고 지금은 새로 동의받을 수 없는 경우,"
                       + " CONSENT_NOT_RENEWABLE은 유효한 동의가 없고 지금은 새로 동의받을 수 없는 경우라 고객센터로 안내한다."
-                      + " SEAT_LIMIT_EXCEEDED는 이용 인원이 계약 정원을 넘은 경우다. 카드가 없거나 결제를 확인하는 중인 것은 여기에 넣지 않는다",
+                      + " SEAT_LIMIT_EXCEEDED는 이용 인원이 계약 정원을 넘은 경우다. 카드가 없거나 결제를 확인하는 중인 것은 여기에 넣지"
+                      + " 않는다",
               nullable = true)
           InvoiceIssuer.RetryBlockedReason retryBlockedReason) {}
 

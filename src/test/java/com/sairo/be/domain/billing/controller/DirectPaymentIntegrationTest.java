@@ -90,8 +90,9 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.officeId").value(ready.owner().office().getId()));
     Map<String, Object> invoice =
         jdbcTemplate.queryForMap(
-            "SELECT status, amount, supply_amount, vat_amount, vat_rate_bp_snapshot, member_count_snapshot,"
-                + " price_version, billing_period_start, billing_period_end, paid_at FROM billing_invoice");
+            "SELECT status, amount, supply_amount, vat_amount, vat_rate_bp_snapshot,"
+                + " member_count_snapshot, price_version, billing_period_start, billing_period_end,"
+                + " paid_at FROM billing_invoice");
     assertThat(invoice)
         .containsEntry("status", "PAID")
         .containsEntry("amount", 39_900L)
@@ -103,7 +104,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     assertThat(invoice.get("paid_at")).isNotNull();
     Map<String, Object> attempt =
         jdbcTemplate.queryForMap(
-            "SELECT attempt_no, result, pg_order_id, idempotency_key, pg_transaction_id FROM billing_charge_attempt");
+            "SELECT attempt_no, result, pg_order_id, idempotency_key, pg_transaction_id FROM"
+                + " billing_charge_attempt");
     assertThat(attempt).containsEntry("attempt_no", 1).containsEntry("result", "SUCCESS");
     assertThat((String) attempt.get("pg_order_id")).matches("^[A-Za-z0-9_-]{6,64}$");
     assertThat((String) attempt.get("idempotency_key")).matches(UUID_V4);
@@ -111,8 +113,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
         .isEqualTo("stub-payment-" + attempt.get("pg_order_id"));
     Map<String, Object> subscription =
         jdbcTemplate.queryForMap(
-            "SELECT status, current_period_start, current_period_end, cycle_anchor_at, pre_payment_since,"
-                + " version FROM subscription WHERE id = ?",
+            "SELECT status, current_period_start, current_period_end, cycle_anchor_at,"
+                + " pre_payment_since, version FROM subscription WHERE id = ?",
             ready.subscriptionId());
     assertThat(subscription.get("status")).isEqualTo("ACTIVE");
     assertThat(subscription.get("current_period_start"))
@@ -159,6 +161,32 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
                 ready.subscriptionId()))
         .isEqualTo("ENDED");
     assertThat(count("billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 다시_발행을_켜지_않으면_청구서_없는_미납은_시작일을_보내도_결제하지_않는다() throws Exception {
+    Instant due = daysFromNow(-2);
+    Ready ready =
+        ready(
+            seed -> seed.status("PAST_DUE_GRACE").period(daysFromNow(-32), due).pastDueSince(due),
+            true,
+            true);
+
+    mockMvc
+        .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.readiness.retryBlockedReason").value("BILLING_DAY_CHANGED"));
+    assertError(
+        mockMvc.perform(
+            postRequest(
+                    RETRY + "/confirmed",
+                    "{\"amount\":39900,\"startsOn\":\"%s\"}"
+                        .formatted(com.sairo.be.global.support.TimeRules.displayDate(due)))
+                .apply(cookieOf(ready.owner()))),
+        ErrorCode.FEATURE_NOT_OPEN);
+
+    assertThat(count("billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
   }
 
@@ -247,8 +275,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
             ready.owner().user().getId(),
             ready.owner().office().getId());
     jdbcTemplate.update(
-        "INSERT INTO subscription_purchase_consent (subscription_id, user_id, terms_agreement_id, plan,"
-            + " member_count, total_amount_incl_vat, vat_amount, amount_limit, period_start,"
+        "INSERT INTO subscription_purchase_consent (subscription_id, user_id, terms_agreement_id,"
+            + " plan, member_count, total_amount_incl_vat, vat_amount, amount_limit, period_start,"
             + " period_end, next_charge_at, agreed) VALUES (?, ?, ?, 'SOLO', 1, 39900, 3627, 39900,"
             + " now(), now() + interval '30 days', now() + interval '30 days', false)",
         ready.subscriptionId(),
@@ -288,7 +316,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     assertThat(count("billing_invoice")).isEqualTo(1);
     List<Map<String, Object>> attempts =
         jdbcTemplate.queryForList(
-            "SELECT attempt_no, pg_order_id, idempotency_key FROM billing_charge_attempt ORDER BY attempt_no");
+            "SELECT attempt_no, pg_order_id, idempotency_key FROM billing_charge_attempt ORDER BY"
+                + " attempt_no");
     assertThat(attempts).hasSize(2);
     assertThat(attempts.get(1).get("attempt_no")).isEqualTo(2);
     assertThat(attempts.get(1).get("pg_order_id")).isNotEqualTo(attempts.get(0).get("pg_order_id"));
@@ -617,7 +646,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.returnPeriodEndsAt").value(nullValue()));
     Map<String, Object> row =
         jdbcTemplate.queryForMap(
-            "SELECT status, ended_at, cycle_anchor_at, current_period_end FROM subscription WHERE id = ?",
+            "SELECT status, ended_at, cycle_anchor_at, current_period_end FROM subscription WHERE"
+                + " id = ?",
             ready.subscriptionId());
     assertThat(row.get("status")).isEqualTo("ACTIVE");
     assertThat(row.get("ended_at")).isNull();

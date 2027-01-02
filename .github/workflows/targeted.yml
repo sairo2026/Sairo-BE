@@ -6,6 +6,7 @@ on:
       - "work-1229/**"
       - "work-0101/**"
       - "work-0105/billing"
+      - "work-0105/billing-v173"
 
 permissions:
   contents: read
@@ -26,6 +27,8 @@ jobs:
         run: |
           shellcheck deploy/deploy.sh
           python3 deploy/scripts/tests/test_deploy_script.py
+          python3 deploy/scripts/check_grant_bundle.py
+          bash deploy/db-runtime/test-split-status.sh
 
       - name: Set up JDK 21
         id: java
@@ -52,17 +55,28 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.domain.billing.controller.JanuaryPolicyRead*
-            com.sairo.be.architecture.*
+            com.sairo.be.domain.billing.controller.OverdueReissue*
+            com.sairo.be.domain.billing.controller.ResubscribedAfterCancellation*
+            com.sairo.be.domain.billing.controller.DirectPayment*
+            com.sairo.be.domain.billing.controller.StandardPriceFirstPayment*
+            com.sairo.be.domain.billing.controller.GeneralFirstPaid*
+            com.sairo.be.domain.billing.controller.LaunchPaidPromotionIntegration*
+            com.sairo.be.domain.billing.controller.RenewalConsentSafeguard*
+            com.sairo.be.domain.billing.controller.RevokedOfficeSettlement*
+            com.sairo.be.domain.billing.controller.UnapprovedOfficeCharge*
+            com.sairo.be.domain.billing.controller.SubscriptionCurrent*
+            com.sairo.be.domain.billing.controller.PurchaseConsent*
             com.sairo.be.domain.billing.controller.Cancellation*
             com.sairo.be.domain.billing.controller.CancelledWhilePaying*
-            com.sairo.be.domain.billing.controller.BillingKeyIntegration*
             com.sairo.be.domain.billing.controller.OfficeClose*
-            com.sairo.be.domain.billing.controller.LaunchPaidPromotionIntegrationTest.anOfficeClosedByRefund*
-            com.sairo.be.scenario.LaunchScenarioClosure*
-            com.sairo.be.domain.office.controller.StaffOwnerOnlyBoundary*
+            com.sairo.be.domain.billing.service.BillingContextService*
+            com.sairo.be.domain.billing.service.BlockedCharging*
+            com.sairo.be.domain.billing.service.ChargeJobRoutingFailure*
+            com.sairo.be.domain.billing.service.LaunchConversionNoticeGuard*
+            com.sairo.be.schema.V13Upgrade*
+            com.sairo.be.schema.V173Resubscription*
+            com.sairo.be.architecture.*
             com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
           args=()

@@ -407,7 +407,8 @@ public class BillingQueryRepository {
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_contract c WHERE c.office_id = :office"
                 + " AND NOT billing_launch_paid_promotion_withdrawn(c.id)"
-                + " AND NOT billing_launch_paid_promotion_refund_closed(c.id))")
+                + " AND NOT billing_launch_paid_promotion_refund_closed(c.id)"
+                + " AND NOT billing_flat_rate_contract_ended(c.id))")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
@@ -437,6 +438,7 @@ public class BillingQueryRepository {
             "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent pc WHERE pc.office_id ="
                 + " :office AND NOT billing_launch_paid_promotion_withdrawn(pc.contract_id)"
                 + " AND NOT billing_launch_paid_promotion_refund_closed(pc.contract_id)"
+                + " AND NOT billing_flat_rate_contract_ended(pc.contract_id)"
                 + " AND billing_flat_rate_ack_applies(pc.id))")
         .param("office", officeId)
         .query(Boolean.class)
@@ -525,6 +527,7 @@ public class BillingQueryRepository {
                  WHERE c.office_id = :office
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND NOT billing_launch_paid_promotion_refund_closed(c.id)
+                   AND NOT billing_flat_rate_contract_ended(c.id)
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
                         OR (c.kind = 'GENERAL_FIRST_PAID'
                             AND billing_general_first_paid_open(c.office_id))
@@ -565,6 +568,7 @@ public class BillingQueryRepository {
                    AND billing_flat_rate_ack_applies(pc.id)
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND NOT billing_launch_paid_promotion_refund_closed(c.id)
+                   AND NOT billing_flat_rate_contract_ended(c.id)
                    AND bc.billing_key_encrypted IS NOT NULL
                    AND bc.billing_key_pg_environment = pc.billing_key_environment
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
@@ -587,6 +591,7 @@ public class BillingQueryRepository {
               FROM billing_flat_rate_contract
              WHERE office_id = :office AND NOT billing_launch_paid_promotion_withdrawn(id)
                AND NOT billing_launch_paid_promotion_refund_closed(id)
+               AND NOT billing_flat_rate_contract_ended(id)
              ORDER BY (kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, id LIMIT 1
             """)
         .param("office", officeId)
@@ -618,6 +623,7 @@ public class BillingQueryRepository {
              WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                AND NOT billing_launch_paid_promotion_refund_closed(c.id)
+               AND NOT billing_flat_rate_contract_ended(c.id)
             """)
         .param("office", officeId)
         .query(
@@ -645,6 +651,7 @@ public class BillingQueryRepository {
               JOIN subscription s ON s.id = b.subscription_id AND s.office_id = b.office_id
              WHERE s.status = 'ACTIVE' AND s.current_period_end = b.free_period_ends_at
                AND b.free_period_ends_at > :now AND b.free_period_ends_at <= :until
+               AND NOT billing_flat_rate_contract_ended(b.contract_id)
             """)
         .param("now", java.sql.Timestamp.from(now))
         .param("until", java.sql.Timestamp.from(until))
@@ -829,6 +836,7 @@ public class BillingQueryRepository {
                  WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND NOT billing_launch_paid_promotion_refund_closed(c.id)
+                   AND NOT billing_flat_rate_contract_ended(c.id)
                    AND NOT EXISTS (
                        SELECT FROM billing_launch_paid_promotion_benefit b
                         WHERE b.contract_id = c.id))
@@ -1066,6 +1074,30 @@ public class BillingQueryRepository {
       result.put((Long) row[0], new RefundSums((Long) row[1], (Long) row[2]));
     }
     return result;
+  }
+
+  public int revokeCancellationsBeforeRestart(Long subscriptionId, Instant now) {
+    return jdbcClient
+        .sql(
+            """
+            UPDATE subscription_cancellation c SET revoked_at = :now
+             WHERE (CAST(:subscription AS bigint) IS NULL
+                    OR c.subscription_id = CAST(:subscription AS bigint))
+               AND c.revoked_at IS NULL AND c.effective_at <= :now
+               AND EXISTS (
+                   SELECT FROM subscription s
+                    WHERE s.id = c.subscription_id AND s.status <> 'ENDED'
+                      AND s.current_period_end > c.effective_at)
+               AND EXISTS (
+                   SELECT FROM billing_charge_attempt a
+                     JOIN billing_invoice i ON i.id = a.invoice_id
+                    WHERE i.subscription_id = c.subscription_id AND i.invoice_kind = 'SUBSCRIPTION'
+                      AND a.result = 'SUCCESS'
+                      AND a.attempted_at >= GREATEST(c.requested_at, c.effective_at))
+            """)
+        .param("subscription", subscriptionId, java.sql.Types.BIGINT)
+        .param("now", java.sql.Timestamp.from(now))
+        .update();
   }
 
   public Optional<Instant> findActiveCancellationEffectiveAt(long subscriptionId) {

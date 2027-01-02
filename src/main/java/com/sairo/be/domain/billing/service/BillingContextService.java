@@ -30,6 +30,7 @@ public class BillingContextService {
   private final boolean legacyPurchaseEnabled;
   private final LiveBillingOpenings openings;
   private final boolean revokedOfficeSettlementEnabled;
+  private final boolean overdueReissueEnabled;
 
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -100,6 +101,7 @@ public class BillingContextService {
         launchPaidPromotionTestOfficeIds,
         legacyPurchaseEnabled,
         openings,
+        false,
         false);
   }
 
@@ -117,8 +119,10 @@ public class BillingContextService {
       @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled,
       LiveBillingOpenings openings,
       @Value("${sairo.billing.revoked-office-settlement-enabled:false}")
-          boolean revokedOfficeSettlementEnabled) {
+          boolean revokedOfficeSettlementEnabled,
+      @Value("${sairo.billing.overdue-reissue-enabled:false}") boolean overdueReissueEnabled) {
     this.openings = openings;
+    this.overdueReissueEnabled = overdueReissueEnabled;
     this.revokedOfficeSettlementEnabled = revokedOfficeSettlementEnabled;
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
@@ -149,6 +153,10 @@ public class BillingContextService {
     if (!legacyPurchaseAvailable(subscription)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
+  }
+
+  boolean overdueReissueEnabled() {
+    return overdueReissueEnabled;
   }
 
   boolean allowsNewLegacyPurchase() {

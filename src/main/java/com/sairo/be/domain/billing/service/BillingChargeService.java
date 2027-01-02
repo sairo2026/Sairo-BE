@@ -1698,7 +1698,12 @@ public class BillingChargeService {
           // 접수에 실패하면 승인 반영도 함께 되돌아가 시도가 확인 중으로 남고, 기존 결제 결과 확인이 다시 반영한다.
           lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);
         } else {
+          boolean restarted = subscription.getStatus() == SubscriptionStatus.ENDED;
           transitions.onPaid(subscription, invoice);
+          if (restarted) {
+            attemptRepository.flush();
+            queryRepository.revokeCancellationsBeforeRestart(subscriptionId, now);
+          }
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
           if (firstPromotion) {
             launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now, firstApproval);
@@ -1732,8 +1737,14 @@ public class BillingChargeService {
               attempt.getAttemptNo()
                   - attemptRepository.countByInvoiceIdAndFailureReason(
                       invoiceId, FailureCategories.NOT_SENT);
-          invoice.markFailed(FailureCategories.nextRetryAt(invoice.getDueAt(), sentNo, category));
-          if (sentNo == 1 && !stopped) {
+          boolean issuedAfterOverdue =
+              subscription.getPastDueSince() != null
+                  && invoice.getDueAt().isAfter(subscription.getPastDueSince());
+          invoice.markFailed(
+              issuedAfterOverdue
+                  ? null
+                  : FailureCategories.nextRetryAt(invoice.getDueAt(), sentNo, category));
+          if (sentNo == 1 && !stopped && !issuedAfterOverdue) {
             noticeDispatcher.paymentFailed(
                 invoice.getOfficeId(), invoice.getAmount(), FailureCategories.label(category));
           }

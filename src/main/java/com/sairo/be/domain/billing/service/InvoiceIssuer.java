@@ -79,6 +79,10 @@ public class InvoiceIssuer {
     return queryRepository.renewalStoppedByLateFirstPayment(subscriptionId);
   }
 
+  public int revokeCancellationsBeforeRestart(Instant now) {
+    return queryRepository.revokeCancellationsBeforeRestart(null, now);
+  }
+
   public StoppedSubscriptions stoppedByUnapprovedOffice(Instant now) {
     return queryRepository.stoppedByUnapprovedOffice(now);
   }
@@ -113,14 +117,66 @@ public class InvoiceIssuer {
     return consentChecker.chargeRefusal(subscription, invoice).isPresent();
   }
 
-  public record RetryPeriod(Instant startsAt, Instant endsAt) {}
+  public record RetryPeriod(Instant startsAt, Instant endsAt, Long invoiceId, Long amount) {}
 
   public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
     return newestUnpaid(subscription)
         .map(
             invoice ->
-                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
-        .orElseGet(() -> new RetryPeriod(now, BillingPeriods.boundary(now, 1)));
+                new RetryPeriod(
+                    invoice.getBillingPeriodStart(),
+                    invoice.getBillingPeriodEnd(),
+                    invoice.getId(),
+                    invoice.getAmount()))
+        .orElseGet(
+            () -> {
+              IssuePeriod period = issuePeriod(subscription, now);
+              IssueCommand command = check(subscription, period.startsAt()).command();
+              return new RetryPeriod(
+                  period.startsAt(),
+                  period.endsAt(),
+                  null,
+                  command == null ? null : command.amount());
+            });
+  }
+
+  record IssuePeriod(Instant startsAt, Instant endsAt) {}
+
+  IssuePeriod issuePeriod(Subscription subscription, Instant now) {
+    return missingPeriod(subscription, now)
+        .orElseGet(() -> new IssuePeriod(now, BillingPeriods.boundary(now, 1)));
+  }
+
+  Optional<IssuePeriod> missingPeriod(Subscription subscription, Instant now) {
+    boolean pastDue =
+        subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
+            || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED;
+    Instant startsAt = subscription.getCurrentPeriodEnd();
+    if (!context.overdueReissueEnabled()
+        || !pastDue
+        || startsAt == null
+        || startsAt.isAfter(now)
+        || newestUnpaid(subscription).isPresent()
+        || invoiceRepository
+            .findBySubscriptionIdAndBillingPeriodStart(subscription.getId(), startsAt)
+            .isPresent()) {
+      return Optional.empty();
+    }
+    Instant endsAt = BillingJobService.nextBoundary(subscription.getCycleAnchorAt(), startsAt);
+    return endsAt.isAfter(now) ? Optional.of(new IssuePeriod(startsAt, endsAt)) : Optional.empty();
+  }
+
+  boolean replacedByNewConsent(Subscription subscription, BillingInvoice invoice) {
+    return context.overdueReissueEnabled()
+        && subscription.getStatus() == SubscriptionStatus.ENDED
+        && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && !queryRepository.hasFlatRateContract(subscription.getOfficeId())
+        && consentChecker
+            .latest(subscription.getId())
+            .filter(SubscriptionPurchaseConsent::isAgreed)
+            .filter(consent -> !consent.getId().equals(invoice.getPurchaseConsentId()))
+            .filter(consent -> consent.getRecordedAt().isAfter(invoice.getCreatedAt()))
+            .isPresent();
   }
 
   private Optional<BillingInvoice> newestUnpaid(Subscription subscription) {
@@ -128,6 +184,7 @@ public class InvoiceIssuer {
         .findBySubscriptionIdAndStatusIn(
             subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
         .stream()
+        .filter(invoice -> !replacedByNewConsent(subscription, invoice))
         .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
   }
 
@@ -142,7 +199,10 @@ public class InvoiceIssuer {
             invoice ->
                 !BillingChargeService.isSupportedPgAmount(invoice.getAmount())
                     || chargeRefused(subscription, invoice))
-        .orElseGet(() -> check(subscription, now).gate() != IssueGate.READY);
+        .orElseGet(
+            () ->
+                check(subscription, issuePeriod(subscription, now).startsAt()).gate()
+                    != IssueGate.READY);
   }
 
   public enum RetryBlockedReason {
@@ -175,7 +235,10 @@ public class InvoiceIssuer {
     }
     Long officeId = subscription.getOfficeId();
     Optional<BillingInvoice> invoice = newestUnpaid(subscription);
-    Instant periodStart = invoice.map(BillingInvoice::getBillingPeriodStart).orElse(now);
+    Instant periodStart =
+        invoice
+            .map(BillingInvoice::getBillingPeriodStart)
+            .orElseGet(() -> issuePeriod(subscription, now).startsAt());
     Long consentId =
         invoice
             .map(BillingInvoice::getPurchaseConsentId)
@@ -199,7 +262,7 @@ public class InvoiceIssuer {
     }
     if (invoice
             .map(unpaid -> consentChecker.needsAnotherInvoice(subscription, unpaid))
-            .orElseGet(() -> restartsWhilePastDue(subscription, now))
+            .orElseGet(() -> restartsWhilePastDue(subscription, periodStart))
         || consentChecker.changesAgreedBillingDay(subscription, consentId, periodStart)) {
       return Optional.of(RetryBlockedReason.BILLING_DAY_CHANGED);
     }

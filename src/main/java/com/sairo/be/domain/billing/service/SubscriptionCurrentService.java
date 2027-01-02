@@ -39,6 +39,7 @@ public class SubscriptionCurrentService {
   public static final String PURCHASE_TERMS_CODE = "SUBSCRIPTION_PURCHASE";
 
   private final BillingContextService context;
+  private final ResubscriptionAccess resubscriptions;
   private final PriceScheduleSelector priceSelector;
   private final PurchaseQuoteService purchaseQuote;
   private final BillingQueryRepository queryRepository;
@@ -55,6 +56,7 @@ public class SubscriptionCurrentService {
 
   public SubscriptionCurrentService(
       BillingContextService context,
+      ResubscriptionAccess resubscriptions,
       PriceScheduleSelector priceSelector,
       PurchaseQuoteService purchaseQuote,
       BillingQueryRepository queryRepository,
@@ -69,6 +71,7 @@ public class SubscriptionCurrentService {
       InvoiceIssuer invoiceIssuer,
       BillingChargeService chargeService) {
     this.context = context;
+    this.resubscriptions = resubscriptions;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
     this.queryRepository = queryRepository;
@@ -194,7 +197,7 @@ public class SubscriptionCurrentService {
         status == SubscriptionStatus.ENDED
             && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
     boolean retryTarget =
-        (pastDue || inReturnPeriod)
+        (pastDue || (inReturnPeriod && !resubscriptions.replacesRetry(officeId)))
             && chargeService.canChargeRegisteredCard(subscription)
             && !invoiceIssuer.retryRefused(subscription, now);
 
@@ -211,7 +214,9 @@ public class SubscriptionCurrentService {
     Optional<LatestInvoiceRow> latest = queryRepository.findLatestInvoice(officeId);
     List<Long> onHold =
         heldOrders.invoicesBlockingPayment(
-            subscription.getId(), !pastDue && status != SubscriptionStatus.ACTIVE);
+            subscription.getId(),
+            (!pastDue && status != SubscriptionStatus.ACTIVE)
+                || invoiceIssuer.missingPeriod(subscription, now).isPresent());
     boolean validConsent =
         hasPrice
             && hasValidConsent(subscription, consentAmount)
@@ -284,7 +289,9 @@ public class SubscriptionCurrentService {
     return new SubscriptionCurrentResponse.RetryPeriod(
         toDisplayOffset(period.startsAt()),
         toDisplayOffset(period.endsAt()),
-        toDisplayOffset(period.endsAt()));
+        toDisplayOffset(period.endsAt()),
+        period.invoiceId(),
+        period.amount());
   }
 
   private static SubscriptionCurrentResponse.LatestInvoice latestInvoice(

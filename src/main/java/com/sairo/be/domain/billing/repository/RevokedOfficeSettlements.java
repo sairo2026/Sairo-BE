@@ -30,7 +30,8 @@ public class RevokedOfficeSettlements {
              EXISTS (SELECT 1 FROM billing_flat_rate_contract c
                       WHERE c.office_id = s.office_id AND c.kind = 'LAUNCH_PAID_PROMOTION'
                         AND NOT billing_launch_paid_promotion_withdrawn(c.id)
-                        AND NOT billing_launch_paid_promotion_refund_closed(c.id)) AS promotion,
+                        AND NOT billing_launch_paid_promotion_refund_closed(c.id)
+                        AND NOT billing_flat_rate_contract_ended(c.id)) AS promotion,
              EXISTS (SELECT 1 FROM billing_invoice i
                       WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
                         AND i.status IN ('PAID', 'PARTIALLY_REFUNDED')

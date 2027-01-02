@@ -26,6 +26,9 @@ public class LateFirstPayments {
         FROM subscription s
         JOIN billing_invoice i ON i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
         LEFT JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = i.id
+        LEFT JOIN LATERAL (
+             SELECT max(c.confirmed_at) AS started_at FROM billing_flat_rate_contract c
+              WHERE c.office_id = s.office_id AND c.contract_round > 1) again ON TRUE
         JOIN LATERAL (
              SELECT max(GREATEST(i.paid_at, a.resolved_at)) AS confirmed_at
                FROM billing_charge_attempt a
@@ -33,11 +36,14 @@ public class LateFirstPayments {
                 AND a.attempted_at <= GREATEST(i.paid_at, a.resolved_at) - make_interval(secs => :late)
         ) late ON late.confirmed_at IS NOT NULL
        WHERE s.status = 'ACTIVE' AND i.paid_at IS NOT NULL
+         AND (again.started_at IS NULL OR i.billing_period_start >= again.started_at)
          AND s.current_period_end <= COALESCE(b.free_period_ends_at, i.service_period_end, i.billing_period_end)
          AND NOT EXISTS (
              SELECT 1 FROM billing_invoice earlier
               WHERE earlier.subscription_id = s.id AND earlier.invoice_kind = 'SUBSCRIPTION'
-                AND earlier.id <> i.id AND earlier.paid_at < i.paid_at)
+                AND earlier.id <> i.id AND earlier.paid_at < i.paid_at
+                AND (again.started_at IS NULL
+                     OR earlier.billing_period_start >= again.started_at))
       """;
 
   private final JdbcClient jdbcClient;
