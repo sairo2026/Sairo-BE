@@ -90,10 +90,6 @@ public class CustomerMergeService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     sendLock.holdToChangeRefusal(principal.officeId());
-    advisoryLock.lockAllForTransaction(
-        List.of(
-            CustomerScheduleLock.key(principal.officeId(), primaryId),
-            CustomerScheduleLock.key(principal.officeId(), mergedId)));
     guard.find(principal.officeId(), primaryId);
     guard.find(principal.officeId(), mergedId);
     Customer primary;
@@ -114,6 +110,10 @@ public class CustomerMergeService {
     if (merged.getVersion() != mergedVersion) {
       throw BusinessException.versionConflict(merged.getVersion());
     }
+    advisoryLock.lockAllForTransaction(
+        List.of(
+            CustomerScheduleLock.key(principal.officeId(), primaryId),
+            CustomerScheduleLock.key(principal.officeId(), mergedId)));
     List<Long> primarySet = readRepository.mergedSet(principal.officeId(), primaryId);
     List<Long> mergedSet = readRepository.mergedSet(principal.officeId(), mergedId);
     reclassifyFirstInquiries(principal, primarySet, mergedSet, keepFirstInquiryId);

@@ -6,7 +6,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.visit.service.ScheduleLockKeys;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
 
   @Autowired private TransactionTemplate transaction;
+  @Autowired private AdvisoryLock advisoryLock;
 
   private record Duplicates(SelectionFixture confirmed, SelectionFixture pending) {}
 
@@ -97,6 +100,32 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
     assertThat(scheduleItemCount(two.pending().coordinationId())).isEqualTo(1);
     assertThat(mergedCustomers(two)).isZero();
     assertError(merged, ErrorCode.SCHEDULE_CONFLICT);
+  }
+
+  @Test
+  void 병합은_고객_행을_기다리는_동안_방문_일정_키를_잡고_있지_않는다() throws Exception {
+    Duplicates two = duplicates();
+    long office = two.confirmed().base().owner().office().getId();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      transaction.executeWithoutResult(
+          held -> {
+            lockRow("customer", two.confirmed().base().customer());
+            lockRow("customer", two.pending().base().customer());
+            Future<ResultActions> merging = pool.submit(() -> merge(two, true));
+            awaitWaiting(1, List.of(merging));
+            assertThat(merging.isDone()).isFalse();
+            for (SelectionFixture each : List.of(two.confirmed(), two.pending())) {
+              assertThat(
+                      advisoryLock.tryLockForTransaction(
+                          ScheduleLockKeys.customer(office, each.base().customer())))
+                  .isTrue();
+            }
+          });
+    } finally {
+      pool.shutdown();
+      assertThat(pool.awaitTermination(60, TimeUnit.SECONDS)).isTrue();
+    }
   }
 
   @Test
