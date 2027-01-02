@@ -28,6 +28,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -142,6 +143,10 @@ public class ImportLargeUploadService {
     if (sheetName != null) {
       body.put("sheetName", sheetName);
     }
+    boolean confirmed = Boolean.TRUE.equals(request.confirmDuplicate());
+    if (confirmed) {
+      body.put("confirmDuplicate", true);
+    }
     ImportSessionService.Receipt receipt =
         idempotentRequests.execute(
             principal,
@@ -151,7 +156,15 @@ public class ImportLargeUploadService {
             ImportSessionService.Receipt.class,
             () ->
                 new ImportSessionService.Receipt(
-                    open(principal, request.sessionId(), type, fileName, size, sha256, sheetName)));
+                    open(
+                        principal,
+                        request.sessionId(),
+                        type,
+                        fileName,
+                        size,
+                        sha256,
+                        sheetName,
+                        confirmed)));
     return view(own(principal, receipt.id(), false));
   }
 
@@ -162,7 +175,8 @@ public class ImportLargeUploadService {
       String fileName,
       long size,
       String sha256,
-      String sheetName) {
+      String sheetName,
+      boolean confirmed) {
     lockSlots(principal);
     Optional<Upload> resumable =
         uploads.findResumable(
@@ -175,6 +189,9 @@ public class ImportLargeUploadService {
             sheetName);
     if (resumable.isPresent()) {
       return resumable.get().id();
+    }
+    if (!confirmed) {
+      requireNotUploaded(principal, requestedSessionId, type, size, sha256);
     }
     requireSlot(principal);
     long sessionId;
@@ -203,6 +220,19 @@ public class ImportLargeUploadService {
             (int) ((size + partBytes - 1) / partBytes),
             sheetName),
         clock.instant());
+  }
+
+  private void requireNotUploaded(
+      StaffPrincipal principal, Long sessionId, ImportTargetType type, long size, String sha256) {
+    uploads
+        .findDuplicate(
+            principal.officeId(), principal.membershipId(), type, size, sha256, sessionId)
+        .ifPresent(
+            existing -> {
+              throw BusinessException.withDetails(
+                  ErrorCode.IMPORT_UPLOAD_ALREADY_EXISTS,
+                  Map.of("existingUploadId", existing.id(), "existingStatus", existing.status()));
+            });
   }
 
   private void lockSlots(StaffPrincipal principal) {
@@ -331,7 +361,8 @@ public class ImportLargeUploadService {
           guard.requirePermission(principal, null);
           Upload upload = own(principal, uploadId, true);
           guard.requireTypeAllowed(principal, upload.targetType());
-          if ("COMPLETED".equals(upload.status())) {
+          if ("COMPLETED".equals(upload.status())
+              || policy.enabled() && "SPLITTING".equals(upload.status())) {
             throw new BusinessException(ErrorCode.INVALID_TRANSITION);
           }
           uploads.cancel(uploadId, clock.instant());

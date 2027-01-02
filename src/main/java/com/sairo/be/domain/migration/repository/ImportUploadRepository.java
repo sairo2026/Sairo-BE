@@ -179,6 +179,35 @@ public class ImportUploadRepository {
         .optional();
   }
 
+  public Optional<Upload> findDuplicate(
+      long officeId,
+      long membershipId,
+      ImportTargetType type,
+      long size,
+      String sha256,
+      Long sessionId) {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM import_upload u WHERE office_id = :office AND membership_id = :member"
+                + " AND (status IN ('SPLITTING', 'COMPLETED') OR created_files > 0"
+                + " OR status = 'FAILED' AND failure_code IN ('INTERNAL_ERROR', 'SHEET_REQUIRED'))"
+                + " AND target_type = :type AND file_size = :size AND file_sha256 = :sha"
+                + (sessionId == null
+                    ? " AND EXISTS (SELECT 1 FROM import_session s WHERE s.id = u.session_id"
+                        + " AND s.auto_created)"
+                    : " AND session_id = :session")
+                + " ORDER BY id DESC LIMIT 1")
+        .param("office", officeId)
+        .param("member", membershipId)
+        .param("type", type.name())
+        .param("size", size)
+        .param("sha", sha256)
+        .param("session", sessionId)
+        .query(ImportUploadRepository::map)
+        .optional();
+  }
+
   public List<Upload> findBySession(long sessionId, int limit, boolean excludeContracts) {
     return jdbc.sql(
             "SELECT "

@@ -54,7 +54,9 @@ public class ImportUploadController {
       description =
           "CSV·XLSX, 기본 최대 50MB·100만 줄. 지금 한도는 이력의 largeUpload.maxBytes로 알린다. 압축을 푼 시트가"
               + " 64MB를 넘는 XLSX는 XLSX_TOO_LARGE로 끝나므로 CSV로 저장해 올린다. 같은 직원이 같은 내용으로 다시"
-              + " 부르면 진행 중인 올리기를 돌려준다. 다 받은 뒤 1만 줄 이하 파일로 나눠 묶음에 넣는다.")
+              + " 부르면 진행 중인 올리기를 돌려준다. 이미 나누기를 시작했거나 끝난 같은 파일은 409"
+              + " IMPORT_UPLOAD_ALREADY_EXISTS와 existingUploadId·existingStatus로 알리며, 사용자가 확인하면"
+              + " confirmDuplicate를 true로 보낸다. 다 받은 뒤 1만 줄 이하 파일로 나눠 묶음에 넣는다.")
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
@@ -118,7 +120,7 @@ public class ImportUploadController {
     return service.complete(principal, uploadId, request == null ? null : request.sheetName());
   }
 
-  @Operation(summary = "큰 이전 파일 올리기 취소", description = "이미 만들어진 파일은 묶음에 남는다.")
+  @Operation(summary = "큰 이전 파일 올리기 취소", description = "나누는 중에는 409다. 이미 만들어진 파일은 묶음에 남는다.")
   @DeleteMapping("/{uploadId}")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void cancel(
