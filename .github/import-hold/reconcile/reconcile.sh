@@ -61,6 +61,10 @@ expect "upgraded state" "$(state upgraded)" "169 0 sairo-split-grants-through=16
 for db in base upgraded; do
   echo "== $db"
   read_items "$db" | tee "$out/$db-before.txt"
+  admin "$db" < "$folder/before-m-writers.sql" > "$out/$db-writers.txt"
+  cat "$out/$db-writers.txt"
+  expect "$db forecast lines" "$(grep -cE '^(A[1-4]|B1|C1|R[1-3]) .*[|][0-9]+$' "$out/$db-writers.txt")" 9
+  expect "$db forecast end" "$(tail -n 1 "$out/$db-writers.txt" | cut -d'|' -f1)" "end reached"
   faults "$db"
   read_items "$db" > "$out/$db-after.txt"
   diff "$out/$db-before.txt" "$out/$db-after.txt" | sed -n 's/^> //p' | grep -v '|total|' | sort > "$out/$db-added.txt" || true
@@ -68,6 +72,9 @@ for db in base upgraded; do
   for kind in F1 F2 F3 F4 F5 F6; do
     expect "$db $kind total" "$(grep "^$kind .*|total|" "$out/$db-after.txt" | cut -d'|' -f3)" "$(grep "^$kind " "$out/$db-after.txt" | grep -vc '|total|')"
   done
+  admin "$db" < "$folder/before-m-writers.sql" > "$out/$db-writers-after.txt"
+  expect "$db running import is seen" "$(grep '^C1 ' "$out/$db-writers-after.txt" | cut -d'|' -f2)" "$(($(grep '^C1 ' "$out/$db-writers.txt" | cut -d'|' -f2) + 1))"
+  expect "$db running charge is seen" "$(grep '^A4 ' "$out/$db-writers-after.txt" | cut -d'|' -f2)" "$(($(grep '^A4 ' "$out/$db-writers.txt" | cut -d'|' -f2) + 1))"
   expect "$db end" "$(tail -n 1 "$out/$db-after.txt")" "end reached"
 done
 printf '%s\n' "${failures[@]+"${failures[@]}"}"
