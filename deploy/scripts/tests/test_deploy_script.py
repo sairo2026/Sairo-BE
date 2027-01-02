@@ -3223,7 +3223,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_DB_RUNTIME_MODE=MEMBER", member)
         self.assertIn("SAIRO_BATCH_ENABLED=false", member)
         self.assertIn("SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false", member)
-        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000", member)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1024m -XX:+ExitOnOutOfMemoryError -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000", member)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10", member)
         self.assertFalse(
             [line for line in member if line.startswith("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=")]
@@ -4565,14 +4565,14 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_split_deploy_refuses_before_migration_when_both_runtimes_cannot_overlap(self):
-        self.prepare_split_nginx(port="8080", memory_mb=2100)
+        self.prepare_split_nginx(port="8080", memory_mb=2500)
         self.set_healthy(NEW_TAG, OLD_TAG)
         self.enable_split()
 
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("2100MB available, 2200MB needed", result.stderr)
+        self.assertIn("2500MB available, 2600MB needed", result.stderr)
         self.assertNotIn("run --rm migrate", self.docker_log())
         self.assertEqual(self.started(), [])
         self.assertEqual(self.stopped(), [])
