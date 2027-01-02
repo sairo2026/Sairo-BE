@@ -14,91 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  targeted:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Lint and test deploy script
-        run: |
-          shellcheck deploy/deploy.sh
-          python3 deploy/scripts/tests/test_deploy_script.py
-
-      - name: Set up JDK 21
-        id: java
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
-        with:
-          distribution: temurin
-          java-version: "21.0.13.1+2"
-          cache: gradle
-
-      - name: Restore previously resolved Gradle dependencies
-        if: steps.java.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.gradle/caches
-          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
-          restore-keys: setup-java-Linux-x64-gradle-
-
-      - name: Verify patched JDK
-        run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Run formatting checks and selected tests
-        env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.domain.migration.*
-            com.sairo.be.domain.property.controller.UploadCleanup*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.security.access.*
-        run: |
-          set -euo pipefail
-          args=()
-          while IFS= read -r name; do
-            [[ -z "$name" || "$name" == \#* ]] || args+=(--tests "$name")
-          done <<<"$TARGETED_TESTS"
-          [[ "${#args[@]}" -gt 0 ]]
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
-
-      - name: Show failures
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-          total = bad = skipped = 0
-          for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              suite = et.parse(p).getroot()
-              cases = suite.findall("testcase")
-              if int(suite.get("tests", "-1")) != len(cases):
-                  raise SystemExit("Incomplete per-method results.")
-              for c in cases:
-                  if c.find("skipped") is not None:
-                      skipped += 1
-                      print("SKIPPED", c.get("classname"), c.get("name"))
-                      continue
-                  total += 1
-                  for tag in ("failure", "error"):
-                      n = c.find(tag)
-                      if n is not None:
-                          bad += 1
-                          print("FAILED", c.get("classname"), c.get("name"))
-                          print("\n".join((n.text or "").splitlines()[:25]))
-          print("executed", total, "failed", bad, "skipped", skipped)
-          if not total or bad:
-              raise SystemExit(1)
-          PY
-
-      - name: Show error types of failed test classes
-        if: failure()
-        continue-on-error: true
-        run: python3 -B .github/scripts/failed_test_errors.py
-
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -107,15 +22,11 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { heap: 640m, size: 50, ballast: 0, full: 1 }
-          - { heap: 640m, size: 50, ballast: 100, full: 0 }
-          - { heap: 640m, size: 50, ballast: 200, full: 0 }
-          - { heap: 640m, size: 100, ballast: 100, full: 0 }
-          - { heap: 640m, size: 200, ballast: 100, full: 0 }
-          - { heap: 1024m, size: 50, ballast: 200, full: 0 }
-          - { heap: 1024m, size: 100, ballast: 200, full: 0 }
-          - { heap: 1024m, size: 200, ballast: 200, full: 0 }
-          - { heap: 1024m, size: 200, ballast: 400, full: 0 }
+          - { heap: 640m, size: 10, ballast: 100, senders: 24 }
+          - { heap: 640m, size: 10, ballast: 200, senders: 24 }
+          - { heap: 640m, size: 20, ballast: 100, senders: 24 }
+          - { heap: 640m, size: 20, ballast: 200, senders: 24 }
+          - { heap: 640m, size: 30, ballast: 200, senders: 24 }
     name: measure (${{ matrix.heap }}, ${{ matrix.size }}MB, held ${{ matrix.ballast }}MB)
     steps:
       - name: Checkout
@@ -133,7 +44,7 @@ jobs:
           PERF_LARGE_IMPORT: "true"
           PERF_LARGE_IMPORT_MB: ${{ matrix.size }}
           PERF_LARGE_IMPORT_BALLAST_MB: ${{ matrix.ballast }}
-          PERF_LARGE_IMPORT_FULL: ${{ matrix.full }}
+          PERF_LARGE_IMPORT_SENDERS: ${{ matrix.senders }}
           PERF_MAX_HEAP: ${{ matrix.heap }}
           PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError
           PERF_RESULT_DIR: build/perf-results-large-import

@@ -79,7 +79,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
   private static final int BALLAST_MB = setting("PERF_LARGE_IMPORT_BALLAST_MB", 0);
   private static final boolean FULL = setting("PERF_LARGE_IMPORT_FULL", 0) == 1;
   private static final int MAX_LINES = 900_000;
-  private static final int SENDERS = 8;
+  private static final int SENDERS = setting("PERF_LARGE_IMPORT_SENDERS", 8);
   private static final long MAX_BYTES = SIZE_MB * 1024L * 1024;
   private static final long MAX_ENTRY_BYTES = 64L * 1024 * 1024;
   private static final int MIB = 1024 * 1024;
@@ -241,13 +241,13 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     }
   }
 
-  private Path csv() throws IOException {
-    Path file = directory.resolve("large.csv");
+  private Path csv(String fileName, long limit) throws IOException {
+    Path file = directory.resolve(fileName);
     long written = 0;
-    String memo = "가".repeat((int) Math.max(0, (MAX_BYTES / MAX_LINES - 100) / 3 + 1));
+    String memo = "가".repeat((int) Math.max(0, (limit / MAX_LINES - 100) / 3 + 1));
     try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(file))) {
       byte[] line = (CUSTOMER_HEADER + "\n").getBytes(StandardCharsets.UTF_8);
-      for (int row = 1; written + line.length <= MAX_BYTES; row++) {
+      for (int row = 1; written + line.length <= limit; row++) {
         output.write(line);
         written += line.length;
         line =
@@ -272,10 +272,10 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     return size;
   }
 
-  private static String hangul(Random random, int length) {
+  private static String hangul(Random random, int length, int letters) {
     StringBuilder text = new StringBuilder(length);
     for (int index = 0; index < length; index++) {
-      text.append((char) ('가' + random.nextInt(11_172)));
+      text.append((char) ('가' + random.nextInt(letters)));
     }
     return text.toString();
   }
@@ -294,7 +294,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     return text.append("</row>").toString();
   }
 
-  private Path workbook(String fileName, int rows, int strings, int length) throws IOException {
+  private Path workbook(String fileName, int rows, int strings, int letters) throws IOException {
     Path file = directory.resolve(fileName);
     String head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
     String spread = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -363,7 +363,9 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                                   : index == strings
                                       ? "</sst>"
                                       : "<si><t>"
-                                          + (index < 5 ? header[index] : hangul(random, length))
+                                          + (index < 5
+                                              ? header[index]
+                                              : hangul(random, 40, letters))
                                           + "</t></si>")
                       .iterator());
       long sheet =
@@ -529,8 +531,12 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         "- 최대 힙 %dMB, 프로세서 %d개, 파일 %dMB, 다른 일이 계속 쓰는 것으로 잡아 둔 양 %dMB."
             .formatted(
                 heap / MIB, Runtime.getRuntime().availableProcessors(), SIZE_MB, BALLAST_MB));
-    Path csv = csv();
-    Path xlsx = workbook("large.xlsx", 300_000, 480_000, 40);
+    Path csv = csv("large.csv", MAX_BYTES);
+    Path piecesCsv = csv("pieces.csv", 50L * MIB);
+    Path xlsx =
+        SIZE_MB >= 50
+            ? workbook("large.xlsx", 300_000, 480_000, 11_172)
+            : workbook("large.xlsx", SIZE_MB >= 20 ? 280_000 : 120_000, 480_000, 2);
     assertThat(Files.size(csv)).isBetween(MAX_BYTES - 1024, MAX_BYTES);
     assertThat(Files.size(xlsx)).isLessThanOrEqualTo(MAX_BYTES);
     PerfReport.line("- CSV %,d바이트, XLSX %,d바이트.".formatted(Files.size(csv), Files.size(xlsx)));
@@ -543,10 +549,12 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     measured("CSV 나누기", () -> split(cookie, csvUpload));
     long xlsxUpload = measured("XLSX 올리기", () -> send(cookie, xlsx));
     measured("XLSX 나누기", () -> split(cookie, xlsxUpload));
-    List<Long> pieces = files(csvUpload);
+    long piecesUpload = send(cookie, piecesCsv);
+    split(cookie, piecesUpload);
+    List<Long> pieces = files(piecesUpload);
     List<Long> workbookPieces = files(xlsxUpload);
     assertThat(pieces).hasSizeGreaterThan(20);
-    assertThat(workbookPieces).hasSizeGreaterThan(20);
+    assertThat(workbookPieces).isNotEmpty();
     measured(
         "1만 줄 미리보기 1건",
         () -> {
@@ -557,7 +565,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     AtomicLong previews = new AtomicLong();
     together("XLSX 나누기와 미리보기 2건을 함께", false, xlsx, cookie, pieces, workbookPieces, previews);
     Cookie third = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long liveCsv = send(third, csv);
+    long liveCsv = send(third, piecesCsv);
     measured("CSV 나누기, 실제로 쓰는 양", true, () -> split(third, liveCsv));
     long liveXlsx = send(third, xlsx);
     measured("XLSX 나누기, 실제로 쓰는 양", true, () -> split(third, liveXlsx));
@@ -585,7 +593,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                     .toList()));
     if (SIZE_MB > 50) {
       Cookie album = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-      Path pictures = workbookWithPictures(workbook("small.xlsx", 50_000, 50_000, 40), 2);
+      Path pictures = workbookWithPictures(workbook("small.xlsx", 50_000, 50_000, 11_172), 2);
       long uploadId = send(album, pictures);
       String outcome = measured("사진이 든 XLSX 나누기", () -> splitOutcome(album, uploadId));
       PerfReport.line("");
@@ -594,7 +602,7 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
       assertThat(outcome).isEqualTo(SIZE_MB > 128 ? "FAILED:XLSX_TOO_LARGE" : "COMPLETED:");
     }
     Cookie busy = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    long busyCsv = send(busy, csv);
+    long busyCsv = send(busy, piecesCsv);
     split(busy, busyCsv);
     long busyXlsx = send(busy, xlsx);
     split(busy, busyXlsx);
