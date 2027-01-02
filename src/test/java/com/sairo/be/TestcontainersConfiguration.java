@@ -13,7 +13,15 @@ public class TestcontainersConfiguration {
   @Bean
   @ServiceConnection
   PostgreSQLContainer postgresContainer() {
-    return new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
+    return new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"))
+        .withCommand(
+            "postgres",
+            "-c",
+            "fsync=off",
+            "-c",
+            "plan_cache_mode=" + System.getenv().getOrDefault("PLAN_MODE", "auto"))
+        .withCreateContainerCmdModifier(
+            command -> command.getHostConfig().withNanoCPUs(2_000_000_000L));
   }
 
   @Bean

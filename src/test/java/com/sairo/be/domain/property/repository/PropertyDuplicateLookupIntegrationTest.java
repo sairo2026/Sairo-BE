@@ -59,6 +59,8 @@ class PropertyDuplicateLookupIntegrationTest extends PropertyIntegrationTestBase
         staff.membership().getId(),
         ADDRESSES,
         UNITS - 1);
+    jdbcTemplate.queryForList(
+        "SELECT gin_clean_pending_list('ix_property_address_detail_key_trgm')");
     jdbcTemplate.execute("ANALYZE property");
   }
 
@@ -119,6 +121,16 @@ class PropertyDuplicateLookupIntegrationTest extends PropertyIntegrationTestBase
 
   @Test
   void 공용_계획으로_찾아도_다른_사무소에_쌓인_매물은_읽지_않는다() {
+    assertReadsOwnAddressOnly("SET LOCAL plan_cache_mode = 'force_generic_plan'");
+  }
+
+  @Test
+  void 줄을_읽는_값이_비싸도_다른_사무소의_상세_주소_색인을_쓰지_않는다() {
+    assertReadsOwnAddressOnly(
+        "SET LOCAL plan_cache_mode = 'force_generic_plan'; SET LOCAL cpu_tuple_cost = 1");
+  }
+
+  private void assertReadsOwnAddressOnly(String settings) {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var neighbours =
         List.of(
@@ -128,7 +140,7 @@ class PropertyDuplicateLookupIntegrationTest extends PropertyIntegrationTestBase
     rolledBack(
         () -> {
           fill(owner);
-          jdbcTemplate.execute("SET LOCAL plan_cache_mode = 'force_generic_plan'");
+          jdbcTemplate.execute(settings);
           for (TestData.Staff neighbour : neighbours) {
             fill(neighbour);
             long detailScans = scans("ix_property_address_detail_key_trgm");
