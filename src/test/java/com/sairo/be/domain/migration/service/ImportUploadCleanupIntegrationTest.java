@@ -10,6 +10,8 @@ import com.sairo.be.global.support.PendingFileCleaner;
 import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -28,6 +31,7 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private PendingFiles pendingFiles;
+  @Autowired private AutowireCapableBeanFactory beans;
   @Autowired private TransactionTemplate transaction;
 
   private List<Integer> leftover() {
@@ -46,6 +50,25 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
         "a".repeat(64),
         status,
         age);
+  }
+
+  @Test
+  void 서버가_켜지면_올리기가_없어도_죽은_서버가_남긴_임시_파일을_지운다() throws Exception {
+    Path directory = Path.of(System.getProperty("java.io.tmpdir"));
+    Path left = directory.resolve("sairo-import-999999999-1.part");
+    Path used =
+        directory.resolve("sairo-import-" + ProcessHandle.current().pid() + "-999999999.part");
+    Files.writeString(left, "x");
+    Files.writeString(used, "x");
+    try {
+      beans.destroyBean(beans.createBean(ImportUploadSplitter.class));
+
+      assertThat(left).doesNotExist();
+      assertThat(used).exists();
+    } finally {
+      Files.deleteIfExists(left);
+      Files.deleteIfExists(used);
+    }
   }
 
   @Test

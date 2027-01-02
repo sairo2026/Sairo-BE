@@ -171,8 +171,12 @@ class SpooledSharedStringsTest {
         assertThatThrownBy(() -> spooled.getItemAt(missing))
             .isInstanceOf(IllegalStateException.class);
       }
-      assertThatThrownBy(() -> kept.getItemAt(-1)).isInstanceOf(IndexOutOfBoundsException.class);
-      assertThatThrownBy(() -> spooled.getItemAt(-1)).isInstanceOf(IndexOutOfBoundsException.class);
+      for (int negative : new int[] {-1, -4_096, -8_192, Integer.MIN_VALUE}) {
+        assertThatThrownBy(() -> kept.getItemAt(negative))
+            .isInstanceOf(IndexOutOfBoundsException.class);
+        assertThatThrownBy(() -> spooled.getItemAt(negative))
+            .isInstanceOf(IndexOutOfBoundsException.class);
+      }
     }
   }
 
@@ -211,7 +215,7 @@ class SpooledSharedStringsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"3", "-1", "2147483648", "가", ""})
+  @ValueSource(strings = {"3", "-1", "-4096", "2147483648", "가", ""})
   void 없는_번호를_가리키는_칸은_두_방식이_같게_끝난다(String index) throws Exception {
     byte[] content = book(List.of(List.of("0", index)), table(SHAPES.subList(0, 3)));
     Path file = Files.write(directory.resolve("missing.xlsx"), content);
