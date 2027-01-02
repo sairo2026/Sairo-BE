@@ -3223,7 +3223,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_DB_RUNTIME_MODE=MEMBER", member)
         self.assertIn("SAIRO_BATCH_ENABLED=false", member)
         self.assertIn("SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false", member)
-        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1024m -XX:+ExitOnOutOfMemoryError", member)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10", member)
         self.assertFalse(
             [line for line in member if line.startswith("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=")]
