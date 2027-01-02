@@ -1,4 +1,5 @@
 name: Scale Performance
+run-name: "진단(판정에 쓰지 않음): 측정 시작 때 DB 쓰기의 주체"
 
 on:
   workflow_dispatch:
@@ -370,7 +371,9 @@ jobs:
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
-            -c pg_stat_statements.track=all "${settings[@]}"
+            -c pg_stat_statements.track=all "${settings[@]}" \
+            -c log_checkpoints=on -c log_autovacuum_min_duration=0 \
+            -c "log_line_prefix=%m [%p] %b %d "
           for attempt in $(seq 1 30); do
             if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then break; fi
             [[ "$attempt" != 30 ]] || exit 1
@@ -414,6 +417,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: csv-overlap-results
+          name: diagnostic-start-writes-not-a-verdict
           path: publish
           if-no-files-found: error

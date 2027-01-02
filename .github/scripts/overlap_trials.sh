@@ -480,6 +480,7 @@ if [[ "$fixture" == true ]]; then
   psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP DATABASE perf_read_template' || exit 1
 fi
 
+psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null || exit 1
 cap_root=""
 app_group=""
 cpu_cap="${CPU_CAP_PERCENT:-0}"
@@ -540,6 +541,7 @@ if (( cpu_cap > 0 )); then
   fi
 fi
 source "$HEAD_DIR/.github/scripts/settle_trial.sh"
+echo '원인 찾기용 진단이다. 정식 판정에 쓰지 않는다.' | tee "$PUBLISH/diagnostic-not-a-verdict.txt" >> "$GITHUB_STEP_SUMMARY"
 printf 'enforce=%s\norder=%s\n' "$PERF_ENFORCE" "$TRIAL_ORDER" > "$PUBLISH/trial-plan.txt" || exit 1
 status=0
 probe_new_migrations || status=1
@@ -708,10 +710,19 @@ SQL
     progress_pid=$!
   fi
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  writers_done="$RUNNER_TEMP/writers-done-$index"
+  python3 "$HEAD_DIR/.github/scripts/writer_sampler.py" db "sairo_trial_$index" "$result/writers-db.txt" "$writers_done" &
+  writers_db=$!
+  sudo python3 "$HEAD_DIR/.github/scripts/writer_sampler.py" proc "$db_group" "$result/writers-proc.txt" "$writers_done" &
+  writers_proc=$!
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
     --tests '*ScalePerformanceTest.finish') || code=$?
+  touch "$writers_done"
+  wait "$writers_db" "$writers_proc" || echo '쓰기 기록이 끝까지 남지 않았다' >> "$result/writers-error.txt"
+  docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
+  psql -X --csv -d "sairo_trial_$index" -c "SELECT relname, n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_del, n_dead_tup, last_vacuum, last_autovacuum, last_analyze, last_autoanalyze, pg_table_size(relid) AS table_bytes FROM pg_stat_user_tables WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 ORDER BY n_tup_ins + n_tup_upd + n_tup_del DESC" > "$result/table-writes.csv" || true
   if [[ -n "$progress_pid" ]]; then
     kill "$progress_pid" 2>/dev/null || code=1
     wait "$progress_pid" 2>/dev/null || true
