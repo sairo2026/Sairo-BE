@@ -5,6 +5,12 @@
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '20s';
 SET LOCAL lock_timeout = '2s';
+DO $$
+BEGIN
+    PERFORM set_config('sairo.open_before', coalesce((SELECT string_agg(virtualtransaction, ',') FROM pg_locks
+        WHERE locktype = 'virtualxid' AND granted AND pid <> pg_backend_pid()), ''), true);
+    PERFORM pg_sleep(10);
+END $$;
 
 WITH batch AS (
     SELECT greatest(b.updated_at, (SELECT max(r.updated_at) FROM public.import_row_result r WHERE r.batch_id = b.id)) AS last_change
@@ -44,8 +50,9 @@ WITH batch AS (
            coalesce(max(free) FILTER (WHERE rolname = 'sairo_member_runtime'), 0) AS member_free, coalesce(max(free) FILTER (WHERE rolname = 'sairo_operator_runtime'), 0) AS operator_free
       FROM role
 ), long AS (
-    SELECT count(*) AS n FROM pg_stat_activity
-     WHERE datname = current_database() AND usename NOT IN (session_user, 'rdsadmin') AND xact_start < now() - interval '30 seconds'
+    SELECT count(DISTINCT l.pid) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+     WHERE l.locktype = 'virtualxid' AND l.granted AND a.datname = current_database() AND a.usename NOT IN (session_user, 'rdsadmin')
+       AND l.virtualtransaction = ANY (string_to_array(current_setting('sairo.open_before'), ','))
 ), line (item, value, setting, m, n) AS (
     SELECT 'W1 진행 중인 가져오기', n || CASE WHEN n > 0 THEN ' (멈춘 것이면 ' || wait || '분 뒤부터 세지 않음)' ELSE '' END, n = 0, n = 0, n = 0 FROM recent
     UNION ALL
@@ -67,7 +74,7 @@ WITH batch AS (
     UNION ALL
     SELECT 'W10 남은 연결(회원, 운영)', member_free || ', ' || operator_free, NULL, member_free >= 7 AND operator_free >= 4, member_free >= 7 AND operator_free >= 4 FROM pair
     UNION ALL
-    SELECT 'W11 30초 넘게 열린 거래', n::text, n = 0, n = 0, n = 0 FROM long
+    SELECT 'W11 10초 넘게 열린 거래', n::text, n = 0, n = 0, n = 0 FROM long
 )
 SELECT item, value,
        '설정 적용 ' || CASE setting WHEN true THEN '통과' WHEN false THEN '멈춤' ELSE '-' END AS setting,

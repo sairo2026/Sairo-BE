@@ -44,10 +44,12 @@ stops "a support payment job" "W5:1 W5:2 W5:3 W7:3"
 change <<< "DELETE FROM system_job_run WHERE idempotency_key LIKE 'probe%'; ALTER ROLE sairo_member_runtime CONNECTION LIMIT 29"
 stops "a low connection limit" "W7:3 W9:2 W9:3"
 change <<< "ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35"
-docker exec -d -e PGPASSWORD=isolated-member pg psql -h 127.0.0.1 -U sairo_member_runtime -d base -c "BEGIN" -c "SELECT pg_sleep(45)" -c "COMMIT"
-sleep 33
+{ echo "BEGIN; SELECT 1;"; sleep 40; echo "COMMIT;"; } | admin base > /dev/null &
+held=$!
+sleep 5
 stops "a long transaction" "W7:3 W11:1 W11:2 W11:3"
-sleep 15
+wait "$held"
+stops "the long transaction ended" "W7:3"
 db=clean
 change <<< "UPDATE import_batch SET updated_at = now() - interval '61 minutes' WHERE status = 'EXECUTING'; UPDATE import_row_result SET updated_at = now() - interval '61 minutes'; UPDATE export_job SET status = 'FAILED', failure_reason = 'x' WHERE status = 'PENDING'"
 admin clean < "$runtime/revoke-public.sql"
