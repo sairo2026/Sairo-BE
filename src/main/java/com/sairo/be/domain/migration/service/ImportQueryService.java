@@ -221,16 +221,25 @@ public class ImportQueryService {
   }
 
   private ImportBatchDetailResponse.NeedsCheck needsCheck(ImportBatch batch) {
-    if (batch.getTargetType() != ImportTargetType.PROPERTY
-        || batch.getSucceededCount() == null
+    if (batch.getSucceededCount() == null
         || batch.getStatus() == ImportBatchStatus.EXECUTING
-        || batch.getStatus() == ImportBatchStatus.CANCELLED
+        || batch.getStatus() == ImportBatchStatus.CANCELLED) {
+      return null;
+    }
+    if (batch.getTargetType() == ImportTargetType.CONTRACT) {
+      return new ImportBatchDetailResponse.NeedsCheck(
+          null,
+          null,
+          (long) linkRepository.findContractRowsToLink(batch.getId()).size(),
+          linkRepository.countContractsWithNameOnly(batch.getId()));
+    }
+    if (batch.getTargetType() != ImportTargetType.PROPERTY
         || !linkRepository.mapsPropertyDeal(batch.getId())) {
       return null;
     }
     MarkedRows marked = linkRepository.countMarked(batch.getId());
     return new ImportBatchDetailResponse.NeedsCheck(
-        marked.managerUnresolved(), marked.dealNotSaved());
+        marked.managerUnresolved(), marked.dealNotSaved(), null, null);
   }
 
   private ImportBatchDetailResponse.Counts counts(ImportBatch batch) {

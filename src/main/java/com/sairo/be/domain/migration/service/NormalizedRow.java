@@ -83,6 +83,26 @@ public record NormalizedRow(
         .orElse(null);
   }
 
+  String customerIssue() {
+    return customersToLink().isEmpty()
+        ? nameOnlyCustomer()
+        : ContractImportLinker.CUSTOMER_LINK_REQUIRED;
+  }
+
+  String nameOnlyCustomer() {
+    return warnings.stream()
+        .map(RowWarning::code)
+        .filter(ContractImportLinker.CUSTOMER_NOT_LINKED::equals)
+        .findFirst()
+        .orElse(null);
+  }
+
+  List<RowWarning> customersToLink() {
+    return warnings.stream()
+        .filter(warning -> ContractImportLinker.CUSTOMER_LINK_REQUIRED.equals(warning.code()))
+        .toList();
+  }
+
   String dealIssue() {
     return warnings.stream()
         .filter(warning -> warning.severity() == Severity.WARNING)
@@ -116,8 +136,12 @@ public record NormalizedRow(
   }
 
   public String errorSummary() {
-    return warnings.stream()
-        .filter(warning -> warning.severity() == Severity.ERROR)
+    return summary(
+        warnings.stream().filter(warning -> warning.severity() == Severity.ERROR).toList());
+  }
+
+  static String summary(List<RowWarning> issues) {
+    return issues.stream()
         .map(
             warning ->
                 warning.code()

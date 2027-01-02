@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -85,6 +86,26 @@ public class ContractImportService {
   public List<Existing> lockExisting(long officeId, long propertyId) {
     support.lockProperty(officeId, propertyId);
     return findExisting(officeId, List.of(propertyId));
+  }
+
+  public record PartyCustomer(PartySide side, String name, Long customerId) {}
+
+  @Transactional
+  public Set<PartySide> linkCustomers(
+      long officeId, long contractId, Collection<PartyCustomer> found) {
+    if (!importRepository.lockImported(officeId, contractId)) {
+      return Set.of();
+    }
+    for (PartyCustomer party : found) {
+      if (party.customerId() != null && party.name() != null) {
+        importRepository.linkCustomer(
+            contractId,
+            party.side().name(),
+            party.name().replaceAll("\\s+", "").toLowerCase(),
+            support.resolveCustomer(officeId, party.customerId(), party.side().field()));
+      }
+    }
+    return support.sidesWithoutCustomer(contractId);
   }
 
   @Transactional

@@ -12,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +38,7 @@ public class ImportSessionRunner implements DisposableBean {
   static final String STOPPED = "STOPPED";
   static final String INTERRUPTED = "INTERRUPTED";
   static final String MANAGED_BY_SUPPORT = "MANAGED_BY_SUPPORT";
+  static final String EARLIER_FILES_UNFINISHED = "EARLIER_FILES_UNFINISHED";
   private static final Set<ErrorCode> FILE_ONLY =
       Set.of(
           ErrorCode.VERSION_CONFLICT,
@@ -109,7 +111,9 @@ public class ImportSessionRunner implements DisposableBean {
     if (!runtime.canRunStaffWork()) {
       return;
     }
-    sessions.runningInOfficeOf(event.batchId(), OFFICE_LIMIT).forEach(this::dispatch);
+    sessions
+        .runningInOfficeOf(event.batchId(), OFFICE_LIMIT, policy.waitingSince(clock.instant()))
+        .forEach(this::dispatch);
   }
 
   public void dispatch(long sessionId) {
@@ -183,6 +187,15 @@ public class ImportSessionRunner implements DisposableBean {
     }
     long batchId = next.get().batchId();
     long version = next.get().version();
+    Instant waitingSince = policy.waitingSince(clock.instant());
+    if (waitingSince != null
+        && next.get().targetType() == ImportTargetType.CONTRACT
+        && !sessions.waitingFor(sessionId, 1).isEmpty()) {
+      if (session.updatedAt().isBefore(waitingSince)) {
+        sessions.stop(session, EARLIER_FILES_UNFINISHED, batchId, clock.instant());
+      }
+      return;
+    }
     Optional<StaffPrincipal> principal =
         members.findMemberPrincipal(session.runMembershipId(), session.officeId());
     if (principal.isEmpty()) {

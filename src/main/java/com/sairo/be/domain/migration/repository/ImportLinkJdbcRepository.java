@@ -183,6 +183,50 @@ public class ImportLinkJdbcRepository {
         .update();
   }
 
+  public void recordSavedContract(long linkId, int rowNumber, String customerIssue) {
+    jdbcClient
+        .sql(
+            "UPDATE import_record_link SET saved_values = jsonb_strip_nulls(jsonb_build_object("
+                + "'rowNumber', CAST(:row AS integer), 'customerIssue', CAST(:issue AS text)))"
+                + " WHERE id = :link")
+        .param("row", rowNumber)
+        .param("issue", customerIssue)
+        .param("link", linkId)
+        .update();
+  }
+
+  public Integer findSavedContractRow(long linkId) {
+    return jdbcClient
+        .sql(
+            "SELECT CAST(saved_values->>'rowNumber' AS integer) FROM import_record_link"
+                + " WHERE id = :link AND saved_values->>'rowNumber' IS NOT NULL")
+        .param("link", linkId)
+        .query(Integer.class)
+        .optional()
+        .orElse(null);
+  }
+
+  public List<Integer> findContractRowsToLink(long batchId) {
+    return jdbcClient
+        .sql(
+            "SELECT CAST(saved_values->>'rowNumber' AS integer) FROM import_record_link"
+                + " WHERE batch_id = :batchId"
+                + " AND saved_values->>'customerIssue' = 'CUSTOMER_LINK_REQUIRED'")
+        .param("batchId", batchId)
+        .query(Integer.class)
+        .list();
+  }
+
+  public long countContractsWithNameOnly(long batchId) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM import_record_link WHERE batch_id = :batchId"
+                + " AND saved_values->>'customerIssue' = 'CUSTOMER_NOT_LINKED'")
+        .param("batchId", batchId)
+        .query(Long.class)
+        .single();
+  }
+
   public Long findImportedOffer(long linkId) {
     return jdbcClient
         .sql(

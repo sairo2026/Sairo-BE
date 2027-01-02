@@ -13,6 +13,8 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -187,15 +189,33 @@ public class ImportBatch {
 
   public void finishExecution(
       int succeeded, int failed, int skippedDuplicate, Instant now, boolean createdAny) {
+    finishExecution(succeeded, failed, skippedDuplicate, 0, now, createdAny);
+  }
+
+  public void finishExecution(
+      int succeeded,
+      int failed,
+      int skippedDuplicate,
+      int savedWithoutCustomer,
+      Instant now,
+      boolean createdAny) {
     this.succeededCount = succeeded;
     this.failedCount = failed;
     this.skippedDuplicateCount = skippedDuplicate;
     this.executedAt = now;
-    boolean allFailed = succeeded == 0 && failed > 0;
+    int rejected = failed - savedWithoutCustomer;
+    boolean allFailed = succeeded == 0 && savedWithoutCustomer == 0 && failed > 0;
     this.status = allFailed ? ImportBatchStatus.FAILED : ImportBatchStatus.COMPLETED;
     this.cancellableUntil = createdAny ? now.plus(CANCEL_WINDOW) : null;
     clearRun();
-    this.failureReason = failed > 0 ? failed + "건이 처리에 실패했습니다." : null;
+    List<String> reasons = new ArrayList<>();
+    if (rejected > 0) {
+      reasons.add(rejected + "건이 처리에 실패했습니다.");
+    }
+    if (savedWithoutCustomer > 0) {
+      reasons.add(savedWithoutCustomer + "건은 저장했지만 고객 연결이 필요합니다.");
+    }
+    this.failureReason = reasons.isEmpty() ? null : String.join(" ", reasons);
   }
 
   public void failExecution(

@@ -178,6 +178,11 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         .perform(jsonPostAs("/api/import-batches/" + batchId + "/retry-failed", "", cookie))
         .andExpect(status().isOk());
     assertThat(count("contract")).isEqualTo(3);
+    assertThat(buyerOf("K-1")).isNull();
+    executeBatch(cookie, readyCustomerBatch(cookie, "C-2,김임차,010-3333-4444,,"));
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batchId + "/retry-failed", "", cookie))
+        .andExpect(status().isOk());
 
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/reconciliation", cookie))
@@ -191,8 +196,136 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.contracts[0].endedContracts").value(2))
         .andExpect(jsonPath("$.contracts[0].sellerLinked").value(2))
         .andExpect(jsonPath("$.contracts[0].saved.depositAmount").value(400_000_000))
-        .andExpect(jsonPath("$.contracts[1].buyerLinked").value(0))
+        .andExpect(jsonPath("$.contracts[1].buyerLinked").value(1))
         .andExpect(jsonPath("$.contracts[1].source.monthlyRentAmount").value(500_000));
+  }
+
+  private Long buyerOf(String sourceId) {
+    return partyCustomer(sourceId, "BUYER_TENANT");
+  }
+
+  private Long partyCustomer(String sourceId, String side) {
+    return jdbcTemplate
+        .queryForList(
+            "SELECT p.customer_id FROM contract_party p JOIN import_record_link l"
+                + " ON l.target_entity_id = p.contract_id AND l.source_type = 'CONTRACT'"
+                + " WHERE l.source_id = ? AND p.side = ?",
+            Long.class,
+            sourceId,
+            side)
+        .getFirst();
+  }
+
+  private Long customerNamed(String name) {
+    return jdbcTemplate.queryForObject("SELECT id FROM customer WHERE name = ?", Long.class, name);
+  }
+
+  private void retry(Cookie cookie, long batchId) throws Exception {
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batchId + "/retry-failed", "", cookie))
+        .andExpect(status().isOk());
+  }
+
+  private void assertCounts(
+      Cookie cookie, long batchId, int succeeded, int failed, int toLink, int nameOnly)
+      throws Exception {
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.counts.succeeded").value(succeeded))
+        .andExpect(jsonPath("$.counts.failed").value(failed))
+        .andExpect(jsonPath("$.needsCheck.customerLinkRequired").value(toLink))
+        .andExpect(jsonPath("$.needsCheck.customerNameOnly").value(nameOnly))
+        .andExpect(jsonPath("$.needsCheck.managerUnresolved").doesNotExist());
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/reconciliation", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.matched").value(toLink == 0))
+        .andExpect(jsonPath("$.customers.linkRequiredRows").value(toLink))
+        .andExpect(jsonPath("$.customers.nameOnlyRows").value(nameOnly));
+  }
+
+  @Test
+  void 고객을_찾지_못한_계약은_저장하고_연결_필요로_남겨_고객을_넣은_뒤_다시_처리하면_이어진다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importBase(cookie);
+    executeBatch(cookie, readyCustomerBatch(cookie, "C-8,박임차,010-9999-0000,,"));
+    long batchId = upload(cookie, current("K-1"), ended("K-2", "서울 합성로 2", "201호"));
+    JsonNode summary =
+        get(cookie, "/api/import-batches/" + batchId + "/preview?page=0&size=25").get("summary");
+    assertThat(summary.get("newCount").asInt()).isEqualTo(2);
+    assertThat(summary.get("customerLinkRequiredCount").asInt()).isEqualTo(1);
+    assertThat(summary.get("customerNameOnlyCount").asInt()).isEqualTo(1);
+
+    executeBatch(cookie, batchId);
+    assertThat(count("contract")).isEqualTo(2);
+    assertThat(partyCustomer("K-1", "SELLER_LANDLORD")).isEqualTo(customerNamed("홍길동"));
+    assertThat(buyerOf("K-1")).isNull();
+    assertThat(buyerOf("K-2")).isNull();
+    assertCounts(cookie, batchId, 1, 1, 1, 1);
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/rows?outcome=FAILED", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows.length()").value(1))
+        .andExpect(jsonPath("$.rows[0].issues[0].code").value("CUSTOMER_LINK_REQUIRED"))
+        .andExpect(jsonPath("$.rows[0].issues[0].field").value("contractBuyerName"));
+
+    retry(cookie, batchId);
+    assertCounts(cookie, batchId, 1, 1, 1, 1);
+
+    executeBatch(cookie, readyCustomerBatch(cookie, "C-9,김임차,010-3333-4444,,"));
+    retry(cookie, batchId);
+    assertThat(buyerOf("K-1")).isEqualTo(customerNamed("김임차"));
+    assertThat(buyerOf("K-2")).isNull();
+    assertThat(count("contract")).isEqualTo(2);
+    assertCounts(cookie, batchId, 2, 0, 0, 1);
+
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batchId + "/cancel", "", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.cancelledCount").value(2));
+  }
+
+  @Test
+  void 이미_저장한_계약은_같은_파일을_다시_올려도_고객만_이어진다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importBase(cookie);
+    long first = upload(cookie, current("K-1"));
+    executeBatch(cookie, first);
+    executeBatch(cookie, readyCustomerBatch(cookie, "C-9,김임차,010-3333-4444,,"));
+
+    long second = upload(cookie, current("K-1"));
+    executeBatch(cookie, second);
+    assertThat(count("contract")).isEqualTo(1);
+    assertThat(buyerOf("K-1")).isEqualTo(customerNamed("김임차"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT skip_reason FROM import_row_result WHERE batch_id = ?",
+                String.class,
+                second))
+        .isEqualTo("ALREADY_IMPORTED");
+
+    retry(cookie, first);
+    assertCounts(cookie, first, 1, 0, 0, 0);
+  }
+
+  @Test
+  void 사람이_고친_당사자는_다시_처리해도_바꾸지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importBase(cookie);
+    long batchId = upload(cookie, current("K-1"), upcoming("K-2"));
+    executeBatch(cookie, batchId);
+    Long chosen = customerNamed("홍길동");
+    jdbcTemplate.update("UPDATE contract_party SET customer_id = ? WHERE name = '김임차'", chosen);
+    jdbcTemplate.update("UPDATE contract_party SET name = '박다른' WHERE name = '박임차'");
+    executeBatch(
+        cookie, readyCustomerBatch(cookie, "C-8,박임차,010-5555-6666,,", "C-9,김임차,010-3333-4444,,"));
+
+    retry(cookie, batchId);
+    assertThat(buyerOf("K-1")).isEqualTo(chosen);
+    assertThat(buyerOf("K-2")).isNull();
+    assertCounts(cookie, batchId, 2, 0, 0, 0);
   }
 
   @Test

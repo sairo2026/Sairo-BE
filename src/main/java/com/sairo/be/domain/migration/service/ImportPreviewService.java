@@ -389,6 +389,8 @@ public class ImportPreviewService {
     boolean recoveryManagerRequired = false;
     int managerUnresolved = 0;
     int dealNotSaved = 0;
+    int customerLinkRequired = 0;
+    int customerNameOnly = 0;
     for (Computed item : resolved) {
       boolean error = false;
       boolean warning = false;
@@ -419,6 +421,12 @@ public class ImportPreviewService {
         if (item.normalized().dealIssue() != null) {
           dealNotSaved++;
         }
+        String customer = item.normalized().customerIssue();
+        if (ContractImportLinker.CUSTOMER_LINK_REQUIRED.equals(customer)) {
+          customerLinkRequired++;
+        } else if (customer != null) {
+          customerNameOnly++;
+        }
       }
       if (!item.matches().isEmpty()) {
         relationRows++;
@@ -436,7 +444,9 @@ public class ImportPreviewService {
         existing,
         recoveryManagerRequired,
         managerUnresolved,
-        dealNotSaved);
+        dealNotSaved,
+        customerLinkRequired,
+        customerNameOnly);
   }
 
   private PreviewRow toRow(ImportLoadedData data, Computed item) {

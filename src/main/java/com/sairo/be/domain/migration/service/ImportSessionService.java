@@ -57,6 +57,7 @@ public class ImportSessionService {
   public static final int MAX_FILES = 200;
   private static final int NAME_MAX = 100;
   private static final int UPLOAD_LIMIT = 20;
+  private static final int WAITING_LIMIT = 20;
   private static final Duration RESTART_GUARD = Duration.ofSeconds(10);
 
   private final ImportGuard guard;
@@ -177,7 +178,7 @@ public class ImportSessionService {
   @Transactional
   public void removeFile(StaffPrincipal principal, long sessionId, long batchId) {
     guard.requirePermission(principal, batchId);
-    own(principal, sessionId, true);
+    boolean running = own(principal, sessionId, true).running();
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     if (!Objects.equals(batch.getSessionId(), sessionId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
@@ -187,6 +188,9 @@ public class ImportSessionService {
     }
     batch.leaveSession();
     batches.saveAndFlush(batch);
+    if (running && policy.continueEnabled()) {
+      AfterCommit.run(() -> runner.dispatch(sessionId));
+    }
   }
 
   public ImportSessionMappingResponse applyMapping(
@@ -615,6 +619,24 @@ public class ImportSessionService {
             ? session.skippedFiles().stream()
                 .map(file -> new ImportSessionResponse.SkippedFile(file.batchId(), file.reason()))
                 .toList()
-            : null);
+            : null,
+        policy.continueEnabled() && !hidden && files != null ? waitingFiles(session) : null);
+  }
+
+  private List<ImportSessionResponse.WaitingFile> waitingFiles(Session session) {
+    if (!session.running()
+        || sessions.hasExecuting(session.id())
+        || sessions
+            .next(session.id())
+            .filter(next -> next.targetType() == ImportTargetType.CONTRACT)
+            .isEmpty()) {
+      return List.of();
+    }
+    return sessions.waitingFor(session.id(), WAITING_LIMIT).stream()
+        .map(
+            file ->
+                new ImportSessionResponse.WaitingFile(
+                    file.batchId(), file.uploadId(), file.reason()))
+        .toList();
   }
 }

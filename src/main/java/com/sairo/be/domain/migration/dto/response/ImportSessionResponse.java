@@ -25,6 +25,7 @@ public record ImportSessionResponse(
               "STOPPED",
               "INTERRUPTED",
               "MANAGED_BY_SUPPORT",
+              "EARLIER_FILES_UNFINISHED",
               "OFFICE_WRITE_RESTRICTED",
               "SUBPROCESSING_CONSENT_REQUIRED"
             })
@@ -45,7 +46,21 @@ public record ImportSessionResponse(
         Boolean canAddToRun,
     @JsonInclude(JsonInclude.Include.NON_NULL)
         @Schema(nullable = true, description = "이번 실행에서 시작하지 못해 건너뛴 파일. 지원하지 않는 서버는 보내지 않는다")
-        List<SkippedFile> skippedFiles) {
+        List<SkippedFile> skippedFiles,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            nullable = true,
+            description =
+                "계약 파일이 끝나기를 기다리는 고객·매물 파일. 기다리는 중이 아니면 비어 있다. 하나를 조회할 때만 오고"
+                    + " 지원하지 않는 서버는 보내지 않는다")
+        List<WaitingFile> waitingFiles) {
+
+  @Schema(name = "ImportSessionWaitingFile", description = "batchId와 uploadId 가운데 하나만 온다.")
+  public record WaitingFile(
+      @Schema(nullable = true) Long batchId,
+      @Schema(nullable = true) Long uploadId,
+      @Schema(allowableValues = {"NOT_STARTED", "UPLOADING", "SPLITTING", "UPLOAD_FAILED"})
+          String reason) {}
 
   @Schema(name = "ImportSessionSkippedFile")
   public record SkippedFile(

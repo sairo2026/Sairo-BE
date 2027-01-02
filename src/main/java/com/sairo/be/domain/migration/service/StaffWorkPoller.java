@@ -43,6 +43,7 @@ public class StaffWorkPoller implements DisposableBean {
   private final ImportRunResumer importRuns;
   private final ImportSessionRepository sessions;
   private final ImportSessionRunner sessionRunner;
+  private final ImportSessionPolicy sessionPolicy;
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;
   private final Clock clock;
@@ -56,6 +57,7 @@ public class StaffWorkPoller implements DisposableBean {
       ImportRunResumer importRuns,
       ImportSessionRepository sessions,
       ImportSessionRunner sessionRunner,
+      ImportSessionPolicy sessionPolicy,
       ImportUploadRepository uploads,
       ImportUploadSplitter splitter,
       Clock clock,
@@ -74,6 +76,7 @@ public class StaffWorkPoller implements DisposableBean {
     this.importRuns = importRuns;
     this.sessions = sessions;
     this.sessionRunner = sessionRunner;
+    this.sessionPolicy = sessionPolicy;
     this.uploads = uploads;
     this.splitter = splitter;
     this.clock = clock;
@@ -103,7 +106,10 @@ public class StaffWorkPoller implements DisposableBean {
             locked("import-run", importRuns::resume);
           }
         });
-    once("import-session", () -> sessions.runningIdle(LIMIT), sessionRunner::dispatch);
+    once(
+        "import-session",
+        () -> sessions.runningIdle(LIMIT, sessionPolicy.waitingSince(clock.instant())),
+        sessionRunner::dispatch);
     once("import-upload", this::stalledUploads, splitter::dispatch);
   }
 

@@ -57,6 +57,34 @@ public class ContractImportRepository {
         .list();
   }
 
+  public boolean lockImported(long officeId, long contractId) {
+    return jdbcClient
+        .sql(
+            "SELECT id FROM contract WHERE id = :id AND office_id = :officeId AND imported"
+                + " FOR UPDATE")
+        .param("id", contractId)
+        .param("officeId", officeId)
+        .query(Long.class)
+        .optional()
+        .isPresent();
+  }
+
+  public void linkCustomer(long contractId, String side, String nameKey, long customerId) {
+    jdbcClient
+        .sql(
+            """
+            UPDATE contract_party SET customer_id = :customer
+             WHERE contract_id = :id AND side = :side AND sequence_no = 1
+               AND removed_at IS NULL AND customer_id IS NULL
+               AND lower(regexp_replace(name, '\\s+', '', 'g')) = :name
+            """)
+        .param("customer", customerId)
+        .param("id", contractId)
+        .param("side", side)
+        .param("name", nameKey)
+        .update();
+  }
+
   public void lockTasks(long officeId, Collection<Long> contractIds) {
     jdbcClient
         .sql(

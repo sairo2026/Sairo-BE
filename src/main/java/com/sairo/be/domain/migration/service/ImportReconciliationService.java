@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Amounts;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.ContractGroup;
+import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Customers;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Managers;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.OfferGroup;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Rows;
@@ -73,16 +74,24 @@ public class ImportReconciliationService {
             total, succeeded, failed, skipped, Math.max(0, total - succeeded - failed - skipped));
     if (batch.getExecutedAt() == null) {
       return new ImportReconciliationResponse(
-          false, false, rows, saved, List.of(), List.of(), null, null);
+          false, false, rows, saved, List.of(), List.of(), null, null, null);
     }
-    List<ContractGroup> contracts =
-        batch.getTargetType() == ImportTargetType.CONTRACT ? contracts(batch) : List.of();
+    List<ContractGroup> contracts = List.of();
+    Customers customers = null;
+    long savedWithoutCustomer = 0;
+    if (batch.getTargetType() == ImportTargetType.CONTRACT) {
+      List<Integer> toLink = linkRepository.findContractRowsToLink(batchId);
+      savedWithoutCustomer = toLink.size();
+      contracts = contracts(batch, toLink);
+      customers =
+          new Customers(savedWithoutCustomer, linkRepository.countContractsWithNameOnly(batchId));
+    }
     List<OfferGroup> offers = List.of();
     Managers managers = null;
     Long dealNotSaved = null;
     if (batch.getTargetType() == ImportTargetType.PROPERTY
         && linkRepository.mapsPropertyDeal(batchId)) {
-      Sources sources = sources(batch);
+      Sources sources = sources(batch, List.of());
       offers = offers(batchId, sources.deals());
       MarkedRows marked = linkRepository.countMarked(batchId);
       managers =
@@ -96,7 +105,8 @@ public class ImportReconciliationService {
       dealNotSaved = marked.dealNotSaved();
     }
     boolean matched =
-        succeeded == saved
+        succeeded + savedWithoutCustomer == saved
+            && savedWithoutCustomer == 0
             && (managers == null || managers.sourceRows() == managers.savedRows())
             && (dealNotSaved == null || dealNotSaved == 0)
             && offers.stream()
@@ -110,7 +120,7 @@ public class ImportReconciliationService {
                         group.sourceRows() == group.savedContracts()
                             && group.source().equals(group.saved()));
     return new ImportReconciliationResponse(
-        true, matched, rows, saved, contracts, offers, managers, dealNotSaved);
+        true, matched, rows, saved, contracts, offers, managers, dealNotSaved, customers);
   }
 
   private List<OfferGroup> offers(long batchId, Map<String, Source> sources) {
@@ -140,8 +150,8 @@ public class ImportReconciliationService {
     return rowResultRepository.countByBatchIdAndResult(batchId, outcome);
   }
 
-  private List<ContractGroup> contracts(ImportBatch batch) {
-    Map<String, Source> sources = sources(batch).deals();
+  private List<ContractGroup> contracts(ImportBatch batch, List<Integer> toLink) {
+    Map<String, Source> sources = sources(batch, toLink).deals();
     Map<String, SavedContracts> saved = new TreeMap<>();
     for (SavedContracts group : linkRepository.sumContracts(batch.getId())) {
       saved.put(group.dealType(), group);
@@ -166,11 +176,12 @@ public class ImportReconciliationService {
     return groups;
   }
 
-  private Sources sources(ImportBatch batch) {
+  private Sources sources(ImportBatch batch, List<Integer> savedWithoutCustomer) {
     boolean contract = batch.getTargetType() == ImportTargetType.CONTRACT;
     Set<Integer> succeeded =
         new HashSet<>(
             rowResultRepository.findRowNumbersByResult(batch.getId(), ImportRowOutcome.SUCCEEDED));
+    succeeded.addAll(savedWithoutCustomer);
     ImportLoadedData data =
         fileReader.loadWithCompletedMapping(batch).withSensitiveColumnsExcluded();
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batch.getId());

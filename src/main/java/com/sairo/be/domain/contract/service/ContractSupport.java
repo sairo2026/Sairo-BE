@@ -35,6 +35,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -216,6 +218,13 @@ class ContractSupport {
         .finalCustomerInOffice(officeId, customerId)
         .orElseThrow(
             () -> CustomerInput.invalid(field, FieldErrorCode.INVALID_VALUE, "같은 사무소 고객이 아닙니다."));
+  }
+
+  Set<PartySide> sidesWithoutCustomer(Long contractId) {
+    return parties.current(contractId).stream()
+        .filter(party -> party.customerId() == null)
+        .map(PartyRow::side)
+        .collect(Collectors.toSet());
   }
 
   /** 새 당사자 배열을 순서대로 넣는다. 배열 순서가 sequence_no다. */

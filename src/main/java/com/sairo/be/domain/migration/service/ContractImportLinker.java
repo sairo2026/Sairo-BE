@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.contract.entity.PartySide;
 import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.repository.CustomerImportRepository.ContactKey;
 import com.sairo.be.domain.customer.service.CustomerImportService;
@@ -30,6 +31,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class ContractImportLinker {
 
+  static final String CUSTOMER_LINK_REQUIRED = "CUSTOMER_LINK_REQUIRED";
+  static final String CUSTOMER_NOT_LINKED = "CUSTOMER_NOT_LINKED";
   private static final int CHUNK = 500;
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
   private static final Pattern NON_DIGIT = Pattern.compile("\\D");
@@ -243,7 +246,7 @@ public class ContractImportLinker {
       added.add(
           sourceId == null
               ? issue(
-                  "CUSTOMER_NOT_LINKED",
+                  CUSTOMER_NOT_LINKED,
                   sourceIdField,
                   "원본 고객 번호가 없어 고객과 연결하지 않습니다. 당사자 이름과 연락처만 저장합니다.",
                   Severity.WARNING)
@@ -260,12 +263,39 @@ public class ContractImportLinker {
       return found.iterator().next();
     }
     added.add(
-        issue(
-            "CUSTOMER_NOT_LINKED",
-            nameField,
-            "등록된 고객 한 명으로 정하지 못해 이름과 연락처만 저장합니다.",
-            Severity.WARNING));
+        sourceId == null && key == null
+            ? issue(
+                CUSTOMER_NOT_LINKED,
+                nameField,
+                "원본 고객 번호와 연락처가 없어 고객과 이을 수 없습니다. 이름만 저장합니다.",
+                Severity.WARNING)
+            : issue(
+                CUSTOMER_LINK_REQUIRED,
+                sourceId == null ? nameField : sourceIdField,
+                found.isEmpty()
+                    ? "등록된 고객을 찾지 못했습니다. 계약은 저장하고 '고객 연결 필요'로 남깁니다."
+                    : "이름과 연락처가 같은 고객이 둘 이상입니다. 계약은 저장하고 '고객 연결 필요'로 남깁니다.",
+                Severity.WARNING));
     return null;
+  }
+
+  static PartySide sideOf(RowWarning issue) {
+    return ImportTargetFields.CONTRACT_SELLER_SOURCE_ID.equals(issue.field())
+            || ImportTargetFields.CONTRACT_SELLER_NAME.equals(issue.field())
+        ? PartySide.SELLER_LANDLORD
+        : PartySide.BUYER_TENANT;
+  }
+
+  static List<ContractImportService.PartyCustomer> parties(NormalizedRow row) {
+    return List.of(
+        new ContractImportService.PartyCustomer(
+            PartySide.SELLER_LANDLORD,
+            (String) row.values().get(ImportTargetFields.CONTRACT_SELLER_NAME),
+            row.contract().sellerCustomerId()),
+        new ContractImportService.PartyCustomer(
+            PartySide.BUYER_TENANT,
+            (String) row.values().get(ImportTargetFields.CONTRACT_BUYER_NAME),
+            row.contract().buyerCustomerId()));
   }
 
   private static LocalDate endedOn(NormalizedRow row, LocalDate today, List<RowWarning> added) {

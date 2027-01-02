@@ -67,5 +67,11 @@ public record ImportPreviewResponse(
           boolean recoveryManagerRequired,
       @Schema(description = "newCount 가운데 담당자를 정하지 못해 비운 채 저장할 매물 줄 수") int managerUnresolvedCount,
       @Schema(description = "newCount 가운데 거래유형이나 금액을 읽지 못해 거래 조건을 비운 채 저장할 매물 줄 수")
-          int dealNotSavedCount) {}
+          int dealNotSavedCount,
+      @Schema(
+              description =
+                  "newCount 가운데 계약은 저장하지만 고객을 찾지 못해 '고객 연결 필요'로 남을 줄 수. 고객을 넣고 다시 처리하면 이어진다")
+          int customerLinkRequiredCount,
+      @Schema(description = "newCount 가운데 원본 고객 번호와 연락처가 없어 당사자 이름만 저장할 계약 줄 수")
+          int customerNameOnlyCount) {}
 }

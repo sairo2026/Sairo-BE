@@ -29,11 +29,22 @@ public record ImportBatchDetailResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL)
         @Schema(
             nullable = true,
-            description = "저장했지만 사람이 확인해야 하는 매물 줄. 담당자나 거래 조건을 연결한 파일이 끝나면 온다.")
+            description = "저장했지만 사람이 확인해야 하는 줄. 담당자나 거래 조건을 연결한 매물 파일과 계약 파일이 끝나면 온다.")
         NeedsCheck needsCheck) {
 
-  @Schema(description = "counts.succeeded에 들어 있는 줄이다. 한 줄이 두 건수에 모두 들어갈 수 있다.")
-  public record NeedsCheck(long managerUnresolved, long dealNotSaved) {}
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Schema(description = "그 종류의 파일에 해당하는 건수만 온다.")
+  public record NeedsCheck(
+      @Schema(nullable = true, description = "담당자를 정하지 못한 매물 줄. counts.succeeded에 들어 있다.")
+          Long managerUnresolved,
+      @Schema(nullable = true, description = "거래 조건을 비운 매물 줄. counts.succeeded에 들어 있다.")
+          Long dealNotSaved,
+      @Schema(
+              nullable = true,
+              description = "계약은 저장했지만 고객 연결이 필요한 줄. counts.failed에 들어 있고 다시 처리할 수 있다.")
+          Long customerLinkRequired,
+      @Schema(nullable = true, description = "당사자 이름만 저장한 계약 줄. counts.succeeded에 들어 있다.")
+          Long customerNameOnly) {}
 
   @Schema(
       description =

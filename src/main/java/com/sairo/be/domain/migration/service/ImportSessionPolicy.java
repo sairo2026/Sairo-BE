@@ -2,6 +2,8 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import java.time.Duration;
+import java.time.Instant;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -9,6 +11,8 @@ import org.springframework.stereotype.Component;
 @Profile("!migrate")
 @Component
 public class ImportSessionPolicy {
+
+  private static final Duration WAIT_AT_MOST = Duration.ofHours(24);
 
   private final boolean enabled;
   private final boolean continueEnabled;
@@ -26,6 +30,10 @@ public class ImportSessionPolicy {
 
   public boolean continueEnabled() {
     return continueEnabled;
+  }
+
+  public Instant waitingSince(Instant now) {
+    return continueEnabled ? now.minus(WAIT_AT_MOST) : null;
   }
 
   public void requireEnabled() {

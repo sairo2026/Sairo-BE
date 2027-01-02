@@ -50,6 +50,9 @@ public final class ImportFailureDescriber {
           Map.entry(
               "PROPERTY_NOT_FOUND", "매물을 먼저 등록하거나 가져온 뒤 다시 처리하거나, 매물 번호나 주소를 등록된 매물과 똑같이 고쳐 주세요."),
           Map.entry("PROPERTY_AMBIGUOUS", "상세주소나 원본 매물 번호를 넣어 매물 하나를 가리키게 해 주세요."),
+          Map.entry(
+              "CUSTOMER_LINK_REQUIRED",
+              "계약은 저장했습니다. 고객을 등록하거나 가져온 뒤 다시 처리하면 이어집니다. 번호나 연락처가 틀렸으면 고쳐 주세요."),
           Map.entry("INVALID_DEAL_TYPE", "매매, 전세, 월세 중 하나로 고쳐 주세요."),
           Map.entry("MULTIPLE_DEAL_TYPES", "거래유형 하나와 그 금액만 남겨 주세요. 나머지 거래는 매물 화면에서 더할 수 있습니다."),
           Map.entry("DEAL_VALUE_MISMATCH", "거래유형을 바꾸거나 이 칸을 비워 주세요."),

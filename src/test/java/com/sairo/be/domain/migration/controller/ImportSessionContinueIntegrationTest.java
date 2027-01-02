@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.service.ImportSessionRunner;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -14,6 +15,8 @@ import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -30,6 +33,7 @@ class ImportSessionContinueIntegrationTest extends ImportIntegrationTestBase {
   private static final String SESSIONS = "/api/import-sessions";
 
   @Autowired private ImportSessionRunner runner;
+  @Autowired private ImportSessionRepository sessionRows;
 
   @Test
   void 시작하지_못하는_파일은_까닭을_남기고_건너뛰며_뒤의_파일은_계속_처리한다() throws Exception {
@@ -257,6 +261,119 @@ class ImportSessionContinueIntegrationTest extends ImportIntegrationTestBase {
         .forEach(
             file -> files.add(file.get("batchId").asLong() + ":" + file.get("reason").asString()));
     return files;
+  }
+
+  private long contract(Cookie cookie, long sessionId) throws Exception {
+    long batchId =
+        add(
+            cookie,
+            sessionId,
+            csvWith("계약번호,매물번호,거래유형,계약일,매매가(만원),매수인", "K-1,없음,매매,2026-01-05,100,합성인"),
+            "CONTRACT");
+    confirmMapping(
+        cookie,
+        batchId,
+        """
+        {"sourceSystem":"합성","mappings":[
+          {"sourceColumn":"계약번호","targetField":"contractSourceId"},
+          {"sourceColumn":"매물번호","targetField":"contractPropertySourceId"},
+          {"sourceColumn":"거래유형","targetField":"contractDealType"},
+          {"sourceColumn":"계약일","targetField":"contractSignedDate"},
+          {"sourceColumn":"매매가(만원)","targetField":"contractSalePrice"},
+          {"sourceColumn":"매수인","targetField":"contractBuyerName"}]}
+        """);
+    return batchId;
+  }
+
+  private static List<String> waiting(JsonNode view) {
+    List<String> files = new ArrayList<>();
+    view.get("waitingFiles")
+        .forEach(
+            file ->
+                files.add(
+                    (file.get("batchId").isNull()
+                            ? "upload " + file.get("uploadId").asLong()
+                            : "file " + file.get("batchId").asLong())
+                        + ":"
+                        + file.get("reason").asString()));
+    return files;
+  }
+
+  private boolean polled(long sessionId, boolean waits) {
+    return sessionRows
+        .runningIdle(20, waits ? Instant.now().minus(Duration.ofHours(24)) : null)
+        .contains(sessionId);
+  }
+
+  @Test
+  void 계약은_같은_묶음의_고객과_매물이_끝날_때까지_기다렸다가_저절로_이어진다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long first = ready(cookie, id, "C-1,가람,,,");
+    long late = add(cookie, id, customerCsv("C-2,나래,,,"), "CUSTOMER");
+    long property = add(cookie, id, propertyCsv("P-1,합성상가,서울 합성로 1,,,,,"), "PROPERTY");
+    long contract = contract(cookie, id);
+    execute(cookie, id, contract, first).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+
+    assertThat(batchStatus(first)).isEqualTo("COMPLETED");
+    assertThat(batchStatus(contract)).isEqualTo("MAPPING");
+    JsonNode waiting = view(cookie, id);
+    assertThat(waiting.get("status").asString()).isEqualTo("RUNNING");
+    assertThat(waiting(waiting))
+        .containsExactly("file " + late + ":NOT_STARTED", "file " + property + ":NOT_STARTED");
+    assertThat(polled(id, true)).isFalse();
+    assertThat(polled(id, false)).isTrue();
+
+    confirmMapping(cookie, late, CUSTOMER_MAPPING);
+    addToRun(cookie, id, addBody(generation(cookie, id), late), null).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+    assertThat(batchStatus(late)).isEqualTo("COMPLETED");
+    assertThat(batchStatus(contract)).isEqualTo("MAPPING");
+    assertThat(waiting(view(cookie, id))).containsExactly("file " + property + ":NOT_STARTED");
+
+    mockMvc
+        .perform(deleteAs(SESSIONS + "/" + id + "/files/" + property, cookie))
+        .andExpect(status().is2xxSuccessful());
+    runner.advanceAll(List.of(id));
+    assertThat(batchStatus(contract)).isEqualTo("FAILED");
+    JsonNode done = view(cookie, id);
+    assertIdle(done, null, null);
+    assertThat(waiting(done)).isEmpty();
+  }
+
+  @Test
+  void 나누는_중인_파일도_기다리고_하루가_지나면_까닭을_남기고_멈춘다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long id = session(cookie);
+    long contract = contract(cookie, id);
+    Long upload =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_upload (office_id, session_id, membership_id, target_type,"
+                + " file_name, file_size, file_sha256, part_bytes, part_count, status,"
+                + " created_at, updated_at) VALUES (?, ?, ?, 'CUSTOMER', '합성.csv', 10,"
+                + " repeat('0', 64), 10, 1, 'SPLITTING', now(), now())"
+                + " RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            id,
+            owner.membership().getId());
+    execute(cookie, id, contract).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+    assertThat(waiting(view(cookie, id))).containsExactly("upload " + upload + ":SPLITTING");
+
+    jdbcTemplate.update(
+        "UPDATE import_session SET updated_at = now() - interval '25 hours' WHERE id = ?", id);
+    assertThat(polled(id, true)).isTrue();
+    runner.advanceAll(List.of(id));
+    assertThat(batchStatus(contract)).isEqualTo("MAPPING");
+    assertIdle(view(cookie, id), "EARLIER_FILES_UNFINISHED", contract);
+
+    jdbcTemplate.update("UPDATE import_upload SET status = 'CANCELLED' WHERE id = ?", upload);
+    execute(cookie, id, contract).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+    assertThat(batchStatus(contract)).isEqualTo("FAILED");
   }
 
   private void allow(Cookie boss, TestData.Staff staff, boolean allowed) throws Exception {

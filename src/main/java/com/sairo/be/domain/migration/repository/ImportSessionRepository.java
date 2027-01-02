@@ -86,6 +86,27 @@ public class ImportSessionRepository {
           + " AND COALESCE(b.row_count, 0) > COALESCE(b.succeeded_count, 0)"
           + " + COALESCE(b.skipped_duplicate_count, 0)";
 
+  private static final String UNFINISHED =
+      """
+      SELECT w.id AS batch_id, CAST(NULL AS bigint) AS upload_id, 'NOT_STARTED' AS reason
+        FROM import_batch w
+       WHERE w.session_id = :session AND w.target_type IN ('CUSTOMER', 'PROPERTY')
+         AND w.status IN ('UPLOADED', 'MAPPING', 'PREVIEW') AND w.file_deleted_at IS NULL
+      UNION ALL
+      SELECT NULL, u.id, CASE u.status WHEN 'FAILED' THEN 'UPLOAD_FAILED' ELSE u.status END
+        FROM import_upload u
+       WHERE u.session_id = :session AND u.target_type IN ('CUSTOMER', 'PROPERTY')
+         AND (u.status IN ('UPLOADING', 'SPLITTING')
+              OR u.status = 'FAILED' AND u.failure_code IN ('INTERNAL_ERROR', 'SHEET_REQUIRED'))
+      """;
+  private static final String NOT_WAITING =
+      " (CAST(:since AS timestamptz) IS NULL OR s.updated_at < :since"
+          + " OR NOT EXISTS (SELECT 1 FROM import_batch c"
+          + " WHERE c.id = s.run_batch_ids[s.run_position + 1] AND c.target_type = 'CONTRACT')"
+          + " OR NOT EXISTS ("
+          + UNFINISHED.replace(":session", "s.id")
+          + ")) ";
+
   private final JdbcClient jdbc;
 
   public ImportSessionRepository(JdbcClient jdbc) {
@@ -423,27 +444,47 @@ public class ImportSessionRepository {
         .update();
   }
 
-  public List<Long> runningInOfficeOf(long batchId, int limit) {
+  public record WaitingFile(Long batchId, Long uploadId, String reason) {}
+
+  public List<WaitingFile> waitingFor(long sessionId, int limit) {
     return jdbc.sql(
-            """
-            SELECT s.id FROM import_session s JOIN import_batch b ON b.office_id = s.office_id
-             WHERE b.id = :id AND s.status = 'RUNNING' ORDER BY s.id LIMIT :limit
-            """)
+            "SELECT batch_id, upload_id, reason FROM ("
+                + UNFINISHED
+                + ") f ORDER BY 1, 2 LIMIT :limit")
+        .param("session", sessionId)
+        .param("limit", limit)
+        .query(
+            (rs, n) ->
+                new WaitingFile(
+                    rs.getObject(1, Long.class), rs.getObject(2, Long.class), rs.getString(3)))
+        .list();
+  }
+
+  public List<Long> runningInOfficeOf(long batchId, int limit, Instant waitingSince) {
+    return jdbc.sql(
+            "SELECT s.id FROM import_session s JOIN import_batch b ON b.office_id = s.office_id"
+                + " WHERE b.id = :id AND s.status = 'RUNNING' AND "
+                + NOT_WAITING
+                + " ORDER BY s.id LIMIT :limit")
         .param("id", batchId)
+        .param("since", waitingSince == null ? null : Timestamp.from(waitingSince))
         .param("limit", limit)
         .query(Long.class)
         .list();
   }
 
-  public List<Long> runningIdle(int limit) {
+  public List<Long> runningIdle(int limit, Instant waitingSince) {
     return jdbc.sql(
             """
             SELECT s.id FROM import_session s
              WHERE s.status = 'RUNNING'
                AND NOT EXISTS (SELECT 1 FROM import_batch b
                                 WHERE b.session_id = s.id AND b.status = 'EXECUTING')
-             ORDER BY s.run_requested_at LIMIT :limit
-            """)
+               AND
+            """
+                + NOT_WAITING
+                + " ORDER BY s.run_requested_at LIMIT :limit")
+        .param("since", waitingSince == null ? null : Timestamp.from(waitingSince))
         .param("limit", limit)
         .query(Long.class)
         .list();

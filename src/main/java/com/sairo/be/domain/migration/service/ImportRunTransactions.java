@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.contract.entity.PartySide;
 import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.repository.CustomerImportRepository;
 import com.sairo.be.domain.customer.service.CustomerImportService;
@@ -14,6 +15,7 @@ import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
+import com.sairo.be.domain.migration.service.NormalizedRow.RowWarning;
 import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.domain.property.service.PropertyImportService.ImportedOffer;
 import com.sairo.be.global.error.BusinessException;
@@ -28,6 +30,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -311,6 +314,19 @@ public class ImportRunTransactions {
       recordSavedProperty(link.getId(), targetId, normalized);
     } else if (type == ImportTargetType.CUSTOMER) {
       recordSavedCustomer(link.getId(), targetId, normalized.values());
+    } else if (normalized.customerIssue() != null) {
+      links.recordSavedContract(link.getId(), rowNumber, normalized.customerIssue());
+      if (!normalized.customersToLink().isEmpty()) {
+        saveResult(
+            batch,
+            rowNumber,
+            ImportRowOutcome.FAILED,
+            NormalizedRow.summary(normalized.customersToLink()),
+            null,
+            null,
+            resultRecorded);
+        return RowDisposition.CREATED;
+      }
     }
     saveResult(batch, rowNumber, ImportRowOutcome.SUCCEEDED, null, null, null, resultRecorded);
     return RowDisposition.CREATED;
@@ -320,6 +336,7 @@ public class ImportRunTransactions {
   public boolean recordSkipped(
       StaffPrincipal principal,
       ImportBatch batch,
+      String sourceSystem,
       NormalizedRow normalized,
       int rowNumber,
       ImportSkipReason reason,
@@ -332,8 +349,54 @@ public class ImportRunTransactions {
     if (matchedEntityId != null && !stillMatches(batch, normalized, reason, matchedEntityId)) {
       return false;
     }
+    if (matchedEntityId != null
+        && batch.getTargetType() == ImportTargetType.CONTRACT
+        && linkedCustomers(
+            batch, sourceSystem, normalized, rowNumber, matchedEntityId, resultRecorded)) {
+      return true;
+    }
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
+    return true;
+  }
+
+  private boolean linkedCustomers(
+      ImportBatch batch,
+      String sourceSystem,
+      NormalizedRow normalized,
+      int rowNumber,
+      long contractId,
+      boolean resultRecorded) {
+    Set<PartySide> unlinked =
+        contractImportService.linkCustomers(
+            batch.getOfficeId(), contractId, ContractImportLinker.parties(normalized));
+    Optional<ImportRecordLink> own =
+        linkRepository
+            .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
+                batch.getOfficeId(), sourceSystem, batch.getTargetType(), normalized.sourceId())
+            .filter(link -> link.getBatchId().equals(batch.getId()))
+            .filter(link -> Objects.equals(links.findSavedContractRow(link.getId()), rowNumber));
+    if (own.isEmpty()) {
+      return false;
+    }
+    List<RowWarning> remaining =
+        normalized.customersToLink().stream()
+            .filter(issue -> unlinked.contains(ContractImportLinker.sideOf(issue)))
+            .toList();
+    links.recordSavedContract(
+        own.get().getId(),
+        rowNumber,
+        remaining.isEmpty()
+            ? normalized.nameOnlyCustomer()
+            : ContractImportLinker.CUSTOMER_LINK_REQUIRED);
+    saveResult(
+        batch,
+        rowNumber,
+        remaining.isEmpty() ? ImportRowOutcome.SUCCEEDED : ImportRowOutcome.FAILED,
+        remaining.isEmpty() ? null : NormalizedRow.summary(remaining),
+        null,
+        null,
+        resultRecorded);
     return true;
   }
 
@@ -370,6 +433,9 @@ public class ImportRunTransactions {
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
+        batch.getTargetType() == ImportTargetType.CONTRACT
+            ? links.findContractRowsToLink(batchId).size()
+            : 0,
         now,
         linkRepository.existsByBatchId(batchId));
     batchRepository.saveAndFlush(batch);

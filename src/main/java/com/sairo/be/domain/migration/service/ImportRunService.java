@@ -247,6 +247,7 @@ public class ImportRunService {
   private boolean recordSkipped(
       StaffPrincipal principal,
       ImportBatch batch,
+      String sourceSystem,
       int rowNumber,
       NormalizedRow normalized,
       ImportDuplicateClassifier.Judgement judgement,
@@ -256,6 +257,7 @@ public class ImportRunService {
       return transactions.recordSkipped(
           principal,
           batch,
+          sourceSystem,
           normalized,
           rowNumber,
           judgement.reason(),
@@ -366,7 +368,14 @@ public class ImportRunService {
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
     if (judgement.skipped()
         && recordSkipped(
-            principal, batch, row.rowNumber(), normalized, judgement, resultRecorded, generation)) {
+            principal,
+            batch,
+            sourceSystem,
+            row.rowNumber(),
+            normalized,
+            judgement,
+            resultRecorded,
+            generation)) {
       return;
     }
     try {
