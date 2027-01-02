@@ -317,12 +317,9 @@ class PropertyActivationIntegrationTest extends ImportIntegrationTestBase {
             .get("items");
     assertThat(left).hasSize(1);
     assertThat(left.get(0).get("name").asString()).isEqualTo("가5");
-    JsonNode page = json(boss, URL + "/" + id + "/items?size=4");
-    assertThat(page.get("items")).hasSize(4);
-    assertThat(
-            json(boss, URL + "/" + id + "/items?size=4&cursor=" + page.get("nextCursor").asString())
-                .get("items"))
-        .hasSize(3);
+    JsonNode page = json(boss, URL + "/" + id + "/items");
+    assertThat(page.get("items")).hasSize(7);
+    assertThat(page.get("nextCursor").isNull()).isTrue();
 
     long importer = agent.membership().getId();
     assertThat(managers("가")).containsExactly(importer, importer, importer, importer, null);
@@ -350,6 +347,28 @@ class PropertyActivationIntegrationTest extends ImportIntegrationTestBase {
           .andExpect(status().isOk())
           .andExpect(jsonPath("$.totalElements").value(4));
     }
+  }
+
+  @Test
+  void 매물별_결과는_여러_작은_작업에_걸쳐도_빠짐이나_겹침_없이_이어_읽는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = start(cookie, batch(imported(cookie, "가", 27)));
+    assertCounts(run(cookie, id), "COMPLETED", 27, 0, 0, 27);
+    String url = URL + "/" + id + "/items?result=FAILED&reason=ADDRESS_REQUIRED&size=";
+
+    JsonNode first = json(cookie, url + 25);
+    assertThat(first.get("items")).hasSize(25);
+    JsonNode rest = json(cookie, url + 25 + "&cursor=" + first.get("nextCursor").asString());
+    assertThat(rest.get("items")).hasSize(2);
+    assertThat(rest.get("nextCursor").isNull()).isTrue();
+    List<Long> seen = new ArrayList<>();
+    first.get("items").forEach(row -> seen.add(row.get("propertyId").longValue()));
+    rest.get("items").forEach(row -> seen.add(row.get("propertyId").longValue()));
+    assertThat(seen)
+        .containsExactlyInAnyOrderElementsOf(
+            jdbcTemplate.queryForList("SELECT id FROM property", Long.class));
+
+    assertError(mockMvc.perform(authedGet(url + 20, cookie)), ErrorCode.INVALID_REQUEST);
   }
 
   @Test
@@ -546,8 +565,8 @@ class PropertyActivationIntegrationTest extends ImportIntegrationTestBase {
     assertThat(stopped.get("stopReason").asString()).isEqualTo(reason);
     assertThat(stopped.get("cancellable").booleanValue()).isFalse();
 
-    allow(boss, agent, true);
     subscription(owner, "ACTIVE");
+    allow(boss, agent, true);
     doCallRealMethod().when(consent).requireOfficeWritable(anyLong());
     long again = start(member, batch(batch));
     assertCounts(run(boss, again), "COMPLETED", 4, 4, 0, 0);
