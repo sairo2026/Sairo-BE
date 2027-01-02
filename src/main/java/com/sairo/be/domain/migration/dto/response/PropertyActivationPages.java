@@ -15,7 +15,9 @@ public final class PropertyActivationPages {
       long waitingFiles,
       long total,
       long ready,
-      @Schema(description = "담당자가 비어 있는 초안 수") long unassigned,
+      @Schema(description = "그냥 담당자가 비어 있는 초안 수") long unassigned,
+      @Schema(description = "가져온 자료의 담당자를 찾지 못해 비어 있는 초안 수") long unresolvedManagers,
+      List<Reason> managerIssues,
       List<Reason> reasons,
       @Schema(nullable = true) Manager suggestedManager,
       @Schema(nullable = true) Long activeActivationId) {}

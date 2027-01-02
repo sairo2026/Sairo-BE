@@ -43,6 +43,7 @@ CREATE TABLE public.property_activation (
     filter jsonb,
     source_activation_id bigint REFERENCES public.property_activation (id) ON DELETE SET NULL,
     managing_membership_id bigint,
+    unresolved_manager_id bigint,
     after_import boolean NOT NULL DEFAULT false,
     files_listed boolean NOT NULL DEFAULT false,
     created_by_membership_id bigint NOT NULL,
@@ -60,6 +61,7 @@ CREATE TABLE public.property_activation (
     updated_at timestamptz NOT NULL,
     CHECK ((status IN ('WAITING', 'RUNNING')) = (finished_at IS NULL)),
     FOREIGN KEY (managing_membership_id, office_id) REFERENCES public.office_membership (id, office_id),
+    FOREIGN KEY (unresolved_manager_id, office_id) REFERENCES public.office_membership (id, office_id),
     FOREIGN KEY (created_by_membership_id, office_id) REFERENCES public.office_membership (id, office_id)
 );
 
@@ -105,4 +107,6 @@ ALTER TABLE public.bulk_job_item
 
 COMMENT ON TABLE public.property_activation IS
     '매물 초안을 활성화하거나 되돌리는 작업 하나. 실제 처리는 activation_id로 이어진 bulk_job이 나눠 한다.';
+COMMENT ON COLUMN public.property_activation.unresolved_manager_id IS
+    '가져온 자료의 담당자를 찾지 못한 매물에만 채울 담당자. 없으면 그 매물은 초안으로 남긴다.';
 COMMENT ON COLUMN public.bulk_job_item.address IS '비어 있는 주소에 채울 값. 처리하면 지운다.';

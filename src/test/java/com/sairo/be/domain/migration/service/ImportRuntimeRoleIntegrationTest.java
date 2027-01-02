@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -13,7 +14,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.BulkJobRepository;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository;
+import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.repository.PropertyActivationRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.service.PropertyPhotoDeletionScheduler;
 import com.sairo.be.global.security.StepUpState;
@@ -34,9 +39,11 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +70,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @IntegrationTest
 @Import(RuntimeRoleDataSource.Config.class)
 @TestPropertySource(
-    properties = {"sairo.export.schedule-enabled=true", "sairo.property-activation.enabled=true"})
+    properties = {
+      "sairo.export.schedule-enabled=true",
+      "sairo.batch.enabled=false",
+      "sairo.property-activation.enabled=true"
+    })
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String MEMBER = "sairo_member_runtime";
@@ -84,6 +95,15 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @MockitoSpyBean private ImportRunTransactions transactions;
   @MockitoSpyBean private BulkJobProcessor processor;
   @Autowired private StaffWorkPoller poller;
+  @Autowired private BulkJobRepository bulkJobs;
+  @Autowired private BulkJobRunner bulkRunner;
+  @Autowired private PropertyActivationRepository activations;
+  @Autowired private PropertyActivationProcessor activationProcessor;
+  @Autowired private ImportSupportJdbcRepository members;
+  @Autowired private ImportRunResumer importRuns;
+  @Autowired private ImportSessionRepository sessions;
+  @Autowired private ImportSessionRunner sessionRunner;
+  @Autowired private ImportJobExecutor executor;
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
@@ -654,6 +674,113 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
                       String.class))
               .contains("staff-work-bulk-job", "staff-work-import-run", "staff-work-import-upload");
         });
+  }
+
+  private StaffWorkPoller memberServer() {
+    StaffWorkRuntime runtime = new StaffWorkRuntime("MEMBER", false);
+    return new StaffWorkPoller(
+        runtime,
+        bulkJobs,
+        bulkRunner,
+        new PropertyActivationRunner(
+            activations, activationProcessor, members, runtime, clock, executor, true),
+        importRuns,
+        sessions,
+        sessionRunner,
+        uploads,
+        splitter,
+        clock,
+        jdbcTemplate);
+  }
+
+  private long activation(Cookie cookie, long batch) throws Exception {
+    return id(
+        jsonPostAs(
+            "/api/property-activations",
+            "{\"scope\":{\"type\":\"IMPORT_BATCH\",\"batchId\":" + batch + "}}",
+            cookie),
+        "activationId");
+  }
+
+  @Test
+  void 배치를_끈_회원_서버_두_대가_끊긴_활성_등록과_되돌리기를_스스로_이어받아_한_번만_끝낸다() throws Exception {
+    Cookie member =
+        cookieOf(
+            staffIn(newStaff(OfficeMembershipRole.OWNER).office(), OfficeMembershipRole.AGENT));
+    as(
+        MEMBER,
+        () -> {
+          long returned = readyPropertyBatch(member, "P-1,돌림하나,,,,,,", "P-2,돌림둘,,,,,,");
+          executeBatch(member, returned);
+          jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
+          long source = activation(member, returned);
+          long undo =
+              jdbcTemplate.queryForObject(
+                  "INSERT INTO property_activation (office_id, kind, status, scope, batch_id,"
+                      + " source_activation_id, created_by_membership_id, total_count, created_at,"
+                      + " updated_at) SELECT office_id, 'UNDO', 'RUNNING', scope, batch_id, id,"
+                      + " created_by_membership_id, 2, now(), now() FROM property_activation"
+                      + " WHERE id = ? RETURNING id",
+                  Long.class,
+                  source);
+          long drafts =
+              readyPropertyBatch(member, "P-3,새로하나,,,,,,", "P-4,새로둘,,,,,,", "P-5,새로셋,,,,,,");
+          executeBatch(member, drafts);
+          jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id WHERE name LIKE '새로%'");
+          BulkJobProcessor items = AopTestUtils.getUltimateTargetObject(processor);
+          doThrow(new Crash())
+              .doCallRealMethod()
+              .when(items)
+              .processItem(any(), any(), anyInt(), argThat(i -> i != null && i.itemNo() == 2));
+          long cut = activation(member, drafts);
+          Map<String, Object> before = versions();
+          jdbcTemplate.update("UPDATE bulk_job SET updated_at = now() - interval '10 minutes'");
+          jdbcTemplate.update(
+              "UPDATE property_activation SET updated_at = now() - interval '10 minutes'");
+          jdbcTemplate.update("DELETE FROM shedlock WHERE name LIKE 'staff-work-%'");
+
+          StaffWorkPoller first = memberServer();
+          StaffWorkPoller second = memberServer();
+          try {
+            first.start();
+            second.start();
+            await()
+                .atMost(Duration.ofSeconds(58))
+                .until(
+                    () ->
+                        jdbcTemplate.queryForObject(
+                            "SELECT count(*) = 2 FROM property_activation"
+                                + " WHERE id IN (?, ?) AND status = 'COMPLETED'",
+                            Boolean.class,
+                            undo,
+                            cut));
+          } finally {
+            first.destroy();
+            second.destroy();
+          }
+
+          assertThat(
+                  jdbcTemplate.queryForList(
+                      "SELECT name || ' ' || registration_stage FROM property ORDER BY id",
+                      String.class))
+              .containsExactly(
+                  "돌림하나 DRAFT", "돌림둘 DRAFT", "새로하나 ACTIVE", "새로둘 ACTIVE", "새로셋 ACTIVE");
+          Map<String, Object> after = versions();
+          for (String name : List.of("돌림하나", "돌림둘", "새로둘", "새로셋")) {
+            assertThat((Long) after.get(name)).as(name).isEqualTo((Long) before.get(name) + 1);
+          }
+          assertThat(after.get("새로하나")).isEqualTo(before.get("새로하나"));
+        });
+  }
+
+  private Map<String, Object> versions() {
+    Map<String, Object> found = new HashMap<>();
+    jdbcTemplate.query(
+        "SELECT name, version FROM property",
+        rs -> {
+          found.put(rs.getString(1), rs.getLong(2));
+        });
+    return found;
   }
 
   private void passTenMinutes(long job, long batch, long upload) {

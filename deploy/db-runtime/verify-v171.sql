@@ -12,7 +12,7 @@ AND (SELECT array_agg(attname::text || ':' || format_type(atttypid, atttypmod)
            = ARRAY['id:bigint:identity-a', 'office_id:bigint', 'kind:character varying(10)',
                    'status:character varying(10)', 'scope:character varying(20)', 'session_id:bigint:null',
                    'batch_id:bigint:null', 'filter:jsonb:null', 'source_activation_id:bigint:null',
-                   'managing_membership_id:bigint:null', 'after_import:boolean:default', 'files_listed:boolean:default',
+                   'managing_membership_id:bigint:null', 'unresolved_manager_id:bigint:null', 'after_import:boolean:default', 'files_listed:boolean:default',
                    'created_by_membership_id:bigint', 'total_count:integer:null', 'after_target_id:bigint:default',
                    'succeeded_count:integer:default', 'unchanged_count:integer:default', 'failed_count:integer:default',
                    'reason_counts:jsonb:default', 'stop_reason:character varying(40):null', 'waiting_since:timestamp with time zone:null',
@@ -76,6 +76,7 @@ AND NOT EXISTS (
         ('property_activation', $d$FOREIGN KEY (batch_id) REFERENCES import_batch(id) ON DELETE SET NULL$d$),
         ('property_activation', $d$FOREIGN KEY (source_activation_id) REFERENCES property_activation(id) ON DELETE SET NULL$d$),
         ('property_activation', $d$FOREIGN KEY (managing_membership_id, office_id) REFERENCES office_membership(id, office_id)$d$),
+        ('property_activation', $d$FOREIGN KEY (unresolved_manager_id, office_id) REFERENCES office_membership(id, office_id)$d$),
         ('property_activation', $d$FOREIGN KEY (created_by_membership_id, office_id) REFERENCES office_membership(id, office_id)$d$),
         ('property_activation_file', $d$PRIMARY KEY (activation_id, batch_id)$d$),
         ('property_activation_file', $d$CHECK (((status)::text = ANY (ARRAY['PENDING'::character varying, 'RUNNING'::character varying, 'COMPLETED'::character varying, 'SKIPPED'::character varying])))$d$),
@@ -91,7 +92,7 @@ AND NOT EXISTS (
                   '\(\(ARRAY\[([^]]*)\]\)::text\[\]\)', '(ARRAY[\1])', 'g'),
                   '\((''[^'']*''::character varying)\)::text', '\1', 'g') = want.definition)
 )
-AND (SELECT count(*) = 17 FROM pg_constraint
+AND (SELECT count(*) = 18 FROM pg_constraint
      WHERE conrelid IN (to_regclass('public.property_activation'), to_regclass('public.property_activation_file'))
        AND contype <> 'n')
 AND (SELECT count(*) = 9 FROM pg_index

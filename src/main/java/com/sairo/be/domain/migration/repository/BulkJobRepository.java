@@ -46,7 +46,8 @@ public class BulkJobRepository {
       Instant createdAt,
       Instant startedAt,
       Instant finishedAt,
-      Long activationId) {
+      Long activationId,
+      Long unresolvedManagerId) {
 
     public int processed() {
       return succeeded + unchanged + failed;
@@ -67,7 +68,7 @@ public class BulkJobRepository {
       long membershipId,
       String role) {}
 
-  public record ImportLink(long id, long batchId) {}
+  public record ImportLink(long id, long batchId, boolean managerUnresolved) {}
 
   public record Item(
       int itemNo,
@@ -110,7 +111,8 @@ public class BulkJobRepository {
           + " source_batch_id, created_by_membership_id, run_by_membership_id, run_by_role,"
           + " run_token, total_count, succeeded_count, unchanged_count, failed_count,"
           + " conflict_count, announced_token, failure_reason, created_at, started_at, finished_at,"
-          + " activation_id";
+          + " activation_id, (SELECT a.unresolved_manager_id FROM property_activation a"
+          + " WHERE a.id = bulk_job.activation_id)";
 
   private static final String VISIBLE =
       """
@@ -317,7 +319,7 @@ public class BulkJobRepository {
     return links(
         jdbc.sql(
                 """
-                SELECT target_entity_id, id, batch_id
+                SELECT target_entity_id, id, batch_id, saved_values->>'managerIssue' IS NOT NULL
                   FROM import_record_link
                  WHERE batch_id = :batch AND office_id = :office
                    AND source_type = 'PROPERTY' AND target_entity_type = 'PROPERTY'
@@ -330,7 +332,8 @@ public class BulkJobRepository {
     return links(
         jdbc.sql(
                 """
-                SELECT l.target_entity_id, l.id, l.batch_id
+                SELECT l.target_entity_id, l.id, l.batch_id,
+                       l.saved_values->>'managerIssue' IS NOT NULL
                   FROM bulk_job_item i
                   JOIN import_record_link l ON l.target_entity_id = i.target_id
                  WHERE i.job_id = :job AND i.result = 'PENDING' AND l.office_id = :office
@@ -342,10 +345,17 @@ public class BulkJobRepository {
 
   private static Map<Long, ImportLink> links(JdbcClient.StatementSpec statement) {
     return statement
-        .query((rs, n) -> Map.entry(rs.getLong(1), new ImportLink(rs.getLong(2), rs.getLong(3))))
+        .query(
+            (rs, n) ->
+                Map.entry(
+                    rs.getLong(1), new ImportLink(rs.getLong(2), rs.getLong(3), rs.getBoolean(4))))
         .list()
         .stream()
-        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (first, next) -> first));
+        .collect(
+            Collectors.toMap(
+                Map.Entry::getKey,
+                Map.Entry::getValue,
+                (first, next) -> next.managerUnresolved() ? next : first));
   }
 
   public void lockImportBatch(long officeId, long batchId) {
@@ -616,7 +626,8 @@ public class BulkJobRepository {
         rs.getTimestamp(20).toInstant(),
         instant(rs, 21),
         instant(rs, 22),
-        (Long) rs.getObject(23));
+        (Long) rs.getObject(23),
+        (Long) rs.getObject(24));
   }
 
   private static Instant instant(ResultSet rs, int column) throws SQLException {

@@ -47,6 +47,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -148,17 +151,21 @@ public class PropertyActivationService {
     Long importer = importer(principal, target);
     Long suggested = properties.defaultManager(office, importer);
     boolean available = request.managingMembershipId() != null || suggested != null;
-    Map<String, long[]> found = new TreeMap<>();
+    boolean filled = request.unresolvedManagerMembershipId() != null;
+    List<Draft> found = new ArrayList<>();
     if (target.imported()) {
-      add(
-          found,
+      found.addAll(
           repository.importedDrafts(
-              office, principal.membershipId(), target.sessionId(), target.batchId(), available));
+              office,
+              principal.membershipId(),
+              target.sessionId(),
+              target.batchId(),
+              available,
+              filled));
     } else if (target.filter() != null) {
-      addFiltered(found, principal, target.filter(), available);
+      addFiltered(found, principal, target.filter(), available, filled);
     } else {
-      add(
-          found,
+      found.addAll(
           repository.listedDrafts(
               office,
               principal.membershipId(),
@@ -167,7 +174,8 @@ public class PropertyActivationService {
                   .filter(item -> item.address() != null)
                   .map(Listed::id)
                   .toList(),
-              available));
+              available,
+              filled));
     }
     FileCounts files =
         target.imported()
@@ -177,45 +185,53 @@ public class PropertyActivationService {
         target.scope(),
         files.listed(),
         files.waiting(),
-        found.values().stream().mapToLong(count -> count[0]).sum(),
-        found.getOrDefault("READY", new long[2])[0],
-        found.values().stream().mapToLong(count -> count[1]).sum(),
-        found.entrySet().stream()
-            .map(entry -> new Reason(entry.getKey(), entry.getValue()[0]))
-            .toList(),
+        found.stream().mapToLong(Draft::count).sum(),
+        found.stream()
+            .filter(draft -> "READY".equals(draft.reason()))
+            .mapToLong(Draft::count)
+            .sum(),
+        found.stream()
+            .filter(draft -> draft.managerIssue() == null)
+            .mapToLong(Draft::unassigned)
+            .sum(),
+        found.stream().filter(draft -> draft.managerIssue() != null).mapToLong(Draft::count).sum(),
+        grouped(found.stream().filter(draft -> draft.managerIssue() != null), Draft::managerIssue),
+        grouped(found.stream(), Draft::reason),
         suggestion(office, suggested, importer, target.imported()),
         running(principal, target));
   }
 
   private void addFiltered(
-      Map<String, long[]> found,
+      List<Draft> found,
       StaffPrincipal principal,
       PropertyListRequest filter,
-      boolean available) {
+      boolean available,
+      boolean filled) {
     long after = 0;
     List<VersionedId> part;
     do {
       part = queries.bulkTargetsAfter(principal.officeId(), filter, after, PREVIEW_CHUNK);
       if (!part.isEmpty()) {
-        add(
-            found,
+        found.addAll(
             repository.listedDrafts(
                 principal.officeId(),
                 principal.membershipId(),
                 part.stream().map(VersionedId::id).toList(),
                 List.of(),
-                available));
+                available,
+                filled));
         after = part.getLast().id();
       }
     } while (part.size() == PREVIEW_CHUNK);
   }
 
-  private static void add(Map<String, long[]> found, List<Draft> drafts) {
-    for (Draft draft : drafts) {
-      long[] count = found.computeIfAbsent(draft.reason(), key -> new long[2]);
-      count[0] += draft.count();
-      count[1] += draft.unassigned();
-    }
+  private static List<Reason> grouped(Stream<Draft> drafts, Function<Draft, String> key) {
+    return drafts
+        .collect(Collectors.groupingBy(key, TreeMap::new, Collectors.summingLong(Draft::count)))
+        .entrySet()
+        .stream()
+        .map(entry -> new Reason(entry.getKey(), entry.getValue()))
+        .toList();
   }
 
   private PropertyActivationPages.Manager suggestion(
@@ -266,6 +282,7 @@ public class PropertyActivationService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     properties.validateManagingMember(office, request.managingMembershipId());
+    properties.validateManagingMember(office, request.unresolvedManagerMembershipId());
     advisoryLock.lockForTransaction("property-activation:" + office);
     Long running = running(principal, target);
     if (running != null) {
@@ -287,6 +304,7 @@ public class PropertyActivationService {
                 filterText(target),
                 null,
                 request.managingMembershipId(),
+                request.unresolvedManagerMembershipId(),
                 afterImport,
                 principal.membershipId(),
                 target.items() == null ? null : target.items().size()),
@@ -470,6 +488,7 @@ public class PropertyActivationService {
                 null,
                 id,
                 null,
+                null,
                 false,
                 principal.membershipId(),
                 Math.toIntExact(total)),
@@ -551,6 +570,7 @@ public class PropertyActivationService {
         row.batchId(),
         row.sourceId(),
         row.managingMembershipId(),
+        row.unresolvedManagerId(),
         row.afterImport(),
         files.listed() + files.waiting(),
         files.finished(),

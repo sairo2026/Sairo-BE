@@ -8,6 +8,8 @@ public record PropertyActivationRequest(
     Scope scope,
     @Schema(nullable = true, description = "담당자가 빈 매물에만 채울 사람. 이미 있는 담당자는 바꾸지 않는다.")
         Long managingMembershipId,
+    @Schema(nullable = true, description = "가져온 자료의 담당자를 찾지 못한 매물에만 채울 사람. 생략하면 그 매물은 초안으로 남는다.")
+        Long unresolvedManagerMembershipId,
     @Schema(nullable = true, description = "아직 끝나지 않은 파일을 기다릴지. 생략하면 true") Boolean afterImport) {
 
   @Schema(name = "PropertyActivationScope")

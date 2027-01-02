@@ -236,12 +236,16 @@ public class BulkJobProcessor {
   private Outcome perform(Job job, StaffPrincipal actor, Item item) {
     return switch (job.kind()) {
       case PROPERTY_ACTIVATE -> {
+        boolean unresolved = item.importLink() != null && item.importLink().managerUnresolved();
         var activation =
             properties.activateInBulk(
                 actor,
                 item.targetId(),
                 item.targetVersion(),
-                job.managingMembershipId(),
+                unresolved && job.activationId() != null
+                    ? job.unresolvedManagerId()
+                    : job.managingMembershipId(),
+                !unresolved,
                 job.sourceBatchId() != null,
                 item.address(),
                 item.duplicateOverrideReason());

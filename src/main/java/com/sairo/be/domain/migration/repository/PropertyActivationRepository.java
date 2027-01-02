@@ -41,6 +41,7 @@ public class PropertyActivationRepository {
       String filter,
       Long sourceId,
       Long managingMembershipId,
+      Long unresolvedManagerId,
       boolean afterImport,
       boolean filesListed,
       long createdByMembershipId,
@@ -83,6 +84,7 @@ public class PropertyActivationRepository {
       String filter,
       Long sourceId,
       Long managingMembershipId,
+      Long unresolvedManagerId,
       boolean afterImport,
       long membershipId,
       Integer total) {
@@ -143,7 +145,7 @@ public class PropertyActivationRepository {
 
   public record Waiting(boolean importing, boolean unstarted) {}
 
-  public record Draft(String reason, long count, long unassigned) {}
+  public record Draft(String reason, String managerIssue, long count, long unassigned) {}
 
   public record Member(long id, String name) {
     @Override
@@ -162,8 +164,8 @@ public class PropertyActivationRepository {
       Long linkBatchId) {}
 
   private static final String COLUMNS =
-      "a.id, a.office_id, a.kind, a.status, a.scope, a.session_id, a.batch_id,"
-          + " CAST(a.filter AS text), a.source_activation_id, a.managing_membership_id,"
+      "a.id, a.office_id, a.kind, a.status, a.scope, a.session_id, a.batch_id, CAST(a.filter AS"
+          + " text), a.source_activation_id, a.managing_membership_id, a.unresolved_manager_id,"
           + " a.after_import, a.files_listed, a.created_by_membership_id, a.total_count,"
           + " a.after_target_id, a.succeeded_count, a.unchanged_count, a.failed_count,"
           + " a.stop_reason, a.waiting_since, a.created_at, a.started_at, a.finished_at";
@@ -201,10 +203,10 @@ public class PropertyActivationRepository {
     return jdbc.sql(
             """
             INSERT INTO property_activation (office_id, kind, status, scope, session_id, batch_id,
-                filter, source_activation_id, managing_membership_id, after_import,
-                created_by_membership_id, total_count, created_at, updated_at)
+                filter, source_activation_id, managing_membership_id, unresolved_manager_id,
+                after_import, created_by_membership_id, total_count, created_at, updated_at)
             VALUES (:office, :kind, :status, :scope, :session, :batch, CAST(:filter AS jsonb),
-                :source, :manager, :after, :member, :total, :now, :now)
+                :source, :manager, :unresolved, :after, :member, :total, :now, :now)
             RETURNING id
             """)
         .param("office", activation.officeId())
@@ -216,6 +218,7 @@ public class PropertyActivationRepository {
         .param("filter", activation.filter())
         .param("source", activation.sourceId())
         .param("manager", activation.managingMembershipId())
+        .param("unresolved", activation.unresolvedManagerId())
         .param("after", activation.afterImport())
         .param("member", activation.membershipId())
         .param("total", activation.total())
@@ -935,8 +938,14 @@ public class PropertyActivationRepository {
   }
 
   public List<Draft> importedDrafts(
-      long officeId, long membershipId, Long sessionId, Long batchId, boolean managerAvailable) {
+      long officeId,
+      long membershipId,
+      Long sessionId,
+      Long batchId,
+      boolean managerAvailable,
+      boolean unresolvedFilled) {
     return judged(
+            "l.saved_values->>'managerIssue'",
             """
               FROM import_batch b
               JOIN import_record_link l ON l.batch_id = b.id AND l.target_entity_type = 'PROPERTY'
@@ -949,11 +958,12 @@ public class PropertyActivationRepository {
             officeId,
             membershipId,
             true,
-            managerAvailable)
+            managerAvailable,
+            unresolvedFilled)
         .param("batch", batchId, Types.BIGINT)
         .param("session", sessionId, Types.BIGINT)
         .param("addressed", new Long[0])
-        .query((rs, n) -> new Draft(rs.getString(1), rs.getLong(2), rs.getLong(3)))
+        .query((rs, n) -> new Draft(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4)))
         .list();
   }
 
@@ -962,35 +972,53 @@ public class PropertyActivationRepository {
       long membershipId,
       List<Long> ids,
       List<Long> addressed,
-      boolean managerAvailable) {
+      boolean managerAvailable,
+      boolean unresolvedFilled) {
     return judged(
+            "marked.issue",
             """
               FROM unnest(CAST(:ids AS bigint[])) AS target(id)
               JOIN property p ON p.id = target.id AND p.office_id = :office
+              LEFT JOIN (SELECT target_entity_id AS id, min(saved_values->>'managerIssue') AS issue
+                           FROM import_record_link
+                          WHERE office_id = :office AND source_type = 'PROPERTY'
+                            AND target_entity_type = 'PROPERTY'
+                            AND saved_values->>'managerIssue' IS NOT NULL
+                          GROUP BY target_entity_id) marked ON marked.id = p.id
              WHERE true
             """,
             officeId,
             membershipId,
             false,
-            managerAvailable)
+            managerAvailable,
+            unresolvedFilled)
         .param("ids", ids.toArray(Long[]::new))
         .param("addressed", addressed.toArray(Long[]::new))
-        .query((rs, n) -> new Draft(rs.getString(1), rs.getLong(2), rs.getLong(3)))
+        .query((rs, n) -> new Draft(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4)))
         .list();
   }
 
   private JdbcClient.StatementSpec judged(
-      String source, long officeId, long membershipId, boolean importing, boolean available) {
+      String issue,
+      String source,
+      long officeId,
+      long membershipId,
+      boolean importing,
+      boolean available,
+      boolean unresolvedFilled) {
     return jdbc.sql(
             """
-            SELECT reason, count(*), count(*) FILTER (WHERE unassigned) FROM (
+            SELECT reason, issue, count(*), count(*) FILTER (WHERE unassigned) FROM (
               SELECT p.managing_membership_id IS NULL AS unassigned,
+                     CASE WHEN p.managing_membership_id IS NULL THEN %s END AS issue,
                      CASE
                        WHEN NOT %s THEN 'EDIT_NOT_ALLOWED'
+                       WHEN p.managing_membership_id IS NULL AND NOT :unresolvedFilled
+                        AND %s IS NOT NULL THEN 'MANAGER_UNRESOLVED'
                        WHEN nullif(btrim(p.address), '') IS NULL
                         AND p.id <> ALL (CAST(:addressed AS bigint[])) THEN 'ADDRESS_REQUIRED'
                        WHEN p.managing_membership_id IS NULL AND NOT :managerAvailable
-                         THEN 'MANAGER_UNAVAILABLE'
+                        AND %s IS NULL THEN 'MANAGER_UNAVAILABLE'
                        WHEN p.managing_membership_id IS NOT NULL
                         AND p.managing_membership_id NOT IN (
                             SELECT m.id FROM office_membership m JOIN app_user u ON u.id = m.user_id
@@ -1000,14 +1028,16 @@ public class PropertyActivationRepository {
                        ELSE 'READY' END AS reason
             %s
                AND p.deleted_at IS NULL AND p.registration_stage = 'DRAFT'
-            ) judged GROUP BY reason ORDER BY reason
+            ) judged GROUP BY reason, issue ORDER BY reason, issue
             """
-                .formatted(PropertyEditorSql.editable("true", ":importing"), source))
+                .formatted(
+                    issue, PropertyEditorSql.editable("true", ":importing"), issue, issue, source))
         .param("office", officeId)
         .param("member", membershipId)
         .param("importing", importing)
         .param("assignedOnly", editPolicy.assignedOnly())
-        .param("managerAvailable", available);
+        .param("managerAvailable", available)
+        .param("unresolvedFilled", unresolvedFilled);
   }
 
   public FileCounts previewFiles(long officeId, Long sessionId, Long batchId) {
@@ -1156,19 +1186,20 @@ public class PropertyActivationRepository {
         rs.getString(8),
         (Long) rs.getObject(9),
         (Long) rs.getObject(10),
-        rs.getBoolean(11),
+        (Long) rs.getObject(11),
         rs.getBoolean(12),
-        rs.getLong(13),
-        (Integer) rs.getObject(14),
-        rs.getLong(15),
+        rs.getBoolean(13),
+        rs.getLong(14),
+        (Integer) rs.getObject(15),
         rs.getLong(16),
         rs.getLong(17),
         rs.getLong(18),
-        rs.getString(19),
-        instant(rs, 20),
+        rs.getLong(19),
+        rs.getString(20),
         instant(rs, 21),
         instant(rs, 22),
-        instant(rs, 23));
+        instant(rs, 23),
+        instant(rs, 24));
   }
 
   private static Instant instant(ResultSet rs, int column) throws SQLException {

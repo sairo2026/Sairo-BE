@@ -198,7 +198,7 @@ class V13UpgradeTest {
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(count(conn, columns))
-          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4 + 41);
+          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4 + 42);
       assertThat(
               count(
                   conn,
@@ -214,7 +214,7 @@ class V13UpgradeTest {
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(221);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(544);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(545);
       assertThat(
               count(
                   conn,

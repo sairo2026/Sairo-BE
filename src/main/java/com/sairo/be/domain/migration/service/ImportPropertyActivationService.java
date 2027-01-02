@@ -143,6 +143,7 @@ public class ImportPropertyActivationService {
     validate(body, ACTIVATION_FIELDS);
     long office = principal.officeId();
     Set<String> selected = new HashSet<>();
+    Set<Long> unresolved = repository.managerUnresolved(office, batchId, propertyIds(body));
     return change(
         principal,
         batchId,
@@ -150,7 +151,8 @@ public class ImportPropertyActivationService {
         true,
         (id, row, confirm) -> {
           var result =
-              commands.activateImported(principal, id, row, confirm, confirm ? null : selected);
+              commands.activateImported(
+                  principal, id, row, confirm, !unresolved.contains(id), confirm ? null : selected);
           if ("ACTIVATED".equals(result.status())) {
             repository.recordActivation(
                 office, batchId, id, result.version(), result.filled(), result.previousAddress());
@@ -270,6 +272,12 @@ public class ImportPropertyActivationService {
         throw new BusinessException(ErrorCode.INVALID_REQUEST);
       }
     }
+  }
+
+  private static List<Long> propertyIds(JsonNode body) {
+    List<Long> ids = new ArrayList<>();
+    body.get("items").forEach(row -> ids.add(row.get("propertyId").longValue()));
+    return ids;
   }
 
   private static boolean positive(JsonNode node) {

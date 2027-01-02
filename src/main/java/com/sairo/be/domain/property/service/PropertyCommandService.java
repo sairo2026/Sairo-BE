@@ -285,8 +285,10 @@ public class PropertyCommandService {
       Long propertyId,
       JsonNode row,
       boolean confirm,
+      boolean fillManager,
       Set<String> selectedAddresses) {
-    return activate(principal, propertyId, row, confirm, true, true, selectedAddresses);
+    return activate(
+        principal, propertyId, row, confirm, true, true, fillManager, selectedAddresses);
   }
 
   @Transactional
@@ -316,6 +318,7 @@ public class PropertyCommandService {
       Long propertyId,
       long version,
       Long emptyManagerFill,
+      boolean fillManager,
       boolean importing,
       String address,
       String duplicateOverrideReason) {
@@ -328,7 +331,7 @@ public class PropertyCommandService {
       row.put("address", address);
       row.put("duplicateOverrideReason", duplicateOverrideReason);
     }
-    return activate(principal, propertyId, row, true, false, importing, null);
+    return activate(principal, propertyId, row, true, false, importing, fillManager, null);
   }
 
   private Activation activate(
@@ -338,6 +341,7 @@ public class PropertyCommandService {
       boolean confirm,
       boolean notifyManager,
       boolean importing,
+      boolean fillManager,
       Set<String> selectedAddresses) {
     Long officeId = principal.officeId();
     Property property = guard.lockProperty(officeId, propertyId);
@@ -373,6 +377,9 @@ public class PropertyCommandService {
       return new Activation("MANAGER_ALREADY_SET", version);
     }
     if (current == null) {
+      if (requested == null && !fillManager) {
+        return new Activation("MANAGER_UNAVAILABLE", version, "MANAGER_UNRESOLVED");
+      }
       Long manager = requested == null ? guard.defaultManager(principal) : requested;
       if (manager == null) {
         return new Activation("MANAGER_UNAVAILABLE", version);

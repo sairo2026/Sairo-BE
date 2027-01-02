@@ -64,4 +64,23 @@ class ImportActivationUndoDisabledIntegrationTest extends ImportIntegrationTestB
 
     assertThat(state()).isEqualTo(activated);
   }
+
+  @Test
+  void 활성_등록_작업이_꺼져_있으면_모르는_주소처럼_404를_답하고_아무것도_만들지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyPropertyBatch(cookie, "P-1,합성초안,,,,,,");
+    executeBatch(cookie, batch);
+    String body = "{\"scope\":{\"type\":\"IMPORT_BATCH\",\"batchId\":" + batch + "}}";
+    for (String base : new String[] {"/api/property-activations", "/api/no-such-path"}) {
+      for (String path : new String[] {"", "/1", "/1/files", "/1/items"}) {
+        assertError(mockMvc.perform(authedGet(base + path, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
+      }
+      for (String path : new String[] {"", "/preview", "/1/cancel", "/1/undo"}) {
+        assertError(
+            mockMvc.perform(jsonPostAs(base + path, body, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
+      }
+    }
+    assertThat(count("property_activation")).isZero();
+    assertThat(count("bulk_job")).isZero();
+  }
 }

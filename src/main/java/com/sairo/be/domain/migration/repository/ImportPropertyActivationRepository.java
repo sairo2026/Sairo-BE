@@ -4,6 +4,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.WorkEditPolicy;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -261,6 +262,22 @@ public class ImportPropertyActivationRepository {
                     rs.getString(3),
                     rs.getBoolean(4)))
         .optional();
+  }
+
+  public Set<Long> managerUnresolved(long office, long batch, List<Long> properties) {
+    return Set.copyOf(
+        jdbc.sql(
+                """
+                SELECT DISTINCT target_entity_id FROM import_record_link
+                 WHERE office_id = :office AND batch_id = :batch AND source_type = 'PROPERTY'
+                   AND target_entity_type = 'PROPERTY' AND target_entity_id IN (:properties)
+                   AND saved_values->>'managerIssue' IS NOT NULL
+                """)
+            .param("office", office)
+            .param("batch", batch)
+            .param("properties", properties)
+            .query(Long.class)
+            .list());
   }
 
   public boolean contains(long office, long batch, long property) {
