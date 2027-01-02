@@ -20,7 +20,7 @@ WITH batch AS (
     SELECT count(*) AS n, ceil(extract(epoch FROM max(last_change) + interval '60 minutes' - now()) / 60)::int AS wait
       FROM batch WHERE last_change >= now() - interval '60 minutes'
 ), held AS (
-    SELECT name, floor(extract(epoch FROM timezone('utc', now()) - locked_at) / 60)::int AS age, locked_at < timezone('utc', now()) - interval '6 minutes' AS slow
+    SELECT name, greatest(floor(extract(epoch FROM timezone('utc', now()) - locked_at) / 60)::int, 0) AS age, locked_at < timezone('utc', now()) - interval '6 minutes' AS slow
       FROM public.shedlock WHERE name <> 'billing-cycle' AND lock_until > timezone('utc', now())
 ), cycle AS (
     SELECT count(*) AS n, max(ceil(extract(epoch FROM lock_until - timezone('utc', now())) / 60)::int) AS wait
