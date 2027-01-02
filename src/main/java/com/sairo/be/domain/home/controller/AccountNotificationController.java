@@ -1,6 +1,7 @@
 package com.sairo.be.domain.home.controller;
 
 import com.sairo.be.domain.home.dto.response.NotificationItem;
+import com.sairo.be.domain.home.dto.response.NotificationOpenResponse;
 import com.sairo.be.domain.home.service.NotificationService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -52,5 +53,16 @@ public class AccountNotificationController {
   public void read(
       @PathVariable Long notificationId, @AuthenticationPrincipal StaffPrincipal principal) {
     notificationService.markAccountRead(principal.userId(), notificationId);
+  }
+
+  @Operation(
+      summary = "알림 열기",
+      description =
+          "본인 알림을 읽음으로 바꾸고 지금 열 수 있는 화면을 돌려준다. 사무소 알림도 열 수 있다. 권한이 없거나 대상이 없으면 available이 false다."
+              + " 없거나 거둬들였거나 다른 사람의 알림이면 모두 404다.")
+  @PostMapping("/{notificationId}/open")
+  public NotificationOpenResponse open(
+      @PathVariable Long notificationId, @AuthenticationPrincipal StaffPrincipal principal) {
+    return notificationService.open(principal.userId(), notificationId);
   }
 }

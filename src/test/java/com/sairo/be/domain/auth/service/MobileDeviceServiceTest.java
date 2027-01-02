@@ -76,7 +76,18 @@ class MobileDeviceServiceTest {
 
     verify(repository, never()).countOthers(anyLong(), anyString());
     verify(repository, never())
-        .upsert(any(), any(), anyString(), anyString(), anyString(), anyInt(), any(), any(), any());
+        .upsert(
+            any(),
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyInt(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
   }
 
   @Test
@@ -99,7 +110,18 @@ class MobileDeviceServiceTest {
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
 
     verify(repository, never())
-        .upsert(any(), any(), anyString(), anyString(), anyString(), anyInt(), any(), any(), any());
+        .upsert(
+            any(),
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyInt(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
     verify(repository, never()).countOthers(anyLong(), anyString());
   }
 
@@ -112,7 +134,18 @@ class MobileDeviceServiceTest {
 
     verify(repository, never()).lockApprovedMembership(any(), any(), any());
     verify(repository, never())
-        .upsert(any(), any(), anyString(), anyString(), anyString(), anyInt(), any(), any(), any());
+        .upsert(
+            any(),
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyInt(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
   }
 
   @Test
@@ -122,7 +155,17 @@ class MobileDeviceServiceTest {
     when(cipher.encrypt(TOKEN)).thenReturn("cipher");
     Instant now = Instant.parse("2026-12-27T00:00:00Z");
     when(repository.upsert(
-            eq(1L), eq(20L), eq("ANDROID"), anyString(), eq("cipher"), eq(1), any(), any(), any()))
+            eq(1L),
+            eq(20L),
+            eq("ANDROID"),
+            anyString(),
+            eq("cipher"),
+            eq(1),
+            any(),
+            any(),
+            any(),
+            any(),
+            any()))
         .thenReturn(new DeviceRow(3L, "ANDROID", 1, null, null, now, now, true));
 
     MobileDeviceService.Registration result = service.register(principal, SESSION, request());
@@ -135,6 +178,16 @@ class MobileDeviceServiceTest {
     order
         .verify(repository)
         .upsert(
-            eq(1L), eq(20L), eq("ANDROID"), anyString(), eq("cipher"), eq(1), any(), any(), any());
+            eq(1L),
+            eq(20L),
+            eq("ANDROID"),
+            anyString(),
+            eq("cipher"),
+            eq(1),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
   }
 }

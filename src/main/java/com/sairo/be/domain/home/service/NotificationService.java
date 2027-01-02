@@ -1,6 +1,11 @@
 package com.sairo.be.domain.home.service;
 
 import com.sairo.be.domain.home.dto.response.NotificationItem;
+import com.sairo.be.domain.home.dto.response.NotificationOpenResponse;
+import com.sairo.be.domain.home.entity.NotificationTargetType;
+import com.sairo.be.domain.home.repository.NotificationAccessRepository;
+import com.sairo.be.domain.home.repository.NotificationAccessRepository.Access;
+import com.sairo.be.domain.home.repository.NotificationAccessRepository.Opened;
 import com.sairo.be.domain.home.repository.NotificationRepository;
 import com.sairo.be.domain.home.repository.NotificationRepository.NotificationRow;
 import com.sairo.be.global.error.BusinessException;
@@ -21,10 +26,13 @@ import org.springframework.transaction.annotation.Transactional;
 public class NotificationService {
 
   private final NotificationRepository repository;
+  private final NotificationAccessRepository access;
   private final Clock clock;
 
-  public NotificationService(NotificationRepository repository, Clock clock) {
+  public NotificationService(
+      NotificationRepository repository, NotificationAccessRepository access, Clock clock) {
     this.repository = repository;
+    this.access = access;
     this.clock = clock;
   }
 
@@ -66,6 +74,29 @@ public class NotificationService {
     if (!repository.markRead(notificationId, userId, officeId, clock.instant())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+  }
+
+  @Transactional
+  public NotificationOpenResponse open(Long userId, Long notificationId) {
+    Opened opened =
+        access
+            .find(notificationId, userId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (!access.markRead(notificationId, userId, clock.instant())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    String none = NotificationTargetType.NONE.name();
+    if (opened.access() != Access.ALLOWED) {
+      return new NotificationOpenResponse(
+          notificationId, false, opened.access().name(), null, none, null);
+    }
+    return new NotificationOpenResponse(
+        notificationId,
+        true,
+        null,
+        opened.type(),
+        opened.targetType() == null ? none : opened.targetType(),
+        opened.targetId());
   }
 
   @Transactional

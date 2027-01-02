@@ -134,7 +134,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(220);
+      assertThat(tables).hasSize(224);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -192,11 +192,15 @@ class V13UpgradeTest {
               "enterprise_lead_response",
               "billing_legal_withdrawal_case",
               "billing_legal_withdrawal_evidence",
-              "demand_match_exclusion")
+              "demand_match_exclusion",
+              "push_delivery",
+              "app_user_push_preference",
+              "notification_feed_state",
+              "notification_event")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(count(conn, columns))
-          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4);
+          .isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1 + 4 + 23);
       assertThat(
               count(
                   conn,
@@ -211,8 +215,8 @@ class V13UpgradeTest {
                       + " AND table_name='import_batch' AND column_name='run_generation'"
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(219);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(535);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(223);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(538);
       assertThat(
               count(
                   conn,
@@ -435,7 +439,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(220);
+      assertThat(publicTables(conn)).hasSize(224);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");

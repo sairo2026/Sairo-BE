@@ -19,11 +19,11 @@ final class MembershipNotices {
   }
 
   static String approved(String officeName) {
-    return officeLabel(officeName) + "에서 참여를 승인했습니다. 이제 사무소 업무를 이용할 수 있습니다.";
+    return officeLabel(officeName) + "에서 참여를 승인했습니다. 로그인해 이용할 수 있는 화면을 확인해 주세요.";
   }
 
   static String rejected(String officeName) {
-    return officeLabel(officeName) + "에서 참여 요청을 거절했습니다. 참여 상태 화면에서 사유를 확인해 주세요.";
+    return officeLabel(officeName) + "에서 참여 요청을 거절했습니다. 로그인하면 거절 사유를 볼 수 있습니다.";
   }
 
   static String suspended(String officeName) {

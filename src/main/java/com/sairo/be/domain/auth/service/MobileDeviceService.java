@@ -1,9 +1,11 @@
 package com.sairo.be.domain.auth.service;
 
+import com.sairo.be.domain.auth.dto.request.AccountDeviceRegisterRequest;
 import com.sairo.be.domain.auth.dto.request.DeviceRegisterRequest;
 import com.sairo.be.domain.auth.dto.request.DeviceUnregisterRequest;
 import com.sairo.be.domain.auth.dto.response.DeviceListResponse;
 import com.sairo.be.domain.auth.dto.response.DeviceResponse;
+import com.sairo.be.domain.auth.entity.PushTokenKind;
 import com.sairo.be.domain.auth.repository.MobileDeviceRepository;
 import com.sairo.be.domain.auth.repository.MobileDeviceRepository.DeviceRow;
 import com.sairo.be.global.error.BusinessException;
@@ -55,6 +57,30 @@ public class MobileDeviceService {
   @Transactional
   public Registration register(
       StaffPrincipal principal, String sessionId, DeviceRegisterRequest request) {
+    return register(
+        principal,
+        sessionId,
+        new AccountDeviceRegisterRequest(
+            request.platform(),
+            PushTokenKind.FCM_TOKEN,
+            request.token(),
+            request.appBuild(),
+            request.appVersion(),
+            request.deviceLabel()),
+        true);
+  }
+
+  @Transactional
+  public Registration registerAccount(
+      StaffPrincipal principal, String sessionId, AccountDeviceRegisterRequest request) {
+    return register(principal, sessionId, request, false);
+  }
+
+  private Registration register(
+      StaffPrincipal principal,
+      String sessionId,
+      AccountDeviceRegisterRequest request,
+      boolean memberOnly) {
     if (!properties.deviceRegistrationEnabled()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
@@ -64,13 +90,19 @@ public class MobileDeviceService {
     String deviceLabel =
         blankToNull(InputRules.optionalText("deviceLabel", request.deviceLabel(), 60));
     String tokenHash = HmacSupport.sha256Hex(request.token());
-    if (principal.membershipId() == null
-        || principal.officeId() == null
-        || !repository.lockApprovedMembership(
-            principal.membershipId(), principal.userId(), principal.officeId())) {
+    boolean member =
+        principal.membershipId() != null
+            && principal.officeId() != null
+            && repository.lockApprovedMembership(
+                principal.membershipId(), principal.userId(), principal.officeId());
+    if (memberOnly && !member) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     advisoryLock.lockForTransaction(MobileDeviceRepository.lockKey(principal.userId()));
+    String sessionHash = sessionId == null ? null : HmacSupport.sha256Hex(sessionId);
+    if (sessionHash != null) {
+      advisoryLock.lockForTransaction(MobileDeviceRepository.sessionLockKey(sessionHash));
+    }
     if (!principalSessions.isActive(sessionId)) {
       throw new BusinessException(ErrorCode.UNAUTHENTICATED);
     }
@@ -80,13 +112,15 @@ public class MobileDeviceService {
     DeviceRow row =
         repository.upsert(
             principal.userId(),
-            principal.officeId(),
+            member ? principal.officeId() : null,
             request.platform().name(),
             tokenHash,
             textCipher.encrypt(request.token()),
             request.appBuild(),
             appVersion,
             deviceLabel,
+            (request.tokenKind() == null ? PushTokenKind.FCM_TOKEN : request.tokenKind()).name(),
+            sessionHash,
             clock.instant());
     return new Registration(toResponse(row), row.inserted());
   }
@@ -109,8 +143,13 @@ public class MobileDeviceService {
 
   @Transactional
   public void unregisterByToken(StaffPrincipal principal, DeviceUnregisterRequest request) {
+    unregisterByToken(principal, request.token());
+  }
+
+  @Transactional
+  public void unregisterByToken(StaffPrincipal principal, String token) {
     rateLimiter.hit(MobileRateLimits.DEVICE_WRITE_USER, "user:" + principal.userId());
-    repository.deleteOwnedByHash(HmacSupport.sha256Hex(request.token()), principal.userId());
+    repository.deleteOwnedByHash(HmacSupport.sha256Hex(token), principal.userId());
   }
 
   private static String blankToNull(String value) {

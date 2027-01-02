@@ -32,11 +32,7 @@ public class SessionTerminator {
     boolean advanced = tryAdvance(userId);
     var sessions = sessionRepository.findByPrincipalName(String.valueOf(userId));
     sessions.keySet().forEach(sessionRepository::deleteById);
-    try {
-      devicePurge.purgeAll(userId);
-    } catch (RuntimeException e) {
-      log.error("모바일 기기 등록 삭제에 실패했습니다. userId={}", userId, e);
-    }
+    purgeDevices(userId);
     try {
       appLoginCodePurge.purgeAll(userId);
     } catch (RuntimeException e) {
@@ -46,6 +42,14 @@ public class SessionTerminator {
       throw new IllegalStateException("세션 세대를 올리지 못해 전체 종료를 끝내지 못했습니다.");
     }
     return sessions.size();
+  }
+
+  public void purgeDevices(Long userId) {
+    try {
+      devicePurge.purgeAll(userId);
+    } catch (RuntimeException e) {
+      log.error("모바일 기기 등록 삭제에 실패했습니다. userId={}", userId, e);
+    }
   }
 
   private boolean tryAdvance(Long userId) {

@@ -161,6 +161,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "privacy_request_event",
           "property_active_count",
           "property_exact_search_row",
+          "push_delivery",
           "recent_record",
           "stored_file_retention",
           "stored_file_retention_event",

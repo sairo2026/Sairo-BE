@@ -109,6 +109,7 @@ public class ImportRunTransactions {
   private final OfficeMembershipLock officeLock;
   private final ContractImportLinker contractLinker;
   private final AdvisoryLock advisoryLock;
+  private final ImportResultNotices resultNotices;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -126,7 +127,8 @@ public class ImportRunTransactions {
       PropertyManagerLinker managers,
       OfficeMembershipLock officeLock,
       ContractImportLinker contractLinker,
-      AdvisoryLock advisoryLock) {
+      AdvisoryLock advisoryLock,
+      ImportResultNotices resultNotices) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -143,6 +145,7 @@ public class ImportRunTransactions {
     this.officeLock = officeLock;
     this.contractLinker = contractLinker;
     this.advisoryLock = advisoryLock;
+    this.resultNotices = resultNotices;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -366,6 +369,7 @@ public class ImportRunTransactions {
       return;
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Long runner = batch.getRunMembershipId();
     batch.finishExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
@@ -373,6 +377,7 @@ public class ImportRunTransactions {
         now,
         linkRepository.existsByBatchId(batchId));
     batchRepository.saveAndFlush(batch);
+    resultNotices.finished(batch, runner);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -445,6 +450,7 @@ public class ImportRunTransactions {
   @Transactional(propagation = Propagation.MANDATORY)
   public void fail(ImportBatch batch, String reason) {
     long batchId = batch.getId();
+    Long runner = batch.getRunMembershipId();
     batch.failExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
@@ -453,6 +459,7 @@ public class ImportRunTransactions {
         linkRepository.existsByBatchId(batchId),
         reason);
     batchRepository.saveAndFlush(batch);
+    resultNotices.finished(batch, runner);
   }
 
   public static class StaleExecutionException extends RuntimeException {

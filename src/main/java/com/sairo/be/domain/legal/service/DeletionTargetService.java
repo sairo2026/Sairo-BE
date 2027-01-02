@@ -200,6 +200,10 @@ public class DeletionTargetService {
           .sql("DELETE FROM app_user_notification_preference WHERE user_id = :id")
           .param("id", targetId)
           .update();
+      jdbcClient
+          .sql("DELETE FROM app_user_push_preference WHERE user_id = :id")
+          .param("id", targetId)
+          .update();
       MemberPersonalRecords.delete(jdbcClient, targetId);
       jdbcClient
           .sql(

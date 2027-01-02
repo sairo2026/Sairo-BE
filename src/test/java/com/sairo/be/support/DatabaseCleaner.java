@@ -17,6 +17,17 @@ public final class DatabaseCleaner {
           + " integration_config"
           + " RESTART IDENTITY CASCADE";
 
+  private static final String TRUNCATE_NOTICE_STATE =
+      """
+      DO $notice$
+      BEGIN
+        IF to_regclass('public.notification_event') IS NOT NULL THEN
+          TRUNCATE TABLE notification_event, notification_feed_state;
+        END IF;
+      END;
+      $notice$
+      """;
+
   private final JdbcTemplate jdbcTemplate;
   private final StringRedisTemplate redisTemplate;
 
@@ -27,6 +38,7 @@ public final class DatabaseCleaner {
 
   public void clean() {
     jdbcTemplate.execute(TRUNCATE);
+    jdbcTemplate.execute(TRUNCATE_NOTICE_STATE);
     seedPropertyDefaults();
     seedInitialLaunchPromotion();
     var factory = redisTemplate.getConnectionFactory();

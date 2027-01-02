@@ -65,16 +65,22 @@ public class MobileDeviceRepository implements MemberDevicePurge {
       int appBuild,
       String appVersion,
       String deviceLabel,
+      String tokenKind,
+      String sessionHash,
       Instant now) {
     return jdbcClient
         .sql(
             "INSERT INTO mobile_device (user_id, office_id, platform, token_hash, token_cipher,"
-                + " app_build, app_version, device_label, created_at, last_registered_at) VALUES"
-                + " (:user, :office, :platform, :hash, :cipher, :build, :version, :label, :now,"
+                + " app_build, app_version, device_label, token_kind, session_hash,"
+                + " created_at, last_registered_at) VALUES"
+                + " (:user, :office, :platform, :hash, :cipher, :build, :version, :label, :kind, :session, :now,"
                 + " :now) ON CONFLICT (token_hash) DO UPDATE SET user_id = EXCLUDED.user_id,"
                 + " office_id = EXCLUDED.office_id, platform = EXCLUDED.platform, token_cipher ="
                 + " EXCLUDED.token_cipher, app_build = EXCLUDED.app_build, app_version ="
                 + " EXCLUDED.app_version, device_label = EXCLUDED.device_label,"
+                + " token_kind = EXCLUDED.token_kind, session_hash = EXCLUDED.session_hash,"
+                + " created_at = CASE WHEN mobile_device.user_id = EXCLUDED.user_id THEN"
+                + " mobile_device.created_at ELSE EXCLUDED.created_at END,"
                 + " last_registered_at = EXCLUDED.last_registered_at RETURNING "
                 + COLUMNS
                 + ", (xmax = 0) AS inserted")
@@ -86,6 +92,8 @@ public class MobileDeviceRepository implements MemberDevicePurge {
         .param("build", appBuild)
         .param("version", appVersion)
         .param("label", deviceLabel)
+        .param("kind", tokenKind)
+        .param("session", sessionHash)
         .param("now", Timestamp.from(now))
         .query(
             (rs, i) ->
@@ -141,10 +149,18 @@ public class MobileDeviceRepository implements MemberDevicePurge {
     return "mobile-device:" + userId;
   }
 
+  public static String sessionLockKey(String sessionHash) {
+    return "mobile-device-session:" + sessionHash;
+  }
+
   private static void lockUser(JdbcClient client, Long userId) {
+    lock(client, lockKey(userId));
+  }
+
+  private static void lock(JdbcClient client, String key) {
     client
         .sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
-        .param("key", lockKey(userId))
+        .param("key", key)
         .query()
         .listOfRows();
   }
@@ -158,6 +174,44 @@ public class MobileDeviceRepository implements MemberDevicePurge {
               .sql("DELETE FROM mobile_device WHERE user_id = :user")
               .param("user", userId)
               .update();
+        });
+  }
+
+  @Override
+  public int purgeForSession(Long userId, String sessionHash) {
+    return independent.call(
+        client -> {
+          lock(client, sessionLockKey(sessionHash));
+          return client
+              .sql("DELETE FROM mobile_device WHERE session_hash = :session AND user_id = :user")
+              .param("session", sessionHash)
+              .param("user", userId)
+              .update();
+        });
+  }
+
+  @Override
+  public int moveSession(String previousHash, Long userId, String currentHash) {
+    return independent.call(
+        client -> {
+          lock(client, sessionLockKey(previousHash));
+          int removed =
+              client
+                  .sql(
+                      "DELETE FROM mobile_device WHERE session_hash = :previous AND user_id <>"
+                          + " :user")
+                  .param("previous", previousHash)
+                  .param("user", userId)
+                  .update();
+          client
+              .sql(
+                  "UPDATE mobile_device SET session_hash = :current WHERE session_hash = :previous"
+                      + " AND user_id = :user")
+              .param("current", currentHash)
+              .param("previous", previousHash)
+              .param("user", userId)
+              .update();
+          return removed;
         });
   }
 

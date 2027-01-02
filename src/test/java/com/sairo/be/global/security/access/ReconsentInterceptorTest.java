@@ -48,6 +48,8 @@ class ReconsentInterceptorTest {
     "POST,/api/auth/logout",
     "DELETE,/api/devices/12",
     "POST,/api/devices/unregister",
+    "DELETE,/api/me/devices/12",
+    "POST,/api/me/devices/unregister",
     "GET,/api/me/withdrawal-preview",
     "DELETE,/api/me",
     "POST,/api/privacy-requests",
@@ -75,6 +77,8 @@ class ReconsentInterceptorTest {
     "POST,/api/auth/logout/all",
     "POST,/api/devices",
     "GET,/api/devices",
+    "POST,/api/me/devices",
+    "GET,/api/me/devices",
     "GET,/api/support-inquiries/5/replies",
     "DELETE,/api/support-inquiries/5"
   })
