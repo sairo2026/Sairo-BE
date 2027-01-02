@@ -510,6 +510,25 @@ class DirectImportHeapIntegrationTest extends ImportIntegrationTestBase {
             return null;
           });
     }
+    jobs.add(
+        () -> {
+          while (working.get()) {
+            PerfReport.line(
+                "- 진행: 실행 %s에서 저장한 줄 %d, 끝난 올리기 %d건, 끝난 미리보기 %d건."
+                    .formatted(
+                        running,
+                        jdbcTemplate.queryForObject(
+                            "SELECT count(*) FROM import_row_result WHERE batch_id IN (?, ?)"
+                                + " AND result = 'SUCCEEDED'",
+                            Long.class,
+                            running.get(0),
+                            running.get(1)),
+                        uploads.get(),
+                        previews.get()));
+            Thread.sleep(3_000);
+          }
+          return null;
+        });
     return all(jobs);
   }
 
