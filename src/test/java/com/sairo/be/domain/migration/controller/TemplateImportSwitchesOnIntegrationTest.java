@@ -1,0 +1,122 @@
+package com.sairo.be.domain.migration.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.RequestBuilder;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+@TestPropertySource(
+    properties = {
+      "sairo.migration.new-fields-enabled=false",
+      "sairo.migration.sessions-enabled=true",
+      "sairo.import.large-upload-enabled=true"
+    })
+class TemplateImportSwitchesOnIntegrationTest extends TemplateImportChecks {
+
+  private static final String UPLOADS = "/api/import-uploads";
+
+  private JsonNode answer(RequestBuilder request, int expected) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc.perform(request).andExpect(status().is(expected)).andReturn());
+  }
+
+  private long session(Cookie cookie) throws Exception {
+    return answer(jsonPostAs("/api/import-sessions", "{\"name\":\"합성 묶음\"}", cookie), 201)
+        .get("sessionId")
+        .longValue();
+  }
+
+  private void execute(Cookie cookie, long session, long... batches) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-sessions/" + session + "/execute", sessionFiles(batches), cookie))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 같은_파일을_고객과_매물로_한_묶음에_넣어도_결과가_같다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long session = session(cookie);
+    List<Long> batches = new ArrayList<>();
+    for (String type : List.of("CUSTOMER", "PROPERTY")) {
+      batches.add(
+          answer(
+                  multipart("/api/import-batches")
+                      .file(
+                          new MockMultipartFile(
+                              "file", "간편.xlsx", "application/octet-stream", typedWorkbook()))
+                      .param("targetType", type)
+                      .param("sessionId", String.valueOf(session))
+                      .cookie(cookie)
+                      .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                      .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE),
+                  200)
+              .get("batchId")
+              .longValue());
+    }
+    mapByHeaders(cookie, batches.get(0), 6);
+    mapByHeaders(cookie, batches.get(1), 16);
+    execute(cookie, session, batches.get(0), batches.get(1));
+    assertCounts(cookie, batches.get(0), 3, 0, 0);
+    assertCounts(cookie, batches.get(1), 3, 0, 0);
+    assertExampleProperties(cookie);
+  }
+
+  @Test
+  void 큰_파일로_올리면_시트를_고르게_한_뒤_결과가_같다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] book = typedWorkbook();
+    JsonNode started =
+        answer(
+            jsonPostAs(
+                UPLOADS,
+                "{\"fileName\":\"간편.xlsx\",\"size\":"
+                    + book.length
+                    + ",\"sha256\":\""
+                    + HmacSupport.sha256Hex(book)
+                    + "\",\"targetType\":\"PROPERTY\"}",
+                cookie),
+            201);
+    String upload = UPLOADS + "/" + started.get("uploadId").longValue();
+    mockMvc
+        .perform(
+            put(upload + "/parts/0")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .content(book)
+                .cookie(cookie)
+                .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+        .andExpect(status().isNoContent());
+    mockMvc.perform(jsonPostAs(upload + "/complete", "", cookie)).andExpect(status().isOk());
+    JsonNode waiting = answer(authedGet(upload, cookie), 200);
+    assertThat(waiting.get("failureCode").asString()).isEqualTo("SHEET_REQUIRED");
+    assertThat(waiting.get("sheetNames").toString()).isEqualTo("[\"고객\",\"매물\"]");
+
+    mockMvc
+        .perform(jsonPostAs(upload + "/complete", "{\"sheetName\":\"매물\"}", cookie))
+        .andExpect(status().isOk());
+    assertThat(answer(authedGet(upload, cookie), 200).get("status").asString())
+        .isEqualTo("COMPLETED");
+    Long batch = jdbcTemplate.queryForObject("SELECT id FROM import_batch", Long.class);
+    mapByHeaders(cookie, batch, 16);
+    execute(cookie, started.get("sessionId").longValue(), batch);
+    assertCounts(cookie, batch, 3, 0, 0);
+    assertExampleProperties(cookie);
+  }
+}
