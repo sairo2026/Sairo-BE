@@ -88,8 +88,7 @@ CREATE TABLE customer_inquiry (
 CREATE INDEX ix_customer_inquiry_customer ON customer_inquiry (customer_id, updated_at DESC, id DESC);
 CREATE INDEX ix_customer_inquiry_condition ON customer_inquiry (demand_condition_id)
     WHERE demand_condition_id IS NOT NULL;
-CREATE INDEX ix_customer_inquiry_property ON customer_inquiry (property_id)
-    WHERE property_id IS NOT NULL;
+CREATE INDEX ix_customer_inquiry_property ON customer_inquiry (property_id);
 
 CREATE TABLE customer_inquiry_event (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -157,7 +157,7 @@ AND (SELECT array_agg(pg_get_indexdef(i.indexrelid) ORDER BY pg_get_indexdef(i.i
     'CREATE INDEX ix_customer_inquiry_condition ON public.customer_inquiry USING btree (demand_condition_id) WHERE (demand_condition_id IS NOT NULL)',
     'CREATE INDEX ix_customer_inquiry_customer ON public.customer_inquiry USING btree (customer_id, updated_at DESC, id DESC)',
     'CREATE INDEX ix_customer_inquiry_event_inquiry ON public.customer_inquiry_event USING btree (inquiry_id, id DESC)',
-    'CREATE INDEX ix_customer_inquiry_property ON public.customer_inquiry USING btree (property_id) WHERE (property_id IS NOT NULL)',
+    'CREATE INDEX ix_customer_inquiry_property ON public.customer_inquiry USING btree (property_id)',
     'CREATE INDEX ix_quick_record_open ON public.quick_record USING btree (office_id, id DESC) INCLUDE (created_at) WHERE (completed_at IS NULL)',
     'CREATE UNIQUE INDEX customer_contact_hours_pkey ON public.customer_contact_hours USING btree (customer_id)',
     'CREATE UNIQUE INDEX customer_inquiry_event_pkey ON public.customer_inquiry_event USING btree (id)',

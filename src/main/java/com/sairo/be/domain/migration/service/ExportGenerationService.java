@@ -393,14 +393,12 @@ public class ExportGenerationService {
     try (ZipOutputStream zip = open(file)) {
       for (ExportTables table : tables) {
         for (ExportTables.Source source : table.sources()) {
+          String sql = visibleTo(taskViewer, source).sql(job.from() != null, job.to() != null);
+          if (source.skippedWhenEmpty() && !hasRows(sql, job)) {
+            continue;
+          }
           zip.putNextEntry(new ZipEntry("data/" + source.fileName()));
-          rowCounts.put(
-              "data/" + source.fileName(),
-              writeCsvQuery(
-                  zip,
-                  visibleTo(taskViewer, source).sql(job.from() != null, job.to() != null),
-                  job,
-                  progress));
+          rowCounts.put("data/" + source.fileName(), writeCsvQuery(zip, sql, job, progress));
           zip.closeEntry();
           used.add(source);
         }
@@ -412,6 +410,11 @@ public class ExportGenerationService {
       throw new IllegalStateException("내보내기 압축 파일을 만들 수 없습니다.", e);
     }
     return everyTask && tables.contains(ExportTables.TASK);
+  }
+
+  private boolean hasRows(String sql, Row job) {
+    return Boolean.TRUE.equals(
+        exportQuery("SELECT EXISTS (" + sql + ")", job).query(Boolean.class).single());
   }
 
   private boolean wholeOffice(Row job, boolean lock) {

@@ -49,6 +49,7 @@ class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
           Set.of("office_id");
       case "customer" -> Set.of("office_id", "version", "has_role_relation");
       case "customer_consultation" -> Set.of("version");
+      case "customer_inquiry", "customer_contact_hours" -> Set.of("office_id", "version");
       case "customer_demand_condition" ->
           Set.of("office_id", "deleted_at", "deleted_by_membership_id");
       case "contract" ->
@@ -110,7 +111,7 @@ class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
   @Test
   void 내보내기는_허용한_열_전체를_표의_순서대로_명시한다() {
     List<ExportTables.Source> sources = wholeTableSources();
-    assertThat(sources).hasSize(27);
+    assertThat(sources).hasSize(29);
     for (ExportTables.Source source : sources) {
       assertThat(source.sql(false, false)).doesNotContain("*");
       List<String> columns =

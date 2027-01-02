@@ -76,7 +76,21 @@ public enum ExportTables {
               " JOIN customer_demand_condition d ON d.id = t.demand_condition_id"
                   + " JOIN customer c ON c.id = d.customer_id",
               "c")
-          .where(" AND d.deleted_at IS NULL")),
+          .where(" AND d.deleted_at IS NULL"),
+      child(
+              "customer_inquiry",
+              "id, customer_id, role, title, demand_condition_id, property_id, status, status_note,"
+                  + " visit_method, status_changed_at, created_by_membership_id, created_at,"
+                  + " updated_at",
+              " JOIN customer c ON c.id = t.customer_id",
+              "c")
+          .onlyIfFilled(),
+      child(
+              "customer_contact_hours",
+              "customer_id, windows, note, updated_at",
+              " JOIN customer c ON c.id = t.customer_id",
+              "c")
+          .onlyIfFilled()),
   CONTRACT(
       "계약",
       office(
@@ -162,14 +176,19 @@ public enum ExportTables {
       String joins,
       String owner,
       String condition,
-      boolean reference) {
+      boolean reference,
+      boolean skippedWhenEmpty) {
 
     public String fileName() {
       return table + ".csv";
     }
 
     public Source where(String extra) {
-      return new Source(table, columns, joins, owner, extra, reference);
+      return new Source(table, columns, joins, owner, extra, reference, skippedWhenEmpty);
+    }
+
+    private Source onlyIfFilled() {
+      return new Source(table, columns, joins, owner, condition, reference, true);
     }
 
     public String sql(boolean from, boolean until) {
@@ -190,7 +209,8 @@ public enum ExportTables {
           + (from ? " AND " + owner + ".created_at >= :from" : "")
           + (until ? " AND " + owner + ".created_at < :until" : "")
           + condition
-          + " ORDER BY t.id";
+          + " ORDER BY t."
+          + columns.getFirst();
     }
   }
 
@@ -231,10 +251,10 @@ public enum ExportTables {
   }
 
   private static Source child(String table, String columns, String joins, String owner) {
-    return new Source(table, List.of(columns.split(", ")), joins, owner, "", false);
+    return new Source(table, List.of(columns.split(", ")), joins, owner, "", false, false);
   }
 
   private static Source reference(String table, String columns) {
-    return new Source(table, List.of(columns.split(", ")), "", "t", "", true);
+    return new Source(table, List.of(columns.split(", ")), "", "t", "", true, false);
   }
 }

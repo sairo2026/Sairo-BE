@@ -118,6 +118,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "customer_consultation_revision",
           "customer_exact_phone_pair",
           "customer_exact_search_row",
+          "customer_inquiry_event",
           "customer_merge_log",
           "customer_summary_count",
           "customer_summary_delta",
@@ -150,6 +151,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "notification",
           "notification_delivery",
           "office_change_request",
+          "office_customer_intake_default",
           "office_export_table_policy",
           "office_membership",
           "office_membership_status_history",
@@ -161,6 +163,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "privacy_request_event",
           "property_active_count",
           "property_exact_search_row",
+          "quick_record",
           "recent_record",
           "stored_file_retention",
           "stored_file_retention_event",
@@ -265,6 +268,66 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           .noneMatch(
               line -> line.startsWith(deleted + ",") || line.contains("\"" + deleted + "\""));
     }
+  }
+
+  @Test
+  void 고객_문의와_연락_가능_시간은_적은_사무소의_파일에만_넣는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    Cookie empty = cookieOf(other);
+    insertInquiry(owner.office().getId(), owner.membership().getId(), "합성우리");
+    insertCustomer(other.office().getId(), other.membership().getId(), "합성남의고객");
+    grantStepUp(cookie);
+    grantStepUp(empty);
+
+    for (String body : List.of(tablesBody("CUSTOMER"), "{\"scope\":\"FULL\"}")) {
+      Map<String, byte[]> files = unzipExport(createExport(cookie, body));
+      assertThat(csv(files, "customer_inquiry")).contains("합성우리문의", "합성우리메모", "ON_HOLD");
+      assertThat(csv(files, "customer_contact_hours")).contains("합성우리시간", "09:00");
+      if (body.contains("FULL")) {
+        assertThat(text(files, "field_dictionary.csv"))
+            .contains("customer_inquiry,status_note", "customer_contact_hours,windows");
+        assertThat(text(files, "relations.csv"))
+            .contains("customer_inquiry,customer_id,customer,id");
+        assertThat(text(files, "manifest.json")).contains("data/customer_inquiry.csv");
+      }
+
+      Map<String, byte[]> without = unzipExport(createExport(empty, body));
+      assertThat(csv(without, "customer")).contains("합성남의고객").doesNotContain("합성우리");
+      assertThat(without)
+          .doesNotContainKeys("data/customer_inquiry.csv", "data/customer_contact_hours.csv");
+      if (body.contains("FULL")) {
+        for (String name : List.of("field_dictionary.csv", "relations.csv", "manifest.json")) {
+          assertThat(text(without, name))
+              .as(name)
+              .doesNotContain("customer_inquiry", "customer_contact_hours");
+        }
+      }
+    }
+  }
+
+  private static String text(Map<String, byte[]> files, String name) {
+    return new String(files.get(name), StandardCharsets.UTF_8);
+  }
+
+  private void insertInquiry(long office, long member, String name) {
+    long customer = insertCustomer(office, member, name + "고객");
+    jdbcTemplate.update(
+        "INSERT INTO customer_inquiry (office_id, customer_id, role, title, status, status_note,"
+            + " status_changed_at, created_by_membership_id, created_at, updated_at) VALUES (?, ?,"
+            + " 'DEMAND', ?, 'ON_HOLD', ?, now(), ?, now(), now())",
+        office,
+        customer,
+        name + "문의",
+        name + "메모",
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_contact_hours (customer_id, office_id, windows, note, updated_at)"
+            + " VALUES (?, ?, '[{\"start\":\"09:00\"}]', ?, now())",
+        customer,
+        office,
+        name + "시간");
   }
 
   private void insertDetails(long office, long member, String name) throws Exception {
