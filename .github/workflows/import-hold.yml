@@ -1,0 +1,59 @@
+name: Import and export hold
+on:
+  push:
+    branches: ['check-0103/import-hold']
+permissions:
+  contents: read
+jobs:
+  hold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare nginx
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null; then sudo apt-get update -qq; sudo apt-get install -y -qq nginx; fi
+          nginx -v
+          sudo systemctl start nginx
+          docker pull -q busybox
+      - if: always()
+        run: shellcheck -S warning .github/import-hold/hold.sh
+      - name: Real nginx and the released deploy.sh
+        if: always()
+        run: |
+          sha256sum .github/import-hold/hold.sh deploy/deploy.sh
+          sudo PYTHONUNBUFFERED=1 python3 -B .github/import-hold/test_hold.py
+  restore-tool:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 5f80a0e7856928ebea70fed5f3b2dc8148cb0e4f
+          path: tool
+      - name: Restore cases with the hold file in conf.d
+        run: |
+          set -euo pipefail
+          take() { awk -v start="$1() {" 'index($0, start) == 1 {on=1} on {print} on && /<<.?EOF/ {doc=1} on && /^EOF$/ {doc=0} on && !doc && /}$/ && (/^}$/ || /; }$/) {exit}' "$2"; }
+          { take route_map .github/import-hold/hold.sh; take render .github/import-hold/hold.sh; take render_route_conf tool/route/deploy.sh; } > "$RUNNER_TEMP/render.sh"
+          bash -n "$RUNNER_TEMP/render.sh"
+          . "$RUNNER_TEMP/render.sh"
+          ROUTE=$RUNNER_TEMP/route.conf PORT=8098 MAINTENANCE_PORT=8099 OPS_ROUTE_PORT=8082
+          render_route_conf > "$ROUTE"
+          render hold-1798905600 > "$RUNNER_TEMP/sairo-hold.conf"
+          grep -q 'sairo_hold;' "$RUNNER_TEMP/sairo-hold.conf"
+          sed -i 's#^  conf "$N" 8080 8082; ( . "$STUBS"; systemctl reload ); : > "$B/log"$#  cp "'"$RUNNER_TEMP"'/sairo-hold.conf" "$B/nginx/conf.d/"; &#' tool/route/test_route.sh
+          [ "$(grep -c 'sairo-hold.conf' tool/route/test_route.sh)" = 1 ]
+          sha256sum tool/route/route_fix.sh
+          PART=${{ matrix.part }}/10 bash tool/route/test_route.sh tool/route/deploy.sh
