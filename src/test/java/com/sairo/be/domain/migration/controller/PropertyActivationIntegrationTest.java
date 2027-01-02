@@ -635,6 +635,18 @@ class PropertyActivationIntegrationTest extends ImportIntegrationTestBase {
           .containsExactly("MANAGER_AMBIGUOUS:1", "MANAGER_NOT_FOUND:1");
       assertThat(reasons(preview)).containsExactly("MANAGER_UNRESOLVED:2", "READY:2");
     }
+    List<String> issues = new ArrayList<>();
+    json(cookie, "/api/import-batches/" + batch + "/property-activation")
+        .get("items")
+        .forEach(
+            row ->
+                issues.add(
+                    row.get("name").asString()
+                        + (row.get("managerIssue").isNull()
+                            ? ""
+                            : row.get("managerIssue").asString())));
+    assertThat(issues).containsExactly("가1MANAGER_NOT_FOUND", "가2MANAGER_AMBIGUOUS", "가3", "가4");
+
     String chosen = ",\"unresolvedManagerMembershipId\":" + other;
     assertThat(
             sent(cookie, URL + "/preview", body(batch(batch), chosen), 200).get("ready").intValue())

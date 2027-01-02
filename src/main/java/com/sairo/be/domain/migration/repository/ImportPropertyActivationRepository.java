@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.WorkEditPolicy;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -61,7 +62,12 @@ public class ImportPropertyActivationRepository {
       Long managingMembershipId,
       String registrationStage,
       String reason,
-      boolean undoable) {
+      boolean undoable,
+      @Schema(
+              nullable = true,
+              description =
+                  "MANAGER_NOT_FOUND, MANAGER_AMBIGUOUS, MANAGER_UNAVAILABLE. 담당자가 있으면 null")
+          String managerIssue) {
     public Row notUndoable() {
       return new Row(
           propertyId,
@@ -71,7 +77,8 @@ public class ImportPropertyActivationRepository {
           managingMembershipId,
           registrationStage,
           reason,
-          false);
+          false,
+          managerIssue);
     }
 
     @Override
@@ -112,7 +119,9 @@ public class ImportPropertyActivationRepository {
                      AND coalesce(CAST(l.saved_values->'activation'->>'version' AS bigint) = p.version,
                                   false)
                      AND %2$s
-                     AND %3$s
+                     AND %3$s,
+                   CASE WHEN p.managing_membership_id IS NULL
+                     THEN l.saved_values->>'managerIssue' END
             """
                     .formatted(
                         PropertyEditorSql.editable("true", "true"),
@@ -140,7 +149,8 @@ public class ImportPropertyActivationRepository {
                     (Long) rs.getObject(5),
                     rs.getString(6),
                     rs.getString(7),
-                    rs.getBoolean(8)))
+                    rs.getBoolean(8),
+                    rs.getString(9)))
         .list();
   }
 
