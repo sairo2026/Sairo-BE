@@ -1,0 +1,36 @@
+name: Trigger Rows
+
+on:
+  push:
+    branches: [measure-0105/trigger-rows]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: DB 준비
+        run: |
+          docker run -d --name pg --cpus 2 --network host -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=seed postgres:17-alpine -c shared_buffers=512MB -c max_connections=100 \
+            -c track_io_timing=on -c max_wal_size=4GB
+          for attempt in $(seq 1 30); do
+            docker exec pg pg_isready -h 127.0.0.1 -U postgres -d seed && break
+            [[ "$attempt" != 30 ]] || exit 1
+            sleep 1
+          done
+          docker run --rm --network host \
+            -v "$PWD/src/main/resources/db/migration:/flyway/sql:ro" flyway/flyway:11-alpine \
+            -url=jdbc:postgresql://127.0.0.1:5432/seed -user=postgres -password=postgres \
+            -initSql="SET sairo.defer_customer_phone_pair_backfill = 'off'" migrate | tail -3
+      - name: 줄 수별 쓰기와 함께 읽기
+        run: bash .github/scripts/trigger-rows/run.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trigger-rows
+          path: publish
