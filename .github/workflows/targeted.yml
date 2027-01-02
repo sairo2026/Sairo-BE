@@ -51,8 +51,16 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.domain.migration.controller.TemplateImport*
+            com.sairo.be.domain.migration.service.parser.*
             com.sairo.be.domain.migration.service.ImportWorkbookTest
+            com.sairo.be.domain.migration.service.StandardReimportBooksTest
+            com.sairo.be.domain.migration.controller.TemplateImport*
+            com.sairo.be.domain.migration.controller.ImportUpload*
+            com.sairo.be.domain.migration.controller.ImportXls*
+            com.sairo.be.domain.migration.controller.ImportLargeUploadIntegrationTest
+            com.sairo.be.domain.migration.controller.StandardReimport*
+            com.sairo.be.domain.migration.controller.GoogleSheet*
+            com.sairo.be.architecture.*
         run: |
           set -euo pipefail
           args=()

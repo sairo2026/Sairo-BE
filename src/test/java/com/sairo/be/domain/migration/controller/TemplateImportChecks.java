@@ -374,12 +374,12 @@ abstract class TemplateImportChecks extends ImportIntegrationTestBase {
 
   @ParameterizedTest
   @ValueSource(strings = {"고객6", "고객7", "매물16"})
-  void 이어_쓰기로_압축한_엑셀은_작은_파일로_올리면_형식_오류로_거절된다(String form) throws Exception {
-    assertError(
-        mockMvc.perform(
-            uploadRequest(owner(), "자료.xlsx", oneSheetForm(form, Zip64Mode.Always), type(form))),
-        ErrorCode.UNSUPPORTED_FILE_TYPE);
-    assertThat(count("import_batch")).isZero();
+  void 이어_쓰기로_압축한_엑셀도_작은_파일로_올리면_그대로_들어간다(String form) throws Exception {
+    Cookie cookie = owner();
+    long batch =
+        imported(
+            cookie, "자료.xlsx", oneSheetForm(form, Zip64Mode.Always), type(form), columns(form));
+    assertFormSaved(cookie, batch, form);
   }
 
   private String chosenSheet(
