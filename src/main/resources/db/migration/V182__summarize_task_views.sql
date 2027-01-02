@@ -18,7 +18,7 @@ BEGIN
                 EXECUTE format('LOCK TABLE public.%I IN ACCESS EXCLUSIVE MODE NOWAIT', relations[i]);
             END LOOP;
             EXIT;
-        EXCEPTION WHEN lock_not_available THEN
+        EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
             IF clock_timestamp() > deadline THEN
                 RAISE;
             END IF;
@@ -277,7 +277,7 @@ BEGIN
                     'LOCK TABLE public.%I IN SHARE ROW EXCLUSIVE MODE NOWAIT', relations[i]);
             END LOOP;
             EXIT;
-        EXCEPTION WHEN lock_not_available THEN
+        EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
             IF clock_timestamp() > deadline THEN
                 RAISE;
             END IF;
