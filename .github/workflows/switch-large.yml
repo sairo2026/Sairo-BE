@@ -1,0 +1,56 @@
+name: Switch order while an import runs
+on:
+  push:
+    branches: ["run-0104/6b1874d7-again"]
+permissions:
+  contents: read
+env:
+  IMAGES: "53212062046"
+jobs:
+  switch:
+    name: switch (${{ matrix.scenario }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        scenario: [large_run]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
+          path: released
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6b1874d709e0b98b48f36f21bfaef8125a47dc3c
+          path: candidate
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v nginx >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq nginx; }
+          command -v jq >/dev/null
+          for tag in prod first next; do
+            run=$IMAGES; [ "$tag" != next ] || run=53308510910
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            docker load -i "images/image-$tag.tar.gz"
+            rm -rf images
+          done
+      - run: sudo NEXT_SHA=6b1874d709e0b98b48f36f21bfaef8125a47dc3c PUBLISHED=next MEMBER_HEAP=1024 LARGE_BYTES=209715200 LONG_ROWS=900000 bash .github/full-order/switch.sh "${{ matrix.scenario }}" "$PWD/released" "$PWD/candidate" "$RUNNER_TEMP/switch"
+      - if: always()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/switch/out" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: switch-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/switch/out
+          retention-days: 14
