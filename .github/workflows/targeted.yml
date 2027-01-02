@@ -14,102 +14,97 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  targeted:
+  full:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        type: [CUSTOMER, PROPERTY]
+    name: full import (${{ matrix.type }} 1000000)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Lint and test deploy script
-        run: |
-          shellcheck deploy/deploy.sh
-          python3 deploy/scripts/tests/test_deploy_script.py
-
       - name: Set up JDK 21
-        id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
 
-      - name: Restore previously resolved Gradle dependencies
-        if: steps.java.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.gradle/caches
-          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
-          restore-keys: setup-java-Linux-x64-gradle-
-
-      - name: Verify patched JDK
-        run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Run formatting checks and selected tests
+      - name: Import one large file to the end
         env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+          PERF_FULL_IMPORT: 'true'
+          PERF_FULL_IMPORT_TYPE: ${{ matrix.type }}
+          PERF_MAX_HEAP: 640m
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000
+          PERF_RESULT_DIR: build/perf-results-full-import
         run: |
           set -euo pipefail
-          args=()
-          while IFS= read -r name; do
-            [[ -z "$name" || "$name" == \#* ]] || args+=(--tests "$name")
-          done <<<"$TARGETED_TESTS"
-          [[ "${#args[@]}" -gt 0 ]]
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
+          trap 'cat build/perf-results-full-import/summary.md || true' EXIT
+          nproc; free -m; lscpu | grep 'Model name'
+          PERF_FULL_IMPORT_ROWS=30000 PERF_FULL_IMPORT_MINUTES=15 bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*FullImportIntegrationTest' --no-daemon
+          cat build/perf-results-full-import/summary.md
+          PERF_FULL_IMPORT_ROWS=1000000 PERF_FULL_IMPORT_MINUTES=270 bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*FullImportIntegrationTest' --no-daemon
 
-      - name: Show failures
-        if: always()
+  office:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    name: one file into a large office without other users
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: sairo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=256m
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/sairo?options=-c%20statement_timeout=20000
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ""
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      PERF_LARGE_PROPERTIES: '1000000'
+      PERF_LARGE_CUSTOMERS: '1000000'
+      PERF_MID_OFFICES: '1'
+      PERF_MID_PROPERTIES: '1000'
+      PERF_MID_CUSTOMERS: '1000'
+      PERF_ITERATIONS: '30'
+      PERF_MIXED_USERS: '0'
+      PERF_IMPORT_ROWS: '10000'
+      PERF_RESULT_DIR: build/perf-results-current
+      PERF_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+
+      - name: Import into the seeded office
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-          total = bad = skipped = 0
-          for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              suite = et.parse(p).getroot()
-              cases = suite.findall("testcase")
-              if int(suite.get("tests", "-1")) != len(cases):
-                  raise SystemExit("Incomplete per-method results.")
-              for c in cases:
-                  if c.find("skipped") is not None:
-                      skipped += 1
-                      print("SKIPPED", c.get("classname"), c.get("name"))
-                      continue
-                  total += 1
-                  for tag in ("failure", "error"):
-                      n = c.find(tag)
-                      if n is not None:
-                          bad += 1
-                          print("FAILED", c.get("classname"), c.get("name"))
-                          print("\n".join((n.text or "").splitlines()[:25]))
-          print("executed", total, "failed", bad, "skipped", skipped)
-          if not total or bad:
-              raise SystemExit(1)
-          PY
-
-      - name: Show error types of failed test classes
-        if: failure()
-        continue-on-error: true
-        run: python3 -B .github/scripts/failed_test_errors.py
+          set -euo pipefail
+          trap 'cat build/perf-results-current/summary.md || true' EXIT
+          lscpu | grep 'Model name'
+          ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.importMigration' --tests '*ScalePerformanceTest.finish'
