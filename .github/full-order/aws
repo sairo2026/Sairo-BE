@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+case "$1 $2" in
+  "ecr get-login-password") echo token ;;
+  "sts get-caller-identity") echo 000000000000 ;;
+  "secretsmanager get-secret-value")
+    while [ $# -gt 0 ]; do [ "$1" = --secret-id ] && { cat "$WORK/secrets/${2//\//_}.json"; exit; }; shift; done; exit 1 ;;
+  *) echo "unexpected aws $1 $2" >&2; exit 1 ;;
+esac

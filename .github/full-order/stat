@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+case " $* " in
+  *" %Y %Z "*) text=$(exec -a stat /usr/bin/stat "$@") || exit $?
+    read -r a b <<< "$text"; shift_by=$(cat "$WORK/offset"); echo "$((a + shift_by)) $((b + shift_by))" ;;
+  *) exec -a stat /usr/bin/stat "$@" ;;
+esac
