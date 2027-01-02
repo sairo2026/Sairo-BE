@@ -22,13 +22,9 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=1000', alone: 'false', ballast: 560, uploaders: 2, slots: 1, attempt: 1 }
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 2 }
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=20', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=20', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 2 }
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2', alone: 'false', ballast: 300, uploaders: 0, slots: 1, attempt: 1 }
-          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100', alone: 'false', ballast: 300, uploaders: 0, slots: 1, attempt: 1 }
+          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100 -XX:G1HeapRegionSize=16m', alone: 'false', ballast: 100, uploaders: 2, slots: 1, attempt: 1 }
+          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100 -XX:G1HeapRegionSize=16m', alone: 'false', ballast: 300, uploaders: 2, slots: 1, attempt: 1 }
+          - { heap: 640m, gc: '-XX:+UseG1GC -XX:ActiveProcessorCount=2 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100 -XX:G1HeapRegionSize=16m', alone: 'false', ballast: 300, uploaders: 0, slots: 1, attempt: 1 }
     name: owners (alone ${{ matrix.alone }} ${{ matrix.heap }} ${{ matrix.gc }} held ${{ matrix.ballast }}MB, uploads ${{ matrix.uploaders }}, slots ${{ matrix.slots }}, attempt ${{ matrix.attempt }})
     steps:
       - name: Checkout
