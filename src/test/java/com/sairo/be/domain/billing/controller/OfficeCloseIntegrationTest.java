@@ -171,7 +171,8 @@ class OfficeCloseIntegrationTest extends PaymentTestBase {
             suspended.membership().getId())) {
       Map<String, Object> row =
           jdbcTemplate.queryForMap(
-              "SELECT status, revoked_by_type, revocation_reason FROM office_membership WHERE id = ?",
+              "SELECT status, revoked_by_type, revocation_reason FROM office_membership WHERE id ="
+                  + " ?",
               id);
       assertThat(row.get("status")).isEqualTo("REVOKED");
       assertThat(row.get("revoked_by_type")).isEqualTo("SYSTEM");
@@ -348,6 +349,44 @@ class OfficeCloseIntegrationTest extends PaymentTestBase {
         ErrorCode.FORBIDDEN);
     mockMvc
         .perform(postRequest(CLOSE, DECLINE).apply(cookieWithStepUp(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.officeId").value(owner.office().getId()));
+    assertThat(statusOf(other.membership().getId())).isEqualTo("APPROVED");
+  }
+
+  @Test
+  void 다른_사무소_번호로_보낸_종료는_409이고_두_사무소와_재인증이_그대로다() throws Exception {
+    Ready ready =
+        ready(seed -> seed.status("ACTIVE").period(daysFromNow(-10), daysFromNow(20)), true, true);
+    TestData.Staff owner = ready.owner();
+    TestData.Staff other = owner();
+    Cookie cookie = cookieWithStepUp(owner);
+
+    assertError(
+        mockMvc.perform(
+            postRequest(CLOSE + "?officeId=" + other.office().getId(), DECLINE).apply(cookie)),
+        ErrorCode.VERSION_CONFLICT);
+
+    assertThat(statusOf(owner.membership().getId())).isEqualTo("APPROVED");
+    assertThat(statusOf(other.membership().getId())).isEqualTo("APPROVED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM subscription WHERE id = ?",
+                String.class,
+                ready.subscriptionId()))
+        .isEqualTo("ACTIVE");
+    for (String table : List.of("return_grant", "refund_request", "support_inquiry")) {
+      assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM " + table, Long.class))
+          .as(table)
+          .isZero();
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office WHERE closed_at IS NOT NULL", Long.class))
+        .isZero();
+
+    mockMvc
+        .perform(postRequest(CLOSE + "?officeId=" + owner.office().getId(), DECLINE).apply(cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.officeId").value(owner.office().getId()));
     assertThat(statusOf(other.membership().getId())).isEqualTo("APPROVED");

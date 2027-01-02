@@ -216,6 +216,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private OpsLaunchPaidPromotionPolicyService promotionPolicies;
   @Autowired private LaunchPromotionPolicyService generalPolicies;
   @Autowired private DirectPaymentService directPayment;
+  @Autowired private FlatRateContractService flatRateContracts;
   @Autowired private SubscriptionCurrentService subscriptionCurrent;
   @Autowired private BillingPlanService billingPlans;
   @Autowired private PurchaseConsentService legacyConsent;
@@ -4818,6 +4819,54 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(billingQueries.countInvoices(office.subscriptionId())).isEqualTo(1);
     assertThat(paymentGateway.charges()).hasSize(charges);
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+  }
+
+  @Test
+  void anOfficeClosedByRefundCannotPayAgainUnderALaterPolicy() throws Exception {
+    Owner closed = paidOffice();
+    long refundId =
+        requestRefund(closed, firstInvoiceId(closed), RefundReasonCode.FIRST_PAYMENT_FULL_REFUND);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertThat(subscriptionStatus(closed.subscriptionId())).isEqualTo("ENDED");
+    PromotionStatus before = promotions.status(closed.principal(), PlanCode.PRO);
+
+    long later =
+        seedPolicy(
+            databaseNow().minus(1, ChronoUnit.HOURS),
+            Instant.parse("2029-01-01T00:00:00Z"),
+            null,
+            null,
+            1);
+    Offer offer = promotions.status(office().principal(), PlanCode.PRO).offer();
+    assertThat(offer.policyRevisionId()).isEqualTo(later);
+    assertThat(offer.freeMonths()).isOne();
+
+    PromotionStatus after = promotions.status(closed.principal(), PlanCode.PRO);
+    assertThat(after.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(after.unavailableReason()).isEqualTo("CLOSED_BY_REFUND");
+    assertThat(after.offer()).isNull();
+    assertThat(after.contract()).isEqualTo(before.contract());
+    assertThat(after.contract().freeMonths()).isEqualTo(3);
+    int charged = paymentGateway.charges().size();
+    assertBusiness(
+        () -> promotions.contract(closed.principal(), contractRequest(offer), null),
+        ErrorCode.INVALID_TRANSITION);
+
+    var general = flatRateContracts.status(closed.principal(), null).generalFirstPaid();
+    assertThat(general.available()).isFalse();
+    assertThat(general.reason().name()).isEqualTo("SUBSCRIPTION_NOT_ELIGIBLE");
+    assertBusiness(
+        () -> directPayment.firstPayment(closed.principal(), null), ErrorCode.INVALID_TRANSITION);
+    assertBusiness(
+        () -> directPayment.retryPayment(closed.principal()), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?",
+                closed.officeId()))
+        .isOne();
+    assertThat(billingQueries.countInvoices(closed.subscriptionId())).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(charged);
   }
 
   @ParameterizedTest
