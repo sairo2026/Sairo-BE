@@ -9,8 +9,6 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoleDataSource;
 import com.sairo.be.support.TaskViewCheck;
 import com.sairo.be.support.fixture.TestData;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
@@ -26,7 +24,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
 
   private static final int MIGRATION = 182;
-  private static final List<String> TABLES = List.of("task_view_count", "task_view_delta");
+  private static final List<String> TABLES =
+      List.of("task_view_control", "task_view_count", "task_view_delta");
   private static final List<String> FUNCTIONS =
       List.of(
           "sairo_task_view_kind(bigint, bigint, bigint, text)",
@@ -35,7 +34,10 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
           "sairo_task_view_backfill(bigint, integer)",
           "sairo_task_view_source_changed()",
           "sairo_task_view_compact(boolean)",
-          "sairo_task_view_counted()");
+          "sairo_task_view_counted()",
+          "sairo_task_view_switch(boolean)",
+          "sairo_task_view_clear(bigint, integer)",
+          "sairo_task_view_finish()");
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
@@ -52,10 +54,6 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
     roles.remove();
   }
 
-  private static String deployed(String name) throws Exception {
-    return Files.readString(Path.of("deploy/db-runtime", name)).replace("\r\n", "\n");
-  }
-
   @Test
   void 검증_SQL은_열과_제약과_색인과_방아쇠와_함수와_권한이_하나라도_다르면_거절한다() throws Exception {
     List<String> changes = new ArrayList<>();
@@ -67,9 +65,12 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
         }
       }
       changes.add("ALTER TABLE public." + table + " ADD COLUMN extra integer");
-      changes.add("ALTER TABLE public." + table + " ALTER status DROP NOT NULL");
     }
-    changes.removeIf(change -> change.contains("task_view_count ALTER status DROP"));
+    changes.add("ALTER TABLE public.task_view_delta ALTER status DROP NOT NULL");
+    changes.add("ALTER TABLE public.task_view_control ALTER state DROP NOT NULL");
+    changes.add("UPDATE public.task_view_control SET state = 'EMPTY'");
+    changes.add("UPDATE public.task_view_control SET state = 'STALE'");
+    changes.add("DELETE FROM public.task_view_control");
     changes.add("ALTER TABLE public.task_view_count DROP CONSTRAINT task_view_count_pkey");
     changes.add("ALTER TABLE public.task ALTER view_kind SET DEFAULT 'PERSONAL'");
     changes.add("ALTER TABLE public.task ALTER view_kind TYPE varchar(20)");
@@ -123,37 +124,43 @@ class TaskViewRuntimeRoleIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
-  void 배포_SQL은_없는_색인을_다시_만들고_빈_구분을_모두_채운다() throws Exception {
+  void 끄고_비우고_다시_켜는_어느_단계에서도_검증_SQL은_어긋난_상태만_거절한다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     for (int i = 0; i < 1_203; i++) {
       task(owner);
     }
-    roles.admin("UPDATE public.task SET view_kind = NULL");
-    roles.admin("DROP INDEX public.ix_task_office_view_due, public.ix_task_view_pending");
-    assertThat(roles.verified(MIGRATION)).isFalse();
+    TaskViewCheck.run(postgres, "stop-task-view.sql");
+    assertThat(TaskViewCheck.state(jdbcTemplate)).isEqualTo("STALE");
+    assertOffVerified();
 
-    List<String> builds =
-        deployed("build-v182.sql")
-            .lines()
-            .filter(line -> line.startsWith("CREATE INDEX CONCURRENTLY"))
-            .toList();
-    assertThat(builds).hasSize(2);
-    for (String build : builds) {
-      roles.admin(build);
-    }
-    String backfill = deployed("backfill-v182.sql");
-    int end = backfill.indexOf("\n$$;\n") + "\n$$;\n".length();
-    roles.admin(backfill.substring(0, end));
-    for (String statement : backfill.substring(end).split(";\\s*")) {
-      if (!statement.isBlank()) {
-        roles.admin(statement);
-      }
-    }
+    roles.admin("SELECT public.sairo_task_view_clear(NULL, NULL)");
+    roles.admin("SELECT public.sairo_task_view_clear(NULL, NULL)");
+    assertThat(TaskViewCheck.state(jdbcTemplate)).isEqualTo("EMPTY");
+    assertOffVerified();
+    assertThat(roles.verifiedAfter(MIGRATION, "UPDATE public.task SET view_kind = 'PERSONAL'"))
+        .isFalse();
+    task(owner);
+    TaskViewCheck.assertConsistent(jdbcTemplate);
+
+    assertThat(TaskViewCheck.run(postgres, "start-task-view.sql").getLast()).isEqualTo("READY");
     assertThat(roles.verified(MIGRATION)).isTrue();
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT sum(task_count)::bigint FROM task_view_count", Long.class))
-        .isEqualTo(1_203);
+        .isEqualTo(1_204);
+    assertThat(TaskViewCheck.run(postgres, "start-task-view.sql").getLast()).isEqualTo("READY");
+  }
+
+  private void assertOffVerified() throws Exception {
+    roles.assertVerifyRejects(
+        MIGRATION,
+        List.of(
+            "ALTER TABLE public.task ENABLE TRIGGER task_view_inserted",
+            "ALTER TABLE public.work_share ENABLE TRIGGER work_share_task_view_deleted",
+            "UPDATE public.task_view_control SET state = 'READY'",
+            "UPDATE public.task_view_control SET state = 'FILLING'",
+            "DELETE FROM public.task_view_control",
+            "CREATE INDEX ix_task_view_pending ON public.task (id)"));
   }
 
   private long task(TestData.Staff staff) {

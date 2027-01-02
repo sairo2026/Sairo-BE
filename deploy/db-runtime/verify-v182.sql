@@ -1,5 +1,5 @@
 -- split-migration: V182__summarize_task_views.sql
--- split-steps: apply build backfill
+-- split-steps: apply
 -- split-rollback: yes
 SET search_path = pg_catalog, public;
 
@@ -20,6 +20,7 @@ AND EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
+        ('task_view_control', ARRAY['singleton:boolean', 'state:character varying(10)', 'changed_at:timestamp with time zone']),
         ('task_view_count', ARRAY['office_id:bigint', 'view_kind:character varying(12)', 'status:character varying(10)', 'source_type:character varying(20)', 'assignee_membership_id:bigint', 'task_count:bigint']),
         ('task_view_delta', ARRAY['office_id:bigint', 'view_kind:character varying(12)', 'status:character varying(10)', 'source_type:character varying(20)', 'assignee_membership_id:bigint', 'task_delta:bigint'])
     ) AS want(relation, columns)
@@ -39,11 +40,14 @@ AND NOT EXISTS (
         ('ix_task_office_view_due', 'CREATE INDEX ix_task_office_view_due ON public.task USING btree (office_id, view_kind, status, due_date, due_time, id) INCLUDE (assignee_membership_id, source_type)'),
         ('ix_task_view_pending', 'CREATE INDEX ix_task_view_pending ON public.task USING btree (office_id) WHERE (view_kind IS NULL)')
     ) AS want(name, definition)
-    WHERE NOT EXISTS (
-        SELECT FROM pg_index i
-        WHERE i.indexrelid = to_regclass('public.' || want.name) AND i.indisvalid AND i.indisready
-          AND pg_get_indexdef(i.indexrelid) = want.definition)
+    LEFT JOIN pg_index i ON i.indexrelid = to_regclass('public.' || want.name)
+    WHERE CASE WHEN i.indexrelid IS NULL
+               THEN EXISTS (SELECT FROM public.task_view_control WHERE state = 'READY')
+               ELSE pg_get_indexdef(i.indexrelid) <> want.definition
+                    OR (NOT (i.indisvalid AND i.indisready)
+                        AND EXISTS (SELECT FROM public.task_view_control WHERE state = 'READY')) END
 )
+AND (SELECT count(*) = 1 AND bool_and(state IN ('EMPTY', 'FILLING', 'READY', 'STALE')) FROM public.task_view_control)
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('task', 'task_view_assign', 'sairo_task_view_assign'),
@@ -62,12 +66,13 @@ AND NOT EXISTS (
         SELECT t.tgrelid::regclass::text AS relation, t.tgname::text AS name, p.proname::text AS function_name
         FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
         WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'sairo\_task\_view\_%'
-          AND t.tgenabled = 'O' AND NOT t.tgisinternal
+          AND NOT t.tgisinternal
+          AND t.tgenabled = (SELECT CASE WHEN state IN ('FILLING', 'READY') THEN 'O' ELSE 'D' END::"char" FROM public.task_view_control)
     ) AS found USING (relation, name, function_name)
     WHERE want.relation IS NULL OR found.relation IS NULL
 )
 AND (
-    SELECT count(*) = 7
+    SELECT count(*) = 10
        AND bool_and(p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp'])
        AND bool_and(p.prosecdef OR p.proname = 'sairo_task_view_kind')
        AND bool_and(NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE'))
@@ -80,16 +85,19 @@ AND NOT EXISTS (
         ('sairo_member_runtime', 'SELECT'),
         ('sairo_operator_runtime', '')
     ) AS want(role_name, allowed)
-    CROSS JOIN unnest(ARRAY['task_view_count', 'task_view_delta']) AS relation
+    CROSS JOIN unnest(ARRAY['task_view_control', 'task_view_count', 'task_view_delta']) AS relation
     CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS privilege
     WHERE has_table_privilege(want.role_name, 'public.' || relation, privilege)
           IS DISTINCT FROM (privilege = want.allowed)
 )
-AND NOT EXISTS (SELECT FROM public.task WHERE view_kind IS NULL)
+AND NOT EXISTS (
+    SELECT FROM public.task t CROSS JOIN public.task_view_control c
+    WHERE (c.state = 'READY' AND t.view_kind IS NULL) OR (c.state = 'EMPTY' AND t.view_kind IS NOT NULL)
+)
 AND NOT EXISTS (
     SELECT FROM (
         SELECT office_id, view_kind, status, source_type, assignee_membership_id, count(*) AS n
-        FROM public.task GROUP BY 1, 2, 3, 4, 5
+        FROM public.task WHERE view_kind IS NOT NULL GROUP BY 1, 2, 3, 4, 5
     ) actual
     FULL JOIN (
         SELECT office_id, view_kind, status, source_type, assignee_membership_id, sum(n) AS n
@@ -102,4 +110,5 @@ AND NOT EXISTS (
         ) merged GROUP BY 1, 2, 3, 4, 5
     ) stored USING (office_id, view_kind, status, source_type, assignee_membership_id)
     WHERE coalesce(actual.n, 0) <> coalesce(stored.n, 0)
+      AND EXISTS (SELECT FROM public.task_view_control WHERE state <> 'STALE')
 );
