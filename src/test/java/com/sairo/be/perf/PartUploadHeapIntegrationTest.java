@@ -290,31 +290,62 @@ class PartUploadHeapIntegrationTest extends OpsConsoleTestBase {
             .formatted(name, ASSEMBLING, RECEIVING, before / MIB, held / MIB, after / MIB));
     assertThat((held - before) / MIB).isLessThan(ASSEMBLING * 20L + RECEIVING * 3L + 26);
 
+    List<Long> alone = new ArrayList<>();
+    for (int round = 0; round < ROUNDS; round++) {
+      alone.add(timedSubmit(late, uploaded(late)));
+    }
     HeapSampler sampler = new HeapSampler();
-    long started = System.nanoTime();
-    try (ExecutorService workers = Executors.newFixedThreadPool(ASSEMBLING)) {
-      List<Future<Void>> results = new ArrayList<>();
-      for (Sender each : senders) {
-        results.add(
-            workers.submit(
-                () -> {
-                  for (int round = 0; round < ROUNDS; round++) {
-                    submit(each, uploaded(each)).andExpect(status().isCreated());
-                  }
-                  return null;
-                }));
-      }
-      for (Future<Void> result : results) {
-        result.get(5, TimeUnit.MINUTES);
+    List<Long> together = new ArrayList<>();
+    try (ExecutorService workers = Executors.newFixedThreadPool(ASSEMBLING + RECEIVING)) {
+      for (int round = 0; round < ROUNDS; round++) {
+        List<Callable<Long>> work = new ArrayList<>();
+        List<Long> receiving = new ArrayList<>();
+        for (Sender each : senders) {
+          long upload = uploaded(each);
+          receiving.add(start(each, String.valueOf(round).repeat(64)));
+          work.add(() -> timedSubmit(each, upload));
+        }
+        for (int index = 0; index < RECEIVING; index++) {
+          int turn = index;
+          work.add(
+              () -> {
+                part(
+                        senders.get(turn % ASSEMBLING),
+                        receiving.get(turn % ASSEMBLING),
+                        turn / ASSEMBLING,
+                        body)
+                    .andExpect(status().isNoContent());
+                return null;
+              });
+        }
+        for (Future<Long> result : workers.invokeAll(work, 2, TimeUnit.MINUTES)) {
+          Long millis = result.get();
+          if (millis != null) {
+            together.add(millis);
+          }
+        }
       }
     }
+    PerfReport.line("\n- %s 반복 처리: %s.\n".formatted(name, sampler.stop().describe()));
+    PerfReport.line("| 20MB 마지막 제출 | 표본 | 중간(ms) | 최대(ms) |");
+    PerfReport.line("|---|---|---|---|");
+    report(name + ", 혼자", alone);
+    report(name + ", 합치기 3건과 조각 받기 8건을 함께", together);
+    PerfReport.line("");
+    assertThat(together).hasSize(ASSEMBLING * ROUNDS);
+  }
+
+  private long timedSubmit(Sender sender, long uploadId) throws Exception {
+    long started = System.nanoTime();
+    submit(sender, uploadId).andExpect(status().isCreated());
+    return Duration.ofNanos(System.nanoTime() - started).toMillis();
+  }
+
+  private static void report(String name, List<Long> samples) {
+    List<Long> sorted = samples.stream().sorted().toList();
     PerfReport.line(
-        "\n- %s: 세 명이 20MB를 %d번씩 이어서 올리는 데 %,dms, %s.\n"
-            .formatted(
-                name,
-                ROUNDS,
-                Duration.ofNanos(System.nanoTime() - started).toMillis(),
-                sampler.stop().describe()));
+        "| %s | %d | %,d | %,d |"
+            .formatted(name, sorted.size(), sorted.get(sorted.size() / 2), sorted.getLast()));
   }
 
   @Test

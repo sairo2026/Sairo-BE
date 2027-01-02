@@ -4,8 +4,10 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
@@ -35,9 +37,15 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -358,6 +366,67 @@ class SupportAttachmentPartUploadIntegrationTest extends OpsConsoleTestBase {
       doNothing().when(scans).dispatch(anyLong());
       submit(base, inquiryId, cookie, id, "a.pdf", null).andExpect(status().isCreated());
       jdbcTemplate.update("DELETE FROM support_inquiry_attachment");
+    }
+  }
+
+  @Test
+  void 응답을_못_받고_다시_제출해도_첨부는_하나만_생긴다() throws Exception {
+    for (String base : List.of(MEMBER, OPS)) {
+      Cookie cookie = base.equals(MEMBER) ? writerCookie : supportCookie;
+      long id = uploaded(base, cookie, pdf(20));
+      CountDownLatch storing = new CountDownLatch(1);
+      CountDownLatch released = new CountDownLatch(1);
+      doAnswer(
+              call -> {
+                storing.countDown();
+                assertThat(released.await(30, TimeUnit.SECONDS)).isTrue();
+                return call.callRealMethod();
+              })
+          .when(storage)
+          .put(anyString(), any(), eq("application/pdf"), eq(ObjectStorage.PUT_LIMIT));
+      try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+        Future<ResultActions> first =
+            worker.submit(() -> submit(base, inquiryId, cookie, id, "a.pdf", null));
+        try {
+          assertThat(storing.await(30, TimeUnit.SECONDS)).isTrue();
+          assertError(submit(base, inquiryId, cookie, id, "a.pdf", null), ErrorCode.RATE_LIMITED)
+              .andExpect(jsonPath("$.retryAfterSeconds").value(2));
+        } finally {
+          released.countDown();
+        }
+        first.get(30, TimeUnit.SECONDS).andExpect(status().isCreated());
+      }
+      assertError(submit(base, inquiryId, cookie, id, "a.pdf", null), ErrorCode.INVALID_TRANSITION);
+      mockMvc
+          .perform(get(url(base, inquiryId) + "/" + id).cookie(cookie))
+          .andExpect(jsonPath("$.status").value("COMPLETED"));
+      assertThat(count("SELECT count(*) FROM support_inquiry_attachment")).isEqualTo(1);
+      jdbcTemplate.update("DELETE FROM support_inquiry_attachment");
+    }
+  }
+
+  @Test
+  void 저장하는_사이_다른_서버가_먼저_등록하면_나중_제출은_파일을_지우고_첨부를_만들지_않는다() throws Exception {
+    for (String base : List.of(MEMBER, OPS)) {
+      Cookie cookie = base.equals(MEMBER) ? writerCookie : supportCookie;
+      long id = uploaded(base, cookie, pdf(20));
+      List<String> keys = new ArrayList<>();
+      doAnswer(
+              call -> {
+                keys.add(call.getArgument(0));
+                jdbcTemplate.update(
+                    "UPDATE import_upload SET status = 'COMPLETED' WHERE id = ?", id);
+                return call.callRealMethod();
+              })
+          .when(storage)
+          .put(anyString(), any(), eq("application/pdf"), eq(ObjectStorage.PUT_LIMIT));
+
+      assertError(submit(base, inquiryId, cookie, id, "a.pdf", null), ErrorCode.INVALID_TRANSITION);
+
+      assertThat(keys).hasSize(1);
+      assertThat(storage.find(keys.getFirst())).isEmpty();
+      assertThat(count("SELECT count(*) FROM support_inquiry_attachment")).isZero();
+      assertThat(count("SELECT count(*) FROM deletion_pending_object")).isZero();
     }
   }
 
