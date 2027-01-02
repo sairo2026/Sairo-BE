@@ -28,6 +28,7 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
 
   private Cookie first;
   private Cookie second;
+  private Cookie ownerElsewhere;
   private long customer;
   private long duplicate;
 
@@ -35,6 +36,7 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
   void twoPeopleInOneOffice() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     first = cookieOf(owner);
+    ownerElsewhere = cookieOf(owner);
     second = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
     long manager = owner.membership().getId();
     customer = createCustomer(first, "처음 이름", null, manager);
@@ -123,8 +125,8 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
             () -> rename(customer, "먼저 저장", first).andExpect(status().isOk()),
             () ->
                 editedIsKept
-                    ? merge(customer, duplicate, second)
-                    : merge(duplicate, customer, second));
+                    ? merge(customer, duplicate, ownerElsewhere)
+                    : merge(duplicate, customer, ownerElsewhere));
 
     assertError(later, ErrorCode.VERSION_CONFLICT).andExpect(jsonPath("$.currentVersion").value(2));
     assertThat(nameOf(customer)).isEqualTo("먼저 저장");
@@ -150,8 +152,8 @@ class CustomerEditConflictIntegrationTest extends CustomerIntegrationTestBase {
             () -> merge(customer, duplicate, first).andExpect(status().isOk()),
             () ->
                 sameDirection
-                    ? merge(customer, duplicate, second)
-                    : merge(duplicate, customer, second));
+                    ? merge(customer, duplicate, ownerElsewhere)
+                    : merge(duplicate, customer, ownerElsewhere));
 
     assertError(later, ErrorCode.INVALID_TRANSITION);
     assertThat(rows("customer_merge_log")).isEqualTo(1);
