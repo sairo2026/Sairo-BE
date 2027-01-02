@@ -26,6 +26,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.TokenGenerator;
+import com.sairo.be.global.support.UploadedFileScan;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -73,6 +74,7 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private TokenGenerator tokens;
   @Autowired private LegalNoticeService notices;
   @Autowired private PartUploads partUploads;
+  @Autowired private UploadedFileScan fileScan;
   @Autowired private Clock clock;
   @Autowired private EntityManagerFactory entityManagers;
 
@@ -439,7 +441,15 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
         };
     var service =
         new EvidenceSubmissionService(
-            registrations, records, validator, commits, storage, tokens, notices, partUploads);
+            registrations,
+            records,
+            validator,
+            commits,
+            storage,
+            tokens,
+            notices,
+            partUploads,
+            fileScan);
     List<MultipartFile> files =
         Arrays.stream(REQUIRED)
             .<MultipartFile>map(

@@ -26,6 +26,8 @@ import com.sairo.be.global.support.PendingFileCleaner;
 import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.global.support.PendingFiles.PendingFile;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.UploadedFileScan;
+import com.sairo.be.global.support.UploadedFileScan.UploadedFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
@@ -83,6 +85,7 @@ public class ContractDocumentService {
   private final TransactionTemplate transaction;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final UploadedFileScan fileScan;
   private final boolean attachmentDownload;
 
   public ContractDocumentService(
@@ -96,6 +99,7 @@ public class ContractDocumentService {
       PendingFiles pendingFiles,
       TransactionTemplate transaction,
       OfficeConsentRestriction consentRestriction,
+      UploadedFileScan fileScan,
       @Value("${sairo.document-part-upload-enabled:false}") boolean attachmentDownload) {
     this.consentRestriction = consentRestriction;
     this.contracts = contracts;
@@ -107,6 +111,7 @@ public class ContractDocumentService {
     this.partUploads = partUploads;
     this.cleaner = new PendingFileCleaner(pendingFiles, storage);
     this.transaction = transaction;
+    this.fileScan = fileScan;
     this.attachmentDownload = attachmentDownload;
   }
 
@@ -149,6 +154,16 @@ public class ContractDocumentService {
       partUploads.requireAssembling(PartUploads.Kind.CONTRACT_DOCUMENT);
       return saveParts(principal, contractId, documentId, params, file);
     }
+    if (fileScan.enabled()) {
+      requireClean(
+          transaction.execute(
+              status -> {
+                Place place = lockPlace(principal, contractId, documentId);
+                Upload upload = parse(params, file, place.documentType());
+                requireAvailable(place, upload);
+                return upload;
+              }));
+    }
     return transaction.execute(
         status -> {
           Place place = lockPlace(principal, contractId, documentId);
@@ -181,6 +196,7 @@ public class ContractDocumentService {
               Upload upload = parse(params, files.getFirst(), checked.documentType());
               transaction.executeWithoutResult(
                   status -> requireAvailable(lockPlace(principal, contractId, documentId), upload));
+              requireClean(upload);
               String key = objectKey(contractId, upload);
               AtomicReference<ContractDocumentResponse> saved = new AtomicReference<>();
               cleaner.store(
@@ -218,6 +234,11 @@ public class ContractDocumentService {
     if (documents.versionExists(place.contract().id(), upload.documentType(), place.versionNo())) {
       throw new BusinessException(ErrorCode.DOCUMENT_VERSION_CONFLICT);
     }
+  }
+
+  private void requireClean(Upload upload) {
+    fileScan.requireClean(
+        List.of(new UploadedFile("file", upload.contentType(), upload.content())));
   }
 
   private static String objectKey(Long contractId, Upload upload) {

@@ -1374,6 +1374,7 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
         self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_UPLOADED_FILE_SCAN_ENABLED=false", lines)
         self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=false", lines)
         self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=false", lines)
         self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
@@ -1467,6 +1468,7 @@ class DeployScriptTests(unittest.TestCase):
             ("propertyPhotoPartUploadEnabled", "true", "propertyPhotoPartUploadEnabled must be a boolean"),
             ("documentPartUploadEnabled", "true", "documentPartUploadEnabled must be a boolean"),
             ("documentPartUploadEnabled", "", "documentPartUploadEnabled must be a boolean"),
+            ("uploadedFileScanEnabled", "true", "uploadedFileScanEnabled must be a boolean"),
             ("propertyPhotoDeletionRetryEnabled", 1, "propertyPhotoDeletionRetryEnabled must be a boolean"),
             ("migrationSessionsEnabled", "true", "migrationSessionsEnabled must be a boolean"),
             ("importLargeUploadEnabled", True, "importLargeUploadEnabled requires migrationSessionsEnabled"),
@@ -1528,7 +1530,7 @@ class DeployScriptTests(unittest.TestCase):
         self.mark_verified()
         self.enable_split(
             propertyPhotoPartUploadEnabled=True, documentPartUploadEnabled=True,
-            propertyPhotoDeletionRetryEnabled=True,
+            propertyPhotoDeletionRetryEnabled=True, uploadedFileScanEnabled=True,
             **{field: True for field in self.OFFICE_SWITCHES},
         )
 
@@ -1543,6 +1545,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_DOCUMENT_PART_UPLOAD_ENABLED=true", operator)
         for name in (
             "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED",
+            "SAIRO_UPLOADED_FILE_SCAN_ENABLED",
             "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED",
             "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED",
             "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED",

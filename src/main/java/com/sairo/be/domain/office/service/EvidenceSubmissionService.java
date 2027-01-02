@@ -15,6 +15,8 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.TokenGenerator;
+import com.sairo.be.global.support.UploadedFileScan;
+import com.sairo.be.global.support.UploadedFileScan.UploadedFile;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -41,6 +43,7 @@ public class EvidenceSubmissionService {
   private final TokenGenerator tokenGenerator;
   private final LegalNoticeService legalNoticeService;
   private final PartUploads partUploads;
+  private final UploadedFileScan fileScan;
 
   public EvidenceSubmissionService(
       OfficeRegistrationRepository registrationRepository,
@@ -50,7 +53,8 @@ public class EvidenceSubmissionService {
       ObjectStorage objectStorage,
       TokenGenerator tokenGenerator,
       LegalNoticeService legalNoticeService,
-      PartUploads partUploads) {
+      PartUploads partUploads,
+      UploadedFileScan fileScan) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
     this.validator = validator;
@@ -59,6 +63,7 @@ public class EvidenceSubmissionService {
     this.tokenGenerator = tokenGenerator;
     this.legalNoticeService = legalNoticeService;
     this.partUploads = partUploads;
+    this.fileScan = fileScan;
   }
 
   public OfficeRegistrationEvidenceResponse submit(
@@ -112,6 +117,15 @@ public class EvidenceSubmissionService {
     for (int i = 0; i < types.size(); i++) {
       validated.put(types.get(i), validator.validate(types.get(i), files.get(i)));
     }
+    fileScan.requireClean(
+        validated.entrySet().stream()
+            .map(
+                entry ->
+                    new UploadedFile(
+                        "evidenceType." + entry.getKey().name(),
+                        entry.getValue().contentType(),
+                        entry.getValue().content()))
+            .toList());
 
     Map<EvidenceType, String> uploaded = new EnumMap<>(EvidenceType.class);
     AtomicBoolean committing = new AtomicBoolean();
