@@ -57,6 +57,7 @@ import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.PlanNoticeJobService;
+import com.sairo.be.domain.billing.service.PriceScheduleActivationService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
@@ -74,6 +75,7 @@ import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
 import com.sairo.be.domain.ops.service.OfficeRevocationService;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
+import com.sairo.be.domain.ops.service.OpsTrialPriceService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -84,6 +86,7 @@ import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -142,6 +145,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -161,6 +165,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   private static final String UNRESOLVED_ENTRIES =
       "SELECT count(*) FROM (" + UNRESOLVED_ENTRY_IDS + ") unresolved";
   private static final Instant CUTOFF = Instant.parse("2027-01-01T00:00:00+09:00");
+  private static final Instant JANUARY_OFFER = Instant.parse("2027-01-04T00:00:00+09:00");
+  private static final Instant FEBRUARY = Instant.parse("2027-02-01T00:00:00+09:00");
   private static final Instant JOINED_AT = Instant.parse("2026-12-30T10:00:00+09:00");
 
   static final class OffsetClock extends Clock {
@@ -240,6 +246,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ConsentWithdrawals consentWithdrawals;
   @Autowired private SubscriptionCurrentService subscriptionCurrent;
   @Autowired private SubscriptionAllocationService allocations;
+  @Autowired private PriceScheduleActivationService trialActivation;
+  @Autowired private OpsTrialPriceService trialEvents;
+  @Autowired private OperatorStepUpState operatorStepUp;
   @Autowired private Environment environment;
   @Autowired private ObjectMapper objectMapper;
   @Autowired private LaunchPromotionEnrollmentService enrollments;
@@ -295,7 +304,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.reset();
     operatorId = operator("Opening operator", OperatorRole.BILLING).id();
     new BillingFixtures(jdbcTemplate).purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
-    seedPaidPromotion();
+    seedPaidPromotion(Instant.parse("2026-12-07T00:00:00+09:00"), CUTOFF, 3);
     clock.runFrom(CUTOFF.plusSeconds(60));
   }
 
@@ -4557,6 +4566,146 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void theLastSecondOfJanuaryBelongsToTheOneMonthOfferAndFebruaryToTheRegularPrice() {
+    publishPrices();
+    pauseGeneralWindow();
+    seedPaidPromotion(JANUARY_OFFER, FEBRUARY, 1);
+    Office last = office();
+    Office late = office();
+    open(last);
+    open(late);
+
+    clock.pin(FEBRUARY.minusSeconds(1));
+    Quote beforeMidnight = acceptedQuote(late.principal());
+    assertOverview(overview(late.principal()), false, Reason.PROMOTION_AVAILABLE);
+    LaunchPaidPromotionService.Offer lateOffer =
+        promotions.status(late.principal(), PlanCode.PERSONAL).offer();
+    assertThat(lateOffer.freeMonths()).isOne();
+    assertThat(lateOffer.firstPaymentAmountWon()).isEqualTo(19_500);
+    promotions.contract(
+        last.principal(),
+        promotionContract(promotions.status(last.principal(), PlanCode.PERSONAL).offer()),
+        "last-second-of-january");
+
+    clock.pin(FEBRUARY);
+    assertThat(promotions.status(late.principal(), PlanCode.PERSONAL).unavailableReason())
+        .isEqualTo("APPLICATION_CLOSED");
+    assertBusiness(
+        () -> promotions.contract(late.principal(), promotionContract(lateOffer), "late-january"),
+        ErrorCode.INVALID_TRANSITION);
+    ContractStatus regular = contracts.status(late.principal(), beforeMidnight.quoteId());
+    assertOverview(regular.generalFirstPaid(), true, Reason.CONTRACT_REQUIRED);
+    contracts.confirm(late.principal(), confirmation(regular), null);
+    clock.runFrom(FEBRUARY.plusSeconds(1));
+    registerCard(late);
+    conversions.consent(late.principal(), consent(conversions.status(late.principal())), null);
+    pay(late.principal());
+    registerCard(last);
+    promotions.consent(
+        last.principal(), promotionConsent(promotions.status(last.principal(), null)), null);
+    payPromotion(last.principal());
+
+    assertThat(paymentGateway.charges())
+        .extracting(charge -> charge.amount())
+        .containsExactly(39_000L, 19_500L);
+    assertThat(TimeRules.displayDate(currentPeriodEnd(late))).isEqualTo("2027-03-01");
+    assertThat(TimeRules.displayDate(currentPeriodEnd(last))).isEqualTo("2027-04-01");
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isOne();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE office_id = ?"
+                    + " AND free_months = 1",
+                last.id()))
+        .isOne();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isOne();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"PERSONAL,39000", "PRO,59000", "BUSINESS,79000"})
+  void aContractConfirmedInFebruaryPaysTheRegularPriceWithoutAnyFreeMonth(
+      PlanCode plan, long monthly) {
+    publishPrices();
+    pauseGeneralWindow();
+    seedPaidPromotion(JANUARY_OFFER, FEBRUARY, 1);
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(FEBRUARY.plusSeconds(5));
+    assertThat(promotions.status(principal, plan).unavailableReason())
+        .isEqualTo("APPLICATION_CLOSED");
+    Quote quote = quotes.create(principal, new QuoteRequest(plan), null);
+    quotes.accept(principal, quote.quoteId(), acceptance(quote));
+    contracts.confirm(principal, confirmation(contracts.status(principal, quote.quoteId())), null);
+
+    clock.runFrom(Instant.parse("2027-02-15T11:00:00+09:00"));
+    registerCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    assertThat(paymentGateway.charges()).isEmpty();
+    pay(principal, monthly);
+    assertBusiness(() -> pay(principal, monthly), ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).singleElement().returns(monthly, c -> c.amount());
+    assertThat(TimeRules.displayDate(currentPeriodEnd(office))).isEqualTo("2027-03-15");
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges())
+        .extracting(charge -> charge.amount())
+        .containsExactly(monthly, monthly);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void februaryOfficesPayTheRegularPriceOnlyWhenTheReservedFreeTrialWasStopped(boolean stopped) {
+    publishPrices();
+    pauseGeneralWindow();
+    seedPaidPromotion(JANUARY_OFFER, FEBRUARY, 1);
+    generalTrialsAsInProduction();
+    long reserved =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM trial_event WHERE status = 'SCHEDULED'", Long.class);
+    Instant inJanuary = FEBRUARY.minus(Duration.ofDays(10));
+    clock.runFrom(inJanuary);
+    Office january = approvedThroughAllocation(inJanuary);
+    open(january);
+    clock.runFrom(FEBRUARY.minus(Duration.ofHours(4)));
+    if (stopped) {
+      MockHttpSession session = new MockHttpSession();
+      operatorStepUp.grant(session);
+      trialEvents.stopEvent(operator("Trial operator", OperatorRole.OPS).id(), reserved, session);
+    }
+    clock.runFrom(FEBRUARY.plusSeconds(10));
+    assertThat(trialActivation.activateDue(clock.instant()).trialEvents())
+        .isEqualTo(stopped ? 0 : 1);
+    Instant approvedAt = FEBRUARY.plus(Duration.ofDays(2));
+    clock.runFrom(approvedAt.plusSeconds(60));
+    Office office = approvedThroughAllocation(approvedAt);
+    open(office);
+    StaffPrincipal principal = office.principal();
+
+    assertThat(subscriptionStatus(january)).isEqualTo("PRE_PAYMENT");
+    assertThat(subscriptionStatus(office)).isEqualTo(stopped ? "PRE_PAYMENT" : "TRIAL");
+    Quote quote = acceptedQuote(principal);
+    if (!stopped) {
+      assertOverview(overview(principal), false, Reason.OTHER_BENEFIT);
+      assertRefused(
+          () -> contracts.confirm(principal, unsupported(quote), null),
+          ErrorCode.INVALID_TRANSITION,
+          Reason.OTHER_BENEFIT);
+      assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+      assertThat(paymentGateway.charges()).isEmpty();
+      return;
+    }
+    contracts.confirm(principal, confirmation(contracts.status(principal, quote.quoteId())), null);
+    registerCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    pay(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+    assertThat(TimeRules.displayDate(currentPeriodEnd(office))).isEqualTo("2027-03-03");
+  }
+
+  @Test
   void aPromotionConfirmedBeforeMidnightKeepsItsPriceThroughRetriesAfterMidnight() {
     publishPrices();
     pauseGeneralWindow();
@@ -5333,7 +5482,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         """);
   }
 
-  private void seedPaidPromotion() {
+  private void seedPaidPromotion(Instant opensAt, Instant closesAt, int freeMonths) {
     withoutTrigger(
         "billing_launch_paid_promotion_policy_revision",
         "billing_guard_launch_paid_promotion_policy_revision",
@@ -5346,13 +5495,16 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                      free_months_after_first_payment, eligible_plan_codes,
                      exclude_special_targets, public_visible, evidence_reference, proposed_at,
                      approved_at)
-                VALUES (?, 'SCHEDULE', '2026-12-07T00:00:00+09:00', '2026-12-07T00:00:00+09:00',
-                        ?, 50, 3, ARRAY['PERSONAL', 'PRO', 'BUSINESS'], true, true,
+                VALUES (?, 'SCHEDULE', ?, ?, ?, 50, ?,
+                        ARRAY['PERSONAL', 'PRO', 'BUSINESS'], true, true,
                         'REPRESENTATIVE_DIRECTIVE_20261206',
                         '2026-12-06T00:00:00+09:00', '2026-12-06T00:00:00+09:00')
                 """,
                 LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM,
-                Timestamp.from(CUTOFF)));
+                Timestamp.from(opensAt),
+                Timestamp.from(opensAt),
+                Timestamp.from(closesAt),
+                freeMonths));
   }
 
   private void pauseGeneralWindow() {
