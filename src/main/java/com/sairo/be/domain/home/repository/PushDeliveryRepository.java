@@ -7,7 +7,9 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -35,10 +37,14 @@ public class PushDeliveryRepository {
 
   static final Duration CLAIM_LEASE = Duration.ofMinutes(10);
 
+  private static final int QUERY_SECONDS = 5;
+
   private final JdbcClient jdbcClient;
 
-  public PushDeliveryRepository(JdbcClient jdbcClient) {
-    this.jdbcClient = jdbcClient;
+  public PushDeliveryRepository(DataSource dataSource) {
+    JdbcTemplate limited = new JdbcTemplate(dataSource);
+    limited.setQueryTimeout(QUERY_SECONDS);
+    this.jdbcClient = JdbcClient.create(limited);
   }
 
   public int fanOut(

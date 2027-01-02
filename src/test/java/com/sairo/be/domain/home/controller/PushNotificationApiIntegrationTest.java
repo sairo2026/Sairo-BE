@@ -5,10 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.home.service.PushDeliveryScheduler;
 import com.sairo.be.domain.home.service.PushDeliveryService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.MemberNoticeWorker;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -16,7 +16,6 @@ import jakarta.servlet.http.Cookie;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.ApplicationContext;
 import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
@@ -24,7 +23,7 @@ class PushNotificationApiIntegrationTest extends PropertyIntegrationTestBase {
 
   private static final String PREFERENCES = "/api/me/push-preferences";
 
-  @Autowired private ApplicationContext context;
+  @Autowired private MemberNoticeWorker worker;
   @Autowired private PushDeliveryService deliveryService;
 
   private long notice(TestData.Staff to, Long officeId, String type, String target, Long targetId) {
@@ -118,44 +117,22 @@ class PushNotificationApiIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
-  void 수신_설정은_선택_묶음만_바꾸고_사람마다_따로_둔다() throws Exception {
+  void 푸시를_열지_않았으면_수신_설정은_조회와_변경_모두_404다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.AGENT));
-    Cookie other = cookieOf(newStaff(OfficeMembershipRole.AGENT));
-    mockMvc
-        .perform(authedGet(PREFERENCES, cookie))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.categories.length()").value(5))
-        .andExpect(jsonPath("$.categories.VISIT").value(true))
-        .andExpect(jsonPath("$.mandatory[0]").value("OFFICE"));
-
-    mockMvc
-        .perform(jsonPutAs(PREFERENCES, "{\"categories\":{\"VISIT\":false}}", cookie, null))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.categories.VISIT").value(false))
-        .andExpect(jsonPath("$.categories.CONTRACT").value(true));
-    mockMvc
-        .perform(authedGet(PREFERENCES, other))
-        .andExpect(jsonPath("$.categories.VISIT").value(true));
-
-    for (String invalid :
-        List.of(
-            "{\"categories\":{\"DATA\":false,\"BILLING\":false}}",
-            "{\"categories\":{\"NOPE\":true}}",
-            "{\"categories\":{\"DATA\":null}}",
-            "{\"categories\":{}}",
-            "{}")) {
+    assertError(mockMvc.perform(authedGet(PREFERENCES, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
+    for (String body :
+        List.of("{\"categories\":{\"VISIT\":false}}", "{\"categories\":{\"NOPE\":true}}")) {
       assertError(
-          mockMvc.perform(jsonPutAs(PREFERENCES, invalid, cookie, null)),
-          ErrorCode.INVALID_REQUEST);
+          mockMvc.perform(jsonPutAs(PREFERENCES, body, cookie, null)),
+          ErrorCode.RESOURCE_NOT_FOUND);
     }
-    mockMvc
-        .perform(authedGet(PREFERENCES, cookie))
-        .andExpect(jsonPath("$.categories.DATA").value(true));
+    assertThat(jdbcTemplate.queryForList("SELECT * FROM app_user_push_preference")).isEmpty();
   }
 
   @Test
   void 설정이_없으면_푸시_작업이_없고_실행해도_아무것도_남기지_않는다() {
-    assertThat(context.getBeansOfType(PushDeliveryScheduler.class)).isEmpty();
+    worker.start();
+    assertThat(worker.running()).isEmpty();
     assertThat(deliveryService.run()).isZero();
     assertThat(jdbcTemplate.queryForList("SELECT * FROM notification_feed_state")).isEmpty();
   }

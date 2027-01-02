@@ -191,6 +191,21 @@ public class MobileDeviceRepository implements MemberDevicePurge {
   }
 
   @Override
+  public int purgeForOpaqueSession(Long userId, String opaqueSessionId) {
+    return independent.call(
+        client -> {
+          lockUser(client, userId);
+          return client
+              .sql(
+                  "DELETE FROM mobile_device WHERE user_id = :user AND 's-' ||"
+                      + " left(session_hash, 16) = :opaque")
+              .param("user", userId)
+              .param("opaque", opaqueSessionId)
+              .update();
+        });
+  }
+
+  @Override
   public int moveSession(String previousHash, Long userId, String currentHash) {
     return independent.call(
         client -> {

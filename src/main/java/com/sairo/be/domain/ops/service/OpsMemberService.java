@@ -233,7 +233,7 @@ public class OpsMemberService {
         () -> {
           if (specific) {
             sessions.terminateByOpaqueId(principalName, target);
-            sessionTerminator.purgeDevices(userId);
+            sessionTerminator.purgeSessionDevices(userId, target);
           } else {
             sessionTerminator.terminateAll(userId);
           }

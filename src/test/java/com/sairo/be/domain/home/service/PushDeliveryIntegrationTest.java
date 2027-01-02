@@ -7,9 +7,11 @@ import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
 import com.sairo.be.domain.home.repository.PushDeliveryRepository;
 import com.sairo.be.domain.home.repository.PushPreferenceRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.port.MemberDevicePurge;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.PushSender;
+import com.sairo.be.global.security.PrincipalSessions;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.NotificationFeed;
 import com.sairo.be.global.support.TextCipher;
@@ -28,6 +30,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -98,6 +101,7 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired private NotificationPublisher publisher;
   @Autowired private NotificationFeed feed;
   @Autowired private TextCipher cipher;
+  @Autowired private MemberDevicePurge devicePurge;
 
   private final Time time = new Time();
   private final Provider provider = new Provider();
@@ -419,6 +423,95 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 보내던_서버가_사라지면_다른_서버가_십_분_뒤에_한_번만_보낸다() {
+    provider.result = PushSender.Result.of(PushSender.Outcome.UNAUTHORIZED, "TOKEN_REJECTED");
+    long id = security();
+    service.run();
+    provider.messages.clear();
+    provider.result = PushSender.Result.of(PushSender.Outcome.ACCEPTED, null);
+    time.pass(Duration.ofMinutes(4));
+    PushDeliveryService other = service();
+    other.run();
+    time.pass(Duration.ofMinutes(2));
+    assertThat(repository.claimDue(time.instant(), UUID.randomUUID(), 20)).hasSize(1);
+
+    for (int i = 0; i < 3; i++) {
+      assertThat(other.run()).isZero();
+      time.pass(Duration.ofMinutes(4));
+    }
+    assertThat(provider.messages).isEmpty();
+    assertThat(other.run()).isEqualTo(1);
+    assertThat(other.run()).isZero();
+    assertThat(state(id)).isEqualTo("ACCEPTED null");
+  }
+
+  @Test
+  void 한_번에_백_건까지만_보내고_나머지는_다음에_보낸다() {
+    for (int i = 0; i < 105; i++) {
+      security();
+    }
+    assertThat(service.run()).isEqualTo(100);
+    assertThat(service.run()).isEqualTo(5);
+  }
+
+  @Test
+  void 서버를_내리면_새로_보내지_않고_집은_행을_돌려놓는다() {
+    security();
+    service.stop();
+    assertThat(service.run()).isZero();
+    assertThat(service().run()).isEqualTo(1);
+  }
+
+  @Test
+  void 운영_서버가_만든_알림을_회원_서버가_보내고_운영_서버가_거둘_수_있다() throws Exception {
+    DeployedRoles roles = new DeployedRoles(postgres);
+    roles.apply();
+    long office = owner.office().getId();
+    long user = owner.user().getId();
+    try {
+      RuntimeRoleDataSource.as(
+          dataSource,
+          DeployedRoles.OPERATOR,
+          () -> {
+            publisher.publish(new Notice(null, user, "OFFICE_REVIEW", "심사 결과", "NONE", null));
+            publisher.publish(new Notice(office, user, "SUPPORT_REPLY", "문의 답변", "NONE", null));
+            publisher.publishToOwners(
+                office,
+                new Notice(
+                    office,
+                    null,
+                    "PAYMENT",
+                    "결제 안내",
+                    "SUBSCRIPTION",
+                    null,
+                    "PAYMENT_SUCCEEDED_RENEWAL",
+                    "제목",
+                    "본문"));
+            publisher.publish(
+                new Notice(
+                    office, user, "INVITATION", "초대", "MEMBERSHIP", owner.membership().getId()));
+          });
+      jdbcTemplate.update("UPDATE notification SET created_at = ?", Timestamp.from(time.instant()));
+      RuntimeRoleDataSource.as(
+          dataSource, DeployedRoles.MEMBER, () -> assertThat(service.run()).isEqualTo(4));
+      RuntimeRoleDataSource.as(
+          dataSource,
+          DeployedRoles.OPERATOR,
+          () -> {
+            assertThat(publisher.retract("INVITATION", "MEMBERSHIP", owner.membership().getId()))
+                .isEqualTo(1);
+            assertThat(devicePurge.purgeAll(user)).isEqualTo(1);
+          });
+      assertThat(
+              jdbcTemplate.queryForList(
+                  "SELECT status || (device_id IS NULL) FROM push_delivery", String.class))
+          .containsExactly("ACCEPTEDtrue", "ACCEPTEDtrue", "ACCEPTEDtrue");
+    } finally {
+      roles.remove();
+    }
+  }
+
+  @Test
   void 푸시와_이메일은_서로_보내지_않고_기록도_섞지_않는다() {
     long office = owner.office().getId();
     publisher.publishToOwners(
@@ -480,6 +573,10 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
           dataSource,
           DeployedRoles.OPERATOR,
           () -> {
+            assertThat(
+                    devicePurge.purgeForOpaqueSession(
+                        owner.user().getId(), PrincipalSessions.opaqueId("session-owner-phone")))
+                .isEqualTo(1);
             jdbcTemplate.update(
                 "DELETE FROM app_user_push_preference WHERE user_id = ?", owner.user().getId());
             org.assertj.core.api.Assertions.assertThatThrownBy(
@@ -502,6 +599,7 @@ class PushDeliveryIntegrationTest extends PropertyIntegrationTestBase {
               "DROP INDEX public.ix_push_delivery_due",
               "ALTER TABLE public.notification_event ADD COLUMN extra text",
               "GRANT SELECT ON public.app_user_push_preference TO " + DeployedRoles.OPERATOR,
+              "REVOKE SELECT (session_hash) ON public.mobile_device FROM " + DeployedRoles.OPERATOR,
               "GRANT DELETE ON public.notification_feed_state TO " + DeployedRoles.MEMBER));
       roles.assertVerifyRejects(MIGRATION, drift);
     } finally {

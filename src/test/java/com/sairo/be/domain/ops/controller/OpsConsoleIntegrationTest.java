@@ -11,6 +11,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.PrincipalSessions;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -364,7 +365,7 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 긴급_중단은_전체_세션을_끝낼_때만_그_회원의_모바일_기기_등록을_지운다() throws Exception {
+  void 긴급_중단은_끝낸_세션의_기기를_지우고_전체를_끝내면_그_회원의_기기를_모두_지운다() throws Exception {
     TestData.Staff target = staff(OfficeMembershipRole.OWNER);
     TestData.Staff bystander = staff(OfficeMembershipRole.OWNER);
     String insert =
@@ -376,6 +377,11 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
         insert, bystander.user().getId(), bystander.office().getId(), "c".repeat(64));
     String sessionId =
         sessions.createMemberSession(target.principal(), Instant.now(), Instant.now());
+    jdbcTemplate.update(insert, target.user().getId(), target.office().getId(), "d".repeat(64));
+    jdbcTemplate.update(
+        "UPDATE mobile_device SET session_hash = ? WHERE token_hash = ?",
+        HmacSupport.sha256Hex(sessionId),
+        "d".repeat(64));
     Operator admin = operator("김보안", OperatorRole.SECURITY_ADMIN);
     Cookie adminSession = sessionOf(admin);
     stepUp(adminSession);

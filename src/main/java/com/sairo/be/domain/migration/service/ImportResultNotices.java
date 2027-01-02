@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -68,7 +69,21 @@ public class ImportResultNotices {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void finished(ImportBatch batch, Long runnerMembershipId) {
-    if (!enabled || runnerMembershipId == null || ranInSession(batch.getId())) {
+    if (!enabled || runnerMembershipId == null) {
+      return;
+    }
+    jdbcClient.sql("SAVEPOINT import_result_notice").update();
+    try {
+      tell(batch, runnerMembershipId);
+      jdbcClient.sql("RELEASE SAVEPOINT import_result_notice").update();
+    } catch (DataAccessException e) {
+      jdbcClient.sql("ROLLBACK TO SAVEPOINT import_result_notice").update();
+      log.warn("가져오기 알림 저장 실패 batchId={} 유형={}", batch.getId(), e.getClass().getSimpleName());
+    }
+  }
+
+  private void tell(ImportBatch batch, long runnerMembershipId) {
+    if (ranInSession(batch.getId())) {
       return;
     }
     Optional<Long> user = approvedUser(runnerMembershipId, batch.getOfficeId());

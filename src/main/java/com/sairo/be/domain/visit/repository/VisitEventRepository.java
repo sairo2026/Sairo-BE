@@ -3,7 +3,9 @@ package com.sairo.be.domain.visit.repository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import javax.sql.DataSource;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -25,11 +27,14 @@ public class VisitEventRepository {
 
   public static final String KEY = "visit-request:";
   static final int SCAN = 5000;
+  private static final int QUERY_SECONDS = 5;
 
   private final JdbcClient jdbcClient;
 
-  public VisitEventRepository(JdbcClient jdbcClient) {
-    this.jdbcClient = jdbcClient;
+  public VisitEventRepository(DataSource dataSource) {
+    JdbcTemplate limited = new JdbcTemplate(dataSource);
+    limited.setQueryTimeout(QUERY_SECONDS);
+    this.jdbcClient = JdbcClient.create(limited);
   }
 
   public List<VisitEvent> untold(Instant since, int limit) {

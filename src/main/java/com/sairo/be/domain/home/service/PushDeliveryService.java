@@ -39,6 +39,7 @@ public class PushDeliveryService {
   static final Duration PAUSE = Duration.ofMinutes(5);
   static final Duration THROTTLE_PAUSE = Duration.ofMinutes(1);
   static final int BATCH = 20;
+  static final int MOST_PER_RUN = 100;
   static final int CONTRACT_HOUR = 9;
   static final List<Duration> RETRY_DELAYS =
       List.of(
@@ -59,6 +60,7 @@ public class PushDeliveryService {
   private final TextCipher cipher;
   private final Clock clock;
   private volatile Instant pausedUntil = Instant.EPOCH;
+  private volatile boolean stopping;
   private volatile Instant cleanedAt = Instant.EPOCH;
 
   public PushDeliveryService(
@@ -106,14 +108,22 @@ public class PushDeliveryService {
     return sendDue();
   }
 
+  public void stop() {
+    stopping = true;
+  }
+
+  private boolean resting(long deadline) {
+    return stopping || System.nanoTime() >= deadline || clock.instant().isBefore(pausedUntil);
+  }
+
   private int sendDue() {
     long deadline = System.nanoTime() + RUN_BUDGET.toNanos();
     int sent = 0;
-    while (System.nanoTime() < deadline && !clock.instant().isBefore(pausedUntil)) {
+    for (int taken = 0; taken < MOST_PER_RUN && !resting(deadline); taken += BATCH) {
       UUID claim = UUID.randomUUID();
       List<Long> ids = repository.claimDue(clock.instant(), claim, BATCH);
       for (Long id : ids) {
-        if (System.nanoTime() >= deadline || clock.instant().isBefore(pausedUntil)) {
+        if (resting(deadline)) {
           break;
         }
         try {

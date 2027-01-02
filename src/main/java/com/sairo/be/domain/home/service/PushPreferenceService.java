@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,14 +26,20 @@ public class PushPreferenceService {
 
   private final PushPreferenceRepository repository;
   private final Clock clock;
+  private final boolean enabled;
 
-  public PushPreferenceService(PushPreferenceRepository repository, Clock clock) {
+  public PushPreferenceService(
+      PushPreferenceRepository repository,
+      Clock clock,
+      @Value("${sairo.push.enabled:false}") boolean enabled) {
     this.repository = repository;
     this.clock = clock;
+    this.enabled = enabled;
   }
 
   @Transactional(readOnly = true)
   public PushPreferencesResponse get(long userId) {
+    requireOpen();
     Map<String, Boolean> categories = new LinkedHashMap<>();
     repository.optionalCategories(userId).forEach((key, on) -> categories.put(key.name(), on));
     return new PushPreferencesResponse(categories, MANDATORY);
@@ -40,6 +47,7 @@ public class PushPreferenceService {
 
   @Transactional
   public PushPreferencesResponse update(long userId, Map<String, Boolean> changes) {
+    requireOpen();
     Map<PushCategory, Boolean> accepted = new TreeMap<>();
     changes.forEach(
         (name, enabled) -> {
@@ -56,5 +64,11 @@ public class PushPreferenceService {
     Instant now = clock.instant();
     accepted.forEach((category, enabled) -> repository.save(userId, category, enabled, now));
     return get(userId);
+  }
+
+  private void requireOpen() {
+    if (!enabled) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
   }
 }

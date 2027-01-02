@@ -32,7 +32,7 @@ public class PushPreferenceController {
 
   @Operation(
       summary = "휴대폰 푸시 수신 설정 조회",
-      description = "끌 수 있는 묶음의 켜짐 여부와 끌 수 없는 묶음을 돌려준다. 저장한 적이 없으면 모두 켜져 있다.")
+      description = "끌 수 있는 묶음의 켜짐 여부와 끌 수 없는 묶음을 돌려준다. 저장한 적이 없으면 모두 켜져 있다. 푸시를 열지 않았으면 404다.")
   @GetMapping
   public PushPreferencesResponse get(@AuthenticationPrincipal StaffPrincipal principal) {
     return service.get(principal.userId());
@@ -40,7 +40,7 @@ public class PushPreferenceController {
 
   @Operation(
       summary = "휴대폰 푸시 수신 설정 변경",
-      description = "보낸 묶음만 바꾼다. 끌 수 없는 묶음이나 모르는 묶음이면 400이다. 알림함과 이메일에는 영향이 없다.")
+      description = "보낸 묶음만 바꾼다. 끌 수 없는 묶음이나 모르는 묶음이면 400이다. 알림함과 이메일에는 영향이 없다. 푸시를 열지 않았으면 404다.")
   @PutMapping
   public PushPreferencesResponse update(
       @Valid @RequestBody PushPreferencesUpdateRequest request,
