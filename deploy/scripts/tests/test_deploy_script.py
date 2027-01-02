@@ -9,6 +9,7 @@ import gzip
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -1475,6 +1476,171 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
+
+    SHARED_LATER_SWITCHES = {
+        "migrationNewFieldsEnabled": "SAIRO_MIGRATION_NEW_FIELDS_ENABLED",
+        "migrationPropertyDealFieldsEnabled": "SAIRO_MIGRATION_PROPERTY_DEAL_FIELDS_ENABLED",
+        "migrationCustomerDemandFieldsEnabled": "SAIRO_MIGRATION_CUSTOMER_DEMAND_FIELDS_ENABLED",
+        "migrationContractImportEnabled": "SAIRO_MIGRATION_CONTRACT_IMPORT_ENABLED",
+        "propertyActivationEnabled": "SAIRO_PROPERTY_ACTIVATION_ENABLED",
+        "importActivationUndoEnabled": "SAIRO_IMPORT_ACTIVATION_UNDO_ENABLED",
+        "notificationVisitEventsEnabled": "SAIRO_NOTIFICATION_VISIT_EVENTS_ENABLED",
+        "notificationImportResultEnabled": "SAIRO_NOTIFICATION_IMPORT_RESULT_ENABLED",
+        "demandConditionEndEnabled": "SAIRO_DEMAND_CONDITION_END_ENABLED",
+        "taskSiteVisitKindEnabled": "SAIRO_TASK_SITE_VISIT_KIND_ENABLED",
+        "workAssignedEditOnly": "SAIRO_WORK_ASSIGNED_EDIT_ONLY",
+        "exportScheduleEnabled": "SAIRO_EXPORT_SCHEDULE_ENABLED",
+        "exportStandardWorkbooksEnabled": "SAIRO_EXPORT_STANDARD_WORKBOOKS_ENABLED",
+        "migrationRelationRecoveryEnabled": "SAIRO_MIGRATION_RELATION_RECOVERY_ENABLED",
+    }
+    MEMBER_LATER_SWITCHES = {
+        "mobileDeviceRegistrationEnabled": "SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED",
+        "pushEnabled": "SAIRO_PUSH_ENABLED",
+        "taskStoredViewsEnabled": "SAIRO_TASK_STORED_VIEWS_ENABLED",
+    }
+    PUSH_PROJECT = "synthetic-push-project"
+
+    def push_account(self, **changes):
+        body = {
+            "type": "service_account", "project_id": self.PUSH_PROJECT, "client_email": "push@synthetic.invalid",
+            "private_key": "-----BEGIN " + "SYNTHETIC-----\n" + secrets.token_hex(64) + "\n", **changes,
+        }
+        return base64.b64encode(json.dumps(body).encode("utf-8")).decode("ascii")
+
+    def record_arguments(self):
+        for name in ("jq", "grep", "sed", "awk", "cat", "cp", "mv", "tr", "cut", "head", "tail", "mktemp"):
+            path = self.bin / name
+            path.write_text(
+                "#!/usr/bin/env bash\n"
+                f'printf "%s\\n" "{name} $*" >> "${{STUB_DIR}}/arguments.log"\n'
+                f'exec "{shutil.which(name)}" "$@"\n', encoding="utf-8", newline="\n")
+            path.chmod(0o755)
+
+    def deploy_split_with(self, **fields):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(**fields)
+        return self.run_deploy()
+
+    def test_later_switches_stay_closed_without_values(self):
+        result = self.deploy_split_with()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member, operator = self.env_lines("app.env"), self.env_lines("ops.env")
+        for name in self.SHARED_LATER_SWITCHES.values():
+            self.assertEqual([line for line in member if line.startswith(f"{name}=")], [f"{name}=false"])
+            self.assertEqual([line for line in operator if line.startswith(f"{name}=")], [f"{name}=false"])
+        for name in self.MEMBER_LATER_SWITCHES.values():
+            self.assertEqual([line for line in member if line.startswith(f"{name}=")], [f"{name}=false"])
+        self.assertIn("SAIRO_PUSH_FCM_PROJECT_ID=", member)
+        self.assertIn("SAIRO_PUSH_FCM_SERVICE_ACCOUNT=", member)
+        self.assertNotIn("SAIRO_PUSH_", "\n".join(operator))
+        self.assertNotIn("SAIRO_MOBILE_", "\n".join(operator))
+        self.assertNotIn("SAIRO_TASK_STORED_VIEWS_", "\n".join(operator))
+
+    def test_each_later_switch_opens_alone(self):
+        names = self.SHARED_LATER_SWITCHES | {
+            "mobileDeviceRegistrationEnabled": "SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED",
+            "taskStoredViewsEnabled": "SAIRO_TASK_STORED_VIEWS_ENABLED"}
+        for field, opened in names.items():
+            with self.subTest(field=field):
+                self.reset_run_state()
+                self.set_healthy(NEW_TAG)
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, field: True})
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = self.read_env_lines()
+                for name in names.values():
+                    self.assertIn(f"{name}={'true' if name == opened else 'false'}", lines)
+                self.assertIn("SAIRO_PUSH_ENABLED=false", lines)
+
+    def test_push_account_reaches_only_the_member_runtime_and_no_output(self):
+        account = self.push_account()
+        self.record_arguments()
+
+        result = self.deploy_split_with(
+            mobileDeviceRegistrationEnabled=True, pushEnabled=True, pushFcmProjectId=self.PUSH_PROJECT,
+            pushFcmServiceAccount=account, **{field: True for field in self.SHARED_LATER_SWITCHES})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member, operator = self.env_lines("app.env"), "\n".join(self.env_lines("ops.env"))
+        self.assertIn("SAIRO_PUSH_ENABLED=true", member)
+        self.assertIn(f"SAIRO_PUSH_FCM_PROJECT_ID={self.PUSH_PROJECT}", member)
+        self.assertEqual([line for line in member if account in line], [f"SAIRO_PUSH_FCM_SERVICE_ACCOUNT={account}"])
+        self.assertNotIn("SAIRO_PUSH_", operator)
+        self.assertNotIn(account, operator)
+        for name in self.SHARED_LATER_SWITCHES.values():
+            self.assertIn(f"{name}=true", member)
+            self.assertIn(f"{name}=true", operator.splitlines())
+        self.assertNotIn(account, result.stdout + result.stderr)
+        self.assertIn("jq ", "\n".join(self.lines("arguments.log")))
+        for path in self.stub.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(account, path.read_text(encoding="utf-8", errors="replace"), path.name)
+        if os.name == "posix":
+            self.assertEqual((self.deploy_dir / "env" / "app.env").stat().st_mode & 0o777, 0o600)
+
+    def test_push_account_can_be_stored_before_push_is_opened(self):
+        account = self.push_account()
+
+        result = self.deploy_split_with(pushFcmProjectId=self.PUSH_PROJECT, pushFcmServiceAccount=account)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        self.assertIn("SAIRO_PUSH_ENABLED=false", member)
+        self.assertIn(f"SAIRO_PUSH_FCM_SERVICE_ACCOUNT={account}", member)
+
+    def test_wrong_push_values_stop_the_deployment_without_printing_them(self):
+        account = self.push_account()
+        mark = secrets.token_hex(16)
+        together = "pushFcmProjectId and pushFcmServiceAccount must be set together"
+        shape = "pushFcmServiceAccount must be the base64 service account of pushFcmProjectId"
+        cases = [
+            ({"pushEnabled": True}, "pushEnabled requires pushFcmProjectId and pushFcmServiceAccount"),
+            ({"pushEnabled": "true"}, "pushEnabled must be a boolean"),
+            ({"pushFcmProjectId": self.PUSH_PROJECT}, together),
+            ({"pushFcmServiceAccount": account}, shape),
+            ({"pushFcmProjectId": self.PUSH_PROJECT + "\n"}, "pushFcmProjectId must be a Firebase project id"),
+            ({"pushFcmProjectId": 1}, "pushFcmProjectId must be a Firebase project id"),
+        ] + [
+            ({"pushFcmProjectId": self.PUSH_PROJECT, "pushFcmServiceAccount": value}, shape) for value in (
+                mark + "!", account + "\n", mark + "A" * 20000, base64.b64encode(mark.encode()).decode("ascii"),
+                mark, 7, self.push_account(project_id="another-project"), self.push_account(type="authorized_user"),
+                self.push_account(private_key=""), self.push_account(client_email=None))
+        ]
+        for fields, message in cases:
+            with self.subTest(fields=sorted(fields), message=message):
+                self.reset_run_state()
+                self.set_healthy(NEW_TAG)
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **fields})
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+                output = result.stdout + result.stderr
+                value = fields.get("pushFcmServiceAccount")
+                if isinstance(value, str):
+                    self.assertNotIn(value.strip()[:24], output)
+                self.assertNotIn(mark, output)
+
+    def test_later_switches_reject_other_values(self):
+        for field in (*self.SHARED_LATER_SWITCHES, *self.MEMBER_LATER_SWITCHES):
+            for value in ("true", 1, ""):
+                with self.subTest(field=field, value=value):
+                    self.reset_run_state()
+                    self.set_healthy(NEW_TAG)
+                    self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, field: value})
+
+                    result = self.run_deploy()
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{field} must be a boolean", result.stderr)
+                    self.assertNotIn("up -d api", self.docker_log())
 
     OFFICE_SWITCHES = {
         "officeCoOwnerEnabled": "SAIRO_OFFICE_CO_OWNER_ENABLED",
@@ -4820,6 +4986,130 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
                 self.assertEqual(self.read("last-good-verified"), OLD_TAG)
+
+    RECORDED = f'grep -qx {NEW_TAG} "${{SAIRO_DEPLOY_DIR}}/last-good-tag" 2>/dev/null'
+
+    def instance_dies(self, port, when, code=7):
+        (self.stub / "curl-hook").write_text(
+            f'if {when}; then touch "${{STUB_DIR}}/gone"; fi\n'
+            f'if [ -f "${{STUB_DIR}}/gone" ]; then case "${{url}}" in *:{port}/*) exit {code} ;; esac; fi\n',
+            encoding="utf-8")
+
+    def deploy_on_schema(self, previous="114", **env):
+        self.split_ready()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("114\n", encoding="utf-8")
+        if previous:
+            (self.stub / f"runtime-schema-{OLD_TAG}").write_text(previous + "\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("114\n", encoding="utf-8")
+        return lambda: self.run_deploy(
+            extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1", "WORK_DRAIN_SECONDS": "10", **env})
+
+    def test_instance_that_dies_after_it_was_recorded_returns_the_route_by_itself(self):
+        for dead in ("8081", "8083"):
+            for code in (7, 52, 56):
+                with self.subTest(dead=dead, code=code):
+                    self.reset_run_state()
+                    deploy = self.deploy_on_schema()
+                    self.instance_dies(dead, self.RECORDED, code)
+
+                    result = deploy()
+
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"the new instance on port {dead} stopped answering", result.stderr)
+                    self.assertIn("nginx routes every path back to api and api-ops", result.stderr)
+                    self.assertEqual(self.upstream_port(), "8080")
+                    self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                    self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+                    self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                    self.assertEqual(self.read("last-good-verified"), OLD_TAG)
+
+    def test_route_is_not_returned_to_an_image_that_does_not_cover_the_database(self):
+        for previous in ("113", "", "unknown"):
+            with self.subTest(previous=previous):
+                self.reset_run_state()
+                deploy = self.deploy_on_schema(previous)
+                self.instance_dies("8081", self.RECORDED)
+
+                result = deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("not confirmed to support the current database", result.stderr)
+                self.assertIn("no further instance is stopped", result.stderr)
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_route_is_not_returned_to_a_pair_that_does_not_answer(self):
+        for dead in ("8080", "8082"):
+            with self.subTest(dead=dead):
+                self.reset_run_state()
+                deploy = self.deploy_on_schema()
+                self.instance_dies(f"8081/*|*:{dead}", self.RECORDED)
+
+                result = deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("not one running and answering pair", result.stderr)
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertEqual(self.stopped(), [])
+
+    def test_route_is_not_returned_once_a_previous_instance_was_stopped(self):
+        for dead, stopped in (("8081", [["api"], ["api-ops"]]), ("8083", [["api"]])):
+            with self.subTest(dead=dead):
+                self.reset_run_state()
+                deploy = self.deploy_on_schema()
+                self.instance_dies(dead, 'grep -q " stop api$" "${STUB_DIR}/docker.log"')
+
+                result = deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertEqual(self.stopped(), stopped)
+                self.assertNotIn("nginx routes every path back", result.stderr)
+
+    def test_short_break_or_slow_answer_does_not_return_the_route(self):
+        deploy = self.deploy_on_schema()
+        (self.stub / "curl-hook").write_text(
+            f'if {self.RECORDED} && [[ "${{url}}" == *:8081/actuator/health/readiness && "$*" == *"%{{http_code}}"* ]]; then\n'
+            '  seen=$(cat "${STUB_DIR}/misses" 2>/dev/null || echo 0)\n'
+            '  if [ "${seen}" -lt 2 ]; then echo $((seen + 1)) > "${STUB_DIR}/misses"; exit 7; fi\n'
+            'fi\n', encoding="utf-8")
+
+        result = deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("misses"), ["2"])
+        self.assertEqual(self.upstream_port(), "8081")
+        self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
+
+        self.reset_run_state()
+        deploy = self.deploy_on_schema()
+        self.instance_dies("8081", self.RECORDED, 28)
+
+        result = deploy()
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("is not ready, the previous one is not stopped", result.stderr)
+        self.assertNotIn("nginx routes every path back", result.stderr)
+        self.assertEqual(self.upstream_port(), "8081")
+        self.assertEqual(self.stopped(), [])
+
+    def test_operator_that_dies_while_the_member_starts_returns_its_route_at_once(self):
+        deploy = self.deploy_on_schema(HEALTH_WAIT_SECONDS="180")
+        (self.stub / "not-ready").write_text("8081", encoding="utf-8")
+        self.instance_dies(
+            "8083", 'grep -q "127.0.0.1:8083 max_fails=0;" "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"')
+
+        result = deploy()
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("the new instance on port 8083 stopped answering", result.stderr)
+        self.assertIn("nginx routes the operator paths back to api-ops", result.stderr)
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+        self.assertLess(self.curl_count(), 60)
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_no_instance_is_stopped_when_neither_pair_answers_after_the_switch(self):
         self.split_ready()

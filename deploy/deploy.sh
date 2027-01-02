@@ -660,6 +660,32 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
          and (.importLargeUploadMaxBytes | . == floor and . >= 1 and . <= 209715200)
     then .importLargeUploadMaxBytes | floor
     else error("importLargeUploadMaxBytes must be an integer from 1 to 209715200") end;
+  def push_project:
+    if .pushFcmProjectId == null or .pushFcmProjectId == "" then ""
+    elif (.pushFcmProjectId | type) == "string"
+         and (.pushFcmProjectId | test("\\A[a-z][a-z0-9-]{4,28}[a-z0-9]\\z"))
+    then .pushFcmProjectId
+    else error("pushFcmProjectId must be a Firebase project id") end;
+  def push_account:
+    push_project as $project |
+    if .pushFcmServiceAccount == null or .pushFcmServiceAccount == "" then ""
+    elif (.pushFcmServiceAccount | type) == "string"
+         and (.pushFcmServiceAccount | length) <= 16384
+         and (.pushFcmServiceAccount | test("\\A[A-Za-z0-9+/]+={0,2}\\z"))
+         and (.pushFcmServiceAccount
+              | try (@base64d | fromjson
+                     | .type == "service_account" and .project_id == $project
+                       and (.client_email | type) == "string" and (.client_email | length) > 0
+                       and (.private_key | type) == "string" and (.private_key | startswith("-----BEGIN ")))
+                catch false)
+    then .pushFcmServiceAccount
+    else error("pushFcmServiceAccount must be the base64 service account of pushFcmProjectId") end;
+  if (push_project == "") != (push_account == "")
+  then error("pushFcmProjectId and pushFcmServiceAccount must be set together")
+  else . end |
+  if allowed("pushEnabled") and push_account == ""
+  then error("pushEnabled requires pushFcmProjectId and pushFcmServiceAccount")
+  else . end |
   if allowed("contractFollowupExtendedEnabled") and followup_from == ""
   then error("contractFollowupExtendedEnabled requires contractFollowupExtendedFrom")
   else . end |
@@ -713,6 +739,25 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_IMPORT_XLS_CHUNKS_ENABLED=\(allowed("importXlsChunksEnabled"))",
   "SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES=\(large_upload_max_bytes)",
   "SAIRO_MIGRATION_PREVIEW_SLOTS=\(preview_slots)",
+  "SAIRO_MIGRATION_NEW_FIELDS_ENABLED=\(allowed("migrationNewFieldsEnabled"))",
+  "SAIRO_MIGRATION_PROPERTY_DEAL_FIELDS_ENABLED=\(allowed("migrationPropertyDealFieldsEnabled"))",
+  "SAIRO_MIGRATION_CUSTOMER_DEMAND_FIELDS_ENABLED=\(allowed("migrationCustomerDemandFieldsEnabled"))",
+  "SAIRO_MIGRATION_CONTRACT_IMPORT_ENABLED=\(allowed("migrationContractImportEnabled"))",
+  "SAIRO_PROPERTY_ACTIVATION_ENABLED=\(allowed("propertyActivationEnabled"))",
+  "SAIRO_IMPORT_ACTIVATION_UNDO_ENABLED=\(allowed("importActivationUndoEnabled"))",
+  "SAIRO_NOTIFICATION_VISIT_EVENTS_ENABLED=\(allowed("notificationVisitEventsEnabled"))",
+  "SAIRO_NOTIFICATION_IMPORT_RESULT_ENABLED=\(allowed("notificationImportResultEnabled"))",
+  "SAIRO_DEMAND_CONDITION_END_ENABLED=\(allowed("demandConditionEndEnabled"))",
+  "SAIRO_TASK_SITE_VISIT_KIND_ENABLED=\(allowed("taskSiteVisitKindEnabled"))",
+  "SAIRO_WORK_ASSIGNED_EDIT_ONLY=\(allowed("workAssignedEditOnly"))",
+  "SAIRO_EXPORT_SCHEDULE_ENABLED=\(allowed("exportScheduleEnabled"))",
+  "SAIRO_EXPORT_STANDARD_WORKBOOKS_ENABLED=\(allowed("exportStandardWorkbooksEnabled"))",
+  "SAIRO_MIGRATION_RELATION_RECOVERY_ENABLED=\(allowed("migrationRelationRecoveryEnabled"))",
+  "SAIRO_TASK_STORED_VIEWS_ENABLED=\(allowed("taskStoredViewsEnabled"))",
+  "SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED=\(allowed("mobileDeviceRegistrationEnabled"))",
+  "SAIRO_PUSH_ENABLED=\(allowed("pushEnabled"))",
+  "SAIRO_PUSH_FCM_PROJECT_ID=\(push_project)",
+  "SAIRO_PUSH_FCM_SERVICE_ACCOUNT=\(push_account)",
   "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED=\(allowed("contractFollowupExtendedEnabled"))",
   "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM=\(followup_from)",
   "SAIRO_CONTRACT_NOTICE_TIMING_ENABLED=\(allowed("contractNoticeTimingEnabled"))",
@@ -955,7 +1000,7 @@ umask 077
 } > "${APP_ENV_TARGET}"
 chmod 600 "${APP_ENV_TARGET}"
 
-MEMBER_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED|SAIRO_AUTH_ACCOUNT_MERGE_ENABLED|SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED|SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED'
+MEMBER_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED|SAIRO_AUTH_ACCOUNT_MERGE_ENABLED|SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED|SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED|SAIRO_TASK_STORED_VIEWS_ENABLED|SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED|SAIRO_PUSH_ENABLED|SAIRO_PUSH_FCM_PROJECT_ID|SAIRO_PUSH_FCM_SERVICE_ACCOUNT'
 OPERATOR_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED|SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED'
 
 shared_switches_match() {
@@ -963,7 +1008,13 @@ shared_switches_match() {
   for name in SAIRO_OFFICE_CO_OWNER_ENABLED SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED \
     SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM SAIRO_CONTRACT_NOTICE_TIMING_ENABLED \
     SAIRO_MIGRATION_SESSIONS_ENABLED SAIRO_IMPORT_LARGE_UPLOAD_ENABLED SAIRO_IMPORT_XLS_CHUNKS_ENABLED \
-    SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES SAIRO_MIGRATION_PREVIEW_SLOTS; do
+    SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES SAIRO_MIGRATION_PREVIEW_SLOTS \
+    SAIRO_MIGRATION_NEW_FIELDS_ENABLED SAIRO_MIGRATION_PROPERTY_DEAL_FIELDS_ENABLED \
+    SAIRO_MIGRATION_CUSTOMER_DEMAND_FIELDS_ENABLED SAIRO_MIGRATION_CONTRACT_IMPORT_ENABLED \
+    SAIRO_PROPERTY_ACTIVATION_ENABLED SAIRO_IMPORT_ACTIVATION_UNDO_ENABLED \
+    SAIRO_NOTIFICATION_VISIT_EVENTS_ENABLED SAIRO_NOTIFICATION_IMPORT_RESULT_ENABLED \
+    SAIRO_DEMAND_CONDITION_END_ENABLED SAIRO_TASK_SITE_VISIT_KIND_ENABLED SAIRO_WORK_ASSIGNED_EDIT_ONLY \
+    SAIRO_EXPORT_SCHEDULE_ENABLED SAIRO_EXPORT_STANDARD_WORKBOOKS_ENABLED SAIRO_MIGRATION_RELATION_RECOVERY_ENABLED; do
     case "${name}" in
       SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM) default="${name}=" ;;
       SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES) default="${name}=52428800" ;;
@@ -1619,11 +1670,61 @@ check_slot_health() {
     >/dev/null 2>&1 <<<"${result%$'\n200'}" || return 1
 }
 
+WATCHED_PORTS=""
+LIVE_FAILED=false
+instance_gone() {
+  local code status=0
+  code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
+    "http://127.0.0.1:$1/actuator/health/readiness" 2>/dev/null)" || status=$?
+  [ "${code:-000}" = "000" ] && { [ "${status}" -eq 7 ] || [ "${status}" -eq 52 ] || [ "${status}" -eq 56 ]; }
+}
+
+watched_instances_answer() {
+  local port
+  for port in ${WATCHED_PORTS}; do
+    if ! check_slot_health "${port}" /actuator/health/readiness; then
+      echo "[deploy] the new instance on port ${port} is not ready, the previous one is not stopped" >&2
+      return 1
+    fi
+  done
+}
+
+live_instance_failed() {
+  local port misses
+  [ -n "${WATCHED_PORTS}" ] || return 1
+  [ "${LIVE_FAILED}" != "true" ] || return 0
+  for port in ${WATCHED_PORTS}; do
+    misses=0
+    while instance_gone "${port}"; do
+      misses=$((misses + 1))
+      if [ "${misses}" -ge 3 ]; then
+        LIVE_FAILED=true
+        echo "[deploy] the new instance on port ${port} stopped answering after it received requests" >&2
+        return 0
+      fi
+      sleep 2
+    done
+  done
+  return 1
+}
+
+watched_sleep() {
+  local left="$1" part
+  while [ "${left}" -gt 0 ]; do
+    if live_instance_failed; then
+      return 1
+    fi
+    part=$((left < 5 ? left : 5))
+    sleep "${part}"
+    left=$((left - part))
+  done
+}
+
 wait_for_healthy() {
   local port="$1"
   local passes=0 deadline=$((SECONDS + HEALTH_WAIT_SECONDS + 15))
   for _ in $(seq 1 "${HEALTH_ATTEMPTS}"); do
-    if [ "${SECONDS}" -ge "${deadline}" ]; then
+    if [ "${SECONDS}" -ge "${deadline}" ] || live_instance_failed; then
       return 1
     fi
     if check_slot_health "${port}" /actuator/health \
@@ -1669,9 +1770,12 @@ old_nginx_workers() {
 
 drain_connections() {
   local port="$1" waited=0 started active workers limit settled=false
-  sleep "${DRAIN_SECONDS}"
+  watched_sleep "${DRAIN_SECONDS}" || return 1
   started="${SECONDS}"
   while :; do
+    if live_instance_failed; then
+      return 1
+    fi
     if ! active="$(established_connections "${port}")"; then
       echo "[deploy] open connections to port ${port} could not be checked" >&2
       return 1
@@ -1681,7 +1785,7 @@ drain_connections() {
       if [ "${settled}" = "true" ]; then
         return 0
       fi
-      sleep "${REQUEST_SETTLE_SECONDS}"
+      watched_sleep "${REQUEST_SETTLE_SECONDS}" || return 1
       settled=true
       continue
     fi
@@ -1701,7 +1805,7 @@ drain_connections() {
 }
 
 port_can_stop() {
-  route_serves_without "$1" 1 && [ "$(old_nginx_workers)" = "0" ] \
+  watched_instances_answer && route_serves_without "$1" 1 && [ "$(old_nginx_workers)" = "0" ] \
     && [ "$(established_connections "$1")" = "0" ]
 }
 
@@ -1744,6 +1848,9 @@ longer_wait() {
 payment_switch_ready() {
   local waited=0 started="${SECONDS}" state
   while :; do
+    if live_instance_failed; then
+      return 1
+    fi
     if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
 SELECT CASE WHEN $(sending_payments) > 0 THEN 'payment-gate:busy' ELSE 'payment-gate:idle' END;
 SQL
@@ -1791,6 +1898,9 @@ SQL
 wait_for_connections() {
   local role="$1" need="$2" waited=0 started="${SECONDS}" state
   while :; do
+    if live_instance_failed; then
+      return 1
+    fi
     if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
 SELECT 'free-connections:' || CASE WHEN r.rolconnlimit < 0 THEN 1000
          ELSE greatest(r.rolconnlimit - (SELECT count(*) FROM pg_stat_activity a WHERE a.usesysid = r.oid), 0) END
@@ -1932,6 +2042,9 @@ drain_work_and_stop() {
     hosts="${hosts:+${hosts},}'${host%|}'"
   done <<<"${containers}"
   while :; do
+    if live_instance_failed; then
+      return 1
+    fi
     answer="$(running_work "${hosts}")" || answer=""
     if [[ ! "${answer}" =~ ^imports:[0-9]+\;locks:[0-9]+\;charges:[0-9]+$ ]]; then
       echo "[deploy] running imports, scheduled jobs and charges could not be checked" >&2
@@ -2824,6 +2937,7 @@ OPERATOR_REVERTED=false
 restore_operator_route() {
   [ "${OPS_SWITCHED}" = "true" ] || return 0
   OPS_SWITCHED=false
+  WATCHED_PORTS=""
   if ! answers_within 5 "${OPS_ACTIVE_PORT}" /api/ops/me; then
     echo "[deploy] ACTION REQUIRED: ${OPS_ACTIVE_SERVICE} does not answer, the operator paths stay on ${OPS_TARGET_SERVICE}" >&2
     return 0
@@ -2893,6 +3007,70 @@ return_to_previous_pair() {
     RETURNED_INCOMPLETE=true
     echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE} serve again but are not one healthy pair of the same image, repair them" >&2
   fi
+}
+
+previous_pair_supported() {
+  local pair member operator image tag status=0
+  if [ "${STOPPED_UNPROTECTED}" = "true" ]; then
+    echo "[deploy] a previous instance was already asked to stop, the route is not returned to it" >&2
+    return 1
+  fi
+  pair="$(serving_pair "${ACTIVE_PORT}" "${OPS_ACTIVE_PORT}")" || status=$?
+  if [ "${status}" -ne 0 ]; then
+    echo "[deploy] the previous instances are not one running and answering pair, the route is not returned to them" >&2
+    return 1
+  fi
+  read -r member operator image _ <<<"${pair}"
+  if ! instance_meets_schema_floor "${member}" || ! instance_meets_schema_floor "${operator}"; then
+    echo "[deploy] the previous instances are not confirmed to support the current database, the route is not returned to them" >&2
+    return 1
+  fi
+  tag="${image##*:}"
+  if ! consent_rule_allows "${tag}" || ! launch_gate_allows "${tag}" || ! db_split_allows "${tag}"; then
+    echo "[deploy] the previous instances may not serve requests again, the route is not returned to them" >&2
+    return 1
+  fi
+}
+
+keep_recorded_good() {
+  RECORDED_VERIFIED="$(cat "${VERIFIED_GOOD_FILE}" 2>/dev/null || true)"
+  RECORDED_LAST="$(cat "${LAST_GOOD_FILE}" 2>/dev/null || true)"
+}
+
+restore_recorded_good() {
+  local target value temp
+  for target in "${VERIFIED_GOOD_FILE}" "${LAST_GOOD_FILE}"; do
+    value="${RECORDED_LAST}"
+    [ "${target}" != "${VERIFIED_GOOD_FILE}" ] || value="${RECORDED_VERIFIED}"
+    if [ -z "${value}" ]; then
+      rm -f -- "${target}" || return 1
+      continue
+    fi
+    temp="$(mktemp "${target}.XXXXXX")" || return 1
+    printf '%s\n' "${value}" > "${temp}" && mv -f "${temp}" "${target}" || return 1
+  done
+}
+
+return_after_live_failure() {
+  local finished=true
+  WATCHED_PORTS=""
+  if ! previous_pair_supported; then
+    echo "[deploy] ACTION REQUIRED: a new instance failed after the switch and the route stays on ${TARGET_SERVICE} and ${OPS_TARGET_SERVICE}, no further instance is stopped" >&2
+    exit 3
+  fi
+  if ! return_to_previous_pair; then
+    exit 3
+  fi
+  if ! restore_recorded_good; then
+    finished=false
+    echo "[deploy] ACTION REQUIRED: the previous instances serve again but ${IMAGE_TAG} is still recorded as last-good" >&2
+  fi
+  retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || finished=false
+  retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || finished=false
+  if [ "${finished}" != "true" ] || [ "${RETURNED_INCOMPLETE}" = "true" ] || [ "${PAIR_UNREAD}" = "true" ]; then
+    exit 3
+  fi
+  exit 1
 }
 
 record_last_good() {
@@ -3036,6 +3214,7 @@ split_flow() {
           exit 1
         fi
         OPS_SWITCHED=true
+        WATCHED_PORTS="${OPS_TARGET_PORT}"
         echo "[deploy] ${OPS_TARGET_SERVICE} serves the operator paths, ${OPS_ACTIVE_SERVICE} stays until the member switch succeeds"
       fi
     else
@@ -3130,6 +3309,7 @@ split_flow() {
       fi
       exit 1
     fi
+    WATCHED_PORTS=""
     FIRST_SPLIT_COMMITTED=true
     MAINTENANCE_ACTIVE=false
     local operator_replaced="${both}" unfinished=false
@@ -3153,6 +3333,7 @@ split_flow() {
       exit 1
     fi
     echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
+    keep_recorded_good
     if ! record_last_good; then
       echo "[deploy] ACTION REQUIRED: ${IMAGE_TAG} serves every route but could not be recorded, the previous instances are left running" >&2
       exit 3
@@ -3161,10 +3342,21 @@ split_flow() {
       touch "${CONSENT_RULE_MARKER}"
     fi
     if [ "${USE_BLUE_GREEN}" = "true" ]; then
-      retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}" || unfinished=true
       if [ "${operator_replaced}" = "true" ]; then
+        WATCHED_PORTS="${TARGET_PORT} ${OPS_TARGET_PORT}"
+      fi
+      if retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}"; then
+        [ "${operator_replaced}" != "true" ] || WATCHED_PORTS="${OPS_TARGET_PORT}"
+      else
+        unfinished=true
+      fi
+      if [ "${operator_replaced}" = "true" ] && [ "${LIVE_FAILED}" != "true" ]; then
         retire_service "${OPS_ACTIVE_PORT}" "${OPS_ACTIVE_SERVICE}" || unfinished=true
       fi
+      if [ "${unfinished}" = "true" ] && live_instance_failed; then
+        return_after_live_failure
+      fi
+      WATCHED_PORTS=""
     fi
     if [ "${SPLIT_FLOW}" = "unsplit" ]; then
       echo "[deploy] every route is served by the legacy database runtime"
